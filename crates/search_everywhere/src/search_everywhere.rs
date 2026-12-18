@@ -1,4 +1,5 @@
 use std::{
+    ops::Range,
     path::Path,
     sync::{
         Arc,
@@ -8,24 +9,28 @@ use std::{
 
 use command_palette::{humanize_action_name, normalize_action_query};
 use command_palette_hooks::CommandPaletteFilter;
+use editor::Editor;
 use file_icons::FileIcons;
 use fuzzy_nucleo::{
     MaxResults, PathMatchOptions, StringMatchCandidate, StringMatchOptions, match_path_sets,
     match_strings_async,
 };
 use gpui::{
-    Action, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, actions,
+    Action, AnyElement, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, actions,
 };
-use language::SymbolKind;
+use language::{Buffer, SymbolKind};
 use picker::{ErasedEditor, Picker, PickerDelegate};
-use project::{PathMatchCandidateSet, Project, ProjectPath, Symbol, WorktreeId};
+use project::{
+    PathMatchCandidateSet, Project, ProjectPath, Symbol, WorktreeId,
+    search::{SearchQuery, SearchResult},
+};
 use project_symbols::open_symbol;
 use ui::{
-    Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Divider, HighlightedLabel,
-    KeyBinding, ListItem, ListItemSpacing, Toggleable, prelude::*,
+    Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Divider, HighlightedLabel,
+    KeyBinding, ListItem, ListItemSpacing, ToggleState, Toggleable, prelude::*,
 };
-use util::{ResultExt, rel_path::RelPath};
+use util::{ResultExt, paths::PathMatcher, rel_path::RelPath};
 use workspace::{ModalView, Workspace};
 
 actions!(
@@ -62,15 +67,17 @@ pub enum SearchTab {
     Files,
     Symbols,
     Actions,
+    Text,
 }
 
 impl SearchTab {
-    const ORDER: [SearchTab; 5] = [
+    const ORDER: [SearchTab; 6] = [
         SearchTab::All,
         SearchTab::Classes,
         SearchTab::Files,
         SearchTab::Symbols,
         SearchTab::Actions,
+        SearchTab::Text,
     ];
 
     fn label(self) -> &'static str {
@@ -80,6 +87,7 @@ impl SearchTab {
             SearchTab::Files => "Files",
             SearchTab::Symbols => "Symbols",
             SearchTab::Actions => "Actions",
+            SearchTab::Text => "Text",
         }
     }
 
@@ -112,6 +120,10 @@ impl SearchTab {
 
     fn includes_actions(self) -> bool {
         matches!(self, SearchTab::All | SearchTab::Actions)
+    }
+
+    fn includes_text(self) -> bool {
+        self == SearchTab::Text
     }
 }
 
@@ -252,6 +264,7 @@ impl SearchEverywhere {
             entries: Vec::new(),
             selected_index: 0,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            include_non_project: false,
         };
 
         let picker = cx.new(|cx| {
@@ -313,11 +326,21 @@ struct ActionEntry {
     positions: Vec<usize>,
 }
 
+struct TextEntry {
+    project_path: ProjectPath,
+    line_text: String,
+    match_range: Range<usize>,
+    row: u32,
+    column: u32,
+    location: String,
+}
+
 enum Entry {
     Header(&'static str),
     File(FileEntry),
     Symbol(SymbolEntry),
     Action(ActionEntry),
+    Text(TextEntry),
 }
 
 pub struct SearchEverywhereDelegate {
@@ -332,6 +355,7 @@ pub struct SearchEverywhereDelegate {
     entries: Vec<Entry>,
     selected_index: usize,
     cancel_flag: Arc<AtomicBool>,
+    include_non_project: bool,
 }
 
 struct FileMatches {
@@ -423,13 +447,17 @@ impl SearchEverywhereDelegate {
             .current_path
             .as_ref()
             .map(|project_path| Arc::clone(&project_path.path));
-        let worktrees = self
-            .project
-            .read(cx)
-            .worktree_store()
-            .read(cx)
-            .visible_worktrees_and_single_files(cx)
-            .collect::<Vec<_>>();
+        let include_non_project = self.include_non_project;
+        let worktrees = if include_non_project {
+            self.project.read(cx).worktrees(cx).collect::<Vec<_>>()
+        } else {
+            self.project
+                .read(cx)
+                .worktree_store()
+                .read(cx)
+                .visible_worktrees_and_single_files(cx)
+                .collect::<Vec<_>>()
+        };
         let include_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
         let candidate_sets = worktrees
             .into_iter()
@@ -437,7 +465,8 @@ impl SearchEverywhereDelegate {
                 let worktree = worktree.read(cx);
                 PathMatchCandidateSet {
                     snapshot: worktree.snapshot(),
-                    include_ignored: worktree.root_entry().is_some_and(|entry| entry.is_ignored),
+                    include_ignored: include_non_project
+                        || worktree.root_entry().is_some_and(|entry| entry.is_ignored),
                     include_root_name,
                     candidates: project::Candidates::Files,
                 }
@@ -522,6 +551,7 @@ impl SearchEverywhereDelegate {
         files: Vec<FileEntry>,
         symbols: Vec<SymbolMatch>,
         actions: Vec<ActionMatch>,
+        texts: Vec<TextEntry>,
         cx: &mut Context<Picker<Self>>,
     ) {
         let with_headers = self.tab == SearchTab::All;
@@ -559,6 +589,8 @@ impl SearchEverywhereDelegate {
             }));
         }
 
+        entries.extend(texts.into_iter().map(Entry::Text));
+
         self.selected_index = Self::first_selectable_index(&entries);
         self.entries = entries;
         cx.notify();
@@ -580,6 +612,133 @@ impl SearchEverywhereDelegate {
                         select_tab(picker, tab, window, cx);
                     }))
             }))
+            .child(div().flex_1())
+            .child(
+                Checkbox::new(
+                    "search-everywhere-include-non-project",
+                    ToggleState::from(self.include_non_project),
+                )
+                .label("Include non-project items")
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(
+                    |picker, state: &ToggleState, window, cx| {
+                        picker.delegate.include_non_project = state.selected();
+                        picker.refresh(window, cx);
+                    },
+                )),
+            )
+    }
+
+    fn selected_location_text(&self) -> Option<String> {
+        match self.entries.get(self.selected_index)? {
+            Entry::File(file) => Some(format!("{}{}", file.directory, file.file_name)),
+            Entry::Symbol(symbol) => Some(symbol.location.clone()),
+            Entry::Text(text) => Some(text.location.clone()),
+            Entry::Header(_) | Entry::Action(_) => None,
+        }
+    }
+
+    fn search_text(
+        &self,
+        query: &str,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Task<Vec<TextEntry>>> {
+        let search_query = SearchQuery::text(
+            query,
+            false,
+            false,
+            self.include_non_project,
+            PathMatcher::default(),
+            PathMatcher::default(),
+            false,
+            Option::<Vec<Entity<Buffer>>>::None,
+        )
+        .log_err()?;
+        let results = self
+            .project
+            .update(cx, |project, cx| project.search(search_query, cx));
+        let project = self.project.clone();
+        let path_style = project.read(cx).path_style(cx);
+        let multiple_roots = project.read(cx).visible_worktrees(cx).count() > 1;
+        let root_names = project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| {
+                let worktree = worktree.read(cx);
+                (worktree.id(), worktree.root_name_str().to_string())
+            })
+            .collect::<Vec<_>>();
+        Some(cx.spawn(async move |_, cx| {
+            let _search_task = results.task_handle;
+            let mut entries = Vec::new();
+            while entries.len() < TAB_LIMIT {
+                let Ok(result) = results.rx.recv().await else {
+                    break;
+                };
+                let SearchResult::Buffer { buffer, ranges } = result else {
+                    if matches!(result, SearchResult::LimitReached) {
+                        break;
+                    }
+                    continue;
+                };
+                let found = buffer.read_with(cx, |buffer, cx| {
+                    let file = buffer.file()?;
+                    let project_path = ProjectPath {
+                        worktree_id: file.worktree_id(cx),
+                        path: file.path().clone(),
+                    };
+                    let path_text = project_path.path.display(path_style).into_owned();
+                    let display_path = match root_names
+                        .iter()
+                        .find(|(worktree_id, _)| *worktree_id == project_path.worktree_id)
+                    {
+                        Some((_, root_name)) if multiple_roots => {
+                            format!("{root_name}/{path_text}")
+                        }
+                        _ => path_text,
+                    };
+                    let snapshot = buffer.snapshot();
+                    Some(
+                        ranges
+                            .iter()
+                            .map(|range| {
+                                let start: usize = snapshot.summary_for_anchor(&range.start);
+                                let end: usize = snapshot.summary_for_anchor(&range.end);
+                                let point = snapshot.offset_to_point(start);
+                                let line_start =
+                                    snapshot.point_to_offset(text::Point::new(point.row, 0));
+                                let line_end = snapshot.point_to_offset(text::Point::new(
+                                    point.row,
+                                    snapshot.line_len(point.row),
+                                ));
+                                let full_line: String =
+                                    snapshot.text_for_range(line_start..line_end).collect();
+                                let trimmed = full_line.trim_start();
+                                let visible_start = line_end - trimmed.len();
+                                let relative_start = start.saturating_sub(visible_start);
+                                let relative_end = end
+                                    .saturating_sub(visible_start)
+                                    .min(trimmed.len())
+                                    .max(relative_start.min(trimmed.len()));
+                                TextEntry {
+                                    project_path: project_path.clone(),
+                                    line_text: trimmed.to_string(),
+                                    match_range: relative_start.min(trimmed.len())..relative_end,
+                                    row: point.row,
+                                    column: point.column,
+                                    location: format!("{display_path}:{}", point.row + 1),
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                if let Some(found) = found {
+                    entries.extend(found);
+                }
+            }
+            entries.truncate(TAB_LIMIT);
+            entries
+        }))
     }
 
     fn render_row(
@@ -674,6 +833,11 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 .update(cx, |project, cx| project.symbols(&symbol_query, cx))
         });
 
+        let text_task = (tab.includes_text() && !query.is_empty())
+            .then(|| self.search_text(&query, cx))
+            .flatten();
+        let include_non_project = self.include_non_project;
+
         let action_candidates = (tab.includes_actions()
             && (tab == SearchTab::Actions || !query.is_empty()))
         .then(|| {
@@ -688,6 +852,10 @@ impl PickerDelegate for SearchEverywhereDelegate {
 
         cx.spawn_in(window, async move |picker, cx| {
             let files = files_task.await;
+            let texts = match text_task {
+                Some(task) => task.await,
+                None => Vec::new(),
+            };
 
             let symbols = match symbols_task {
                 Some(task) => task.await.log_err().unwrap_or_default(),
@@ -731,11 +899,15 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 .filter_map(|string_match| {
                     let symbol = symbols.get(string_match.candidate_id)?.clone();
                     let filter_start = symbol.label.filter_range.start;
+                    let is_visible = visibility
+                        .get(string_match.candidate_id)
+                        .copied()
+                        .unwrap_or(false);
+                    if !is_visible && !include_non_project {
+                        return None;
+                    }
                     Some(SymbolMatch {
-                        is_visible: visibility
-                            .get(string_match.candidate_id)
-                            .copied()
-                            .unwrap_or(false),
+                        is_visible,
                         score: string_match.score,
                         positions: string_match
                             .positions
@@ -778,9 +950,13 @@ impl PickerDelegate for SearchEverywhereDelegate {
 
             picker
                 .update(cx, |picker, cx| {
-                    picker
-                        .delegate
-                        .set_entries(files.entries, symbol_matches, action_matches, cx);
+                    picker.delegate.set_entries(
+                        files.entries,
+                        symbol_matches,
+                        action_matches,
+                        texts,
+                        cx,
+                    );
                 })
                 .log_err();
         })
@@ -816,6 +992,34 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     window,
                     cx,
                 );
+                cx.emit(DismissEvent);
+            }
+            Entry::Text(text) => {
+                let project_path = text.project_path.clone();
+                let point = text::Point::new(text.row, text.column);
+                let workspace = self.workspace.clone();
+                let task = workspace
+                    .update(cx, |workspace, cx| {
+                        let pane =
+                            secondary.then(|| workspace.adjacent_pane(window, cx).downgrade());
+                        workspace.open_path(project_path, pane, true, window, cx)
+                    })
+                    .log_err();
+                if let Some(task) = task {
+                    cx.spawn_in(window, async move |_, cx| {
+                        let item = task.await?;
+                        if let Some(editor) = item.downcast::<Editor>() {
+                            editor
+                                .downgrade()
+                                .update_in(cx, |editor, window, cx| {
+                                    editor.go_to_singleton_buffer_point(point, window, cx);
+                                })
+                                .log_err();
+                        }
+                        anyhow::Ok(())
+                    })
+                    .detach_and_log_err(cx);
+                }
                 cx.emit(DismissEvent);
             }
             Entry::Action(action) => {
@@ -858,6 +1062,42 @@ impl PickerDelegate for SearchEverywhereDelegate {
         )
     }
 
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let location = self.selected_location_text().unwrap_or_default();
+        Some(
+            h_flex()
+                .w_full()
+                .h_8()
+                .px_2p5()
+                .gap_2()
+                .justify_between()
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(
+                    Label::new(location)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(
+                            Label::new("Open In Right Split")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(KeyBinding::for_action(&menu::SecondaryConfirm, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_match(
         &self,
         ix: usize,
@@ -866,6 +1106,25 @@ impl PickerDelegate for SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         match self.entries.get(ix)? {
+            Entry::Text(text) => {
+                let icon = FileIcons::get_icon(text.project_path.path.as_std_path(), cx)
+                    .map(Icon::from_path)
+                    .unwrap_or_else(|| Icon::new(IconName::File));
+                Some(Self::render_row(
+                    ix,
+                    selected,
+                    icon,
+                    HighlightedLabel::new(
+                        text.line_text.clone(),
+                        (text.match_range.start..text.match_range.end).collect(),
+                    )
+                    .truncate(),
+                    Label::new(text.location.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate_start(),
+                ))
+            }
             Entry::Header(title) => Some(
                 ListItem::new(ix)
                     .inset(true)
@@ -881,11 +1140,30 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let icon = FileIcons::get_icon(Path::new(&file.file_name), cx)
                     .map(Icon::from_path)
                     .unwrap_or_else(|| Icon::new(IconName::File));
+                let file_color = self
+                    .project
+                    .read(cx)
+                    .project_path_git_status(&file.project_path, cx)
+                    .map(|status| {
+                        if status.is_conflicted() {
+                            Color::Conflict
+                        } else if status.is_deleted() {
+                            Color::Deleted
+                        } else if status.is_created() {
+                            Color::Created
+                        } else if status.is_modified() {
+                            Color::Modified
+                        } else {
+                            Color::Default
+                        }
+                    })
+                    .unwrap_or(Color::Default);
                 Some(Self::render_row(
                     ix,
                     selected,
                     icon,
                     HighlightedLabel::new(file.file_name.clone(), file.file_name_positions.clone())
+                        .color(file_color)
                         .truncate(),
                     HighlightedLabel::new(file.directory.clone(), file.directory_positions.clone())
                         .size(LabelSize::Small)
@@ -991,7 +1269,7 @@ mod tests {
         cx.dispatch_action(PreviousTab);
         cx.run_until_parked();
         picker.read_with(cx, |picker, cx| {
-            assert_eq!(picker.delegate.tab, SearchTab::Actions);
+            assert_eq!(picker.delegate.tab, SearchTab::Text);
             assert_eq!(picker.query(cx), "alpha");
         });
     }
@@ -1021,6 +1299,7 @@ mod tests {
     #[gpui::test]
     async fn test_actions_tab_lists_known_action(cx: &mut TestAppContext) {
         let (_workspace, picker, cx) = open_popup(cx).await;
+        cx.dispatch_action(PreviousTab);
         cx.dispatch_action(PreviousTab);
         cx.simulate_input("menu: cancel");
         cx.run_until_parked();
