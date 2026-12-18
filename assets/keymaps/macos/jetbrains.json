@@ -52,8 +52,8 @@
       "shift-f6": "editor::Rename",
       "cmd-[": "pane::GoBack",
       "cmd-]": "pane::GoForward",
-      "alt-f7": "editor::FindAllReferences",
-      "cmd-alt-f7": "editor::FindAllReferences",
+      "alt-f7": ["editor::FindAllReferences", { "always_open_multibuffer": true, "open_results_in": "picker" }],
+      "cmd-alt-f7": ["editor::FindAllReferences", { "always_open_multibuffer": true, "open_results_in": "picker" }],
       "cmd-b": "editor::GoToDefinition", // Conflicts with workspace::ToggleLeftDock
       "cmd-alt-b": "editor::GoToImplementation",
       "cmd-shift-b": "editor::GoToTypeDefinition",
@@ -127,6 +127,7 @@
     "context": "Workspace",
     "bindings": {
       "cmd-shift-f12": "workspace::ToggleAllDocks",
+      "cmd-shift-f": "text_finder::Toggle",
       "cmd-shift-r": ["pane::DeploySearch", { "replace_enabled": true }],
       "ctrl-alt-r": "task::Spawn",
       "shift-f10": "task::Spawn",
@@ -172,6 +173,7 @@
   {
     "context": "Pane",
     "bindings": {
+      "cmd-shift-f": "text_finder::Toggle",
       "cmd-alt-left": "pane::GoBack",
       "cmd-alt-right": "pane::GoForward",
       "alt-left": "pane::ActivatePreviousItem",

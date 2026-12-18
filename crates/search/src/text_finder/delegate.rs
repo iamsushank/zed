@@ -49,6 +49,7 @@ use ui::{
     text_for_keystroke,
 };
 use util::ResultExt;
+use util::paths::PathMatcher;
 use workspace::SplitDirection;
 use workspace::Workspace;
 use workspace::item::ItemSettings;
@@ -90,6 +91,31 @@ pub struct Delegate {
     pub(crate) collapsed_paths: HashSet<ProjectPath>,
     pub(crate) query_editor: Option<Entity<Editor>>,
     pub(crate) regex_language: Option<Arc<Language>>,
+    pub(crate) scope: FindScope,
+    pub(crate) active_directory: Option<ProjectPath>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FindScope {
+    InProject,
+    Directory,
+    OpenFiles,
+}
+
+impl FindScope {
+    const ALL: [FindScope; 3] = [
+        FindScope::InProject,
+        FindScope::Directory,
+        FindScope::OpenFiles,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            FindScope::InProject => "In Project",
+            FindScope::Directory => "Directory",
+            FindScope::OpenFiles => "Open Files",
+        }
+    }
 }
 
 /// Wrapper with Eq is path + range equality
@@ -331,6 +357,8 @@ impl Delegate {
                 collapsed_paths: HashSet::default(),
                 query_editor: None,
                 regex_language: None,
+                scope: FindScope::InProject,
+                active_directory: None,
             });
 
             this
@@ -354,6 +382,40 @@ impl Delegate {
         let project_search =
             cx.new(|cx| ProjectSearchView::new(weak_workspace, search, window, cx, settings));
         cx.spawn(async move |_, cx| Self::new_from_project_search(project_search, cx).await)
+    }
+
+    fn file_masks(&self, cx: &App) -> Vec<String> {
+        let text = self
+            .project_search_view
+            .read(cx)
+            .included_files_editor()
+            .read(cx)
+            .text(cx);
+        crate::project_search::split_glob_patterns(&text)
+            .into_iter()
+            .map(str::trim)
+            .filter(|mask| !mask.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn render_scope_tabs(&self, cx: &mut Context<Picker<Self>>) -> impl IntoElement {
+        h_flex()
+            .gap_1()
+            .children(FindScope::ALL.into_iter().map(|scope| {
+                let enabled = scope != FindScope::Directory || self.active_directory.is_some();
+                Button::new(("find-in-files-scope", scope as usize), scope.label())
+                    .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::Compact)
+                    .toggle_state(scope == self.scope)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |picker, _, window, cx| {
+                        if picker.delegate.scope != scope {
+                            picker.delegate.scope = scope;
+                            picker.refresh(window, cx);
+                        }
+                    }))
+            }))
     }
 
     pub(crate) fn project<'a>(&self, cx: &'a App) -> &'a Entity<Project> {
@@ -789,6 +851,88 @@ impl PickerDelegate for Delegate {
         )
     }
 
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn picker::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        let include_editor = self
+            .project_search_view
+            .read(cx)
+            .included_files_editor()
+            .clone();
+        let summary = if self.matches.is_empty() {
+            None
+        } else {
+            let match_count = self.matches.len();
+            let file_count = self.unique_files.len();
+            Some(format!(
+                "{match_count} {} in {file_count} {}",
+                if match_count == 1 { "match" } else { "matches" },
+                if file_count == 1 { "file" } else { "files" },
+            ))
+        };
+        let colors = cx.theme().colors();
+        Some(
+            v_flex()
+                .child(
+                    h_flex()
+                        .h_9()
+                        .px_2p5()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Label::new("Find in Files").weight(gpui::FontWeight::SEMIBOLD),
+                                )
+                                .children(
+                                    summary.map(|summary| Label::new(summary).color(Color::Muted)),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Label::new("File mask:")
+                                        .color(Color::Muted)
+                                        .size(LabelSize::Small),
+                                )
+                                .child(
+                                    div()
+                                        .w_40()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(colors.border_variant)
+                                        .bg(colors.editor_background)
+                                        .child(crate::search_bar::render_text_input(
+                                            &include_editor,
+                                            None,
+                                            cx,
+                                        )),
+                                ),
+                        ),
+                )
+                .child(Divider::horizontal())
+                .child(
+                    h_flex()
+                        .h_9()
+                        .px_2p5()
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(div().flex_1().child(editor.render(window, cx)))
+                        .children(self.searchbar_trailer(window, cx)),
+                )
+                .child(Divider::horizontal())
+                .child(h_flex().h_8().px_2().child(self.render_scope_tabs(cx)))
+                .child(Divider::horizontal()),
+        )
+    }
+
     fn actions_menu(
         &self,
         _window: &mut Window,
@@ -819,7 +963,10 @@ impl PickerDelegate for Delegate {
                 },
                 menu::Confirm.boxed_clone(),
             ),
-            picker::PickerAction::button("Open as Tab", super::ToProjectSearch.boxed_clone()),
+            picker::PickerAction::button(
+                "Open in Find Window",
+                super::ToProjectSearch.boxed_clone(),
+            ),
         ]
     }
 
@@ -1462,7 +1609,52 @@ impl Delegate {
         // disambiguated. For single worktree projects we use worktree relative
         // paths for convenience.
         let match_full_paths = self.project(cx).read(cx).visible_worktrees(cx).count() > 1;
-        let open_buffers = None;
+        let mut open_buffers = None;
+        let mut files_to_include = files_to_include;
+        match self.scope {
+            FindScope::InProject => {}
+            FindScope::Directory => {
+                if let Some(directory) = self.active_directory.as_ref() {
+                    let project = self.project(cx).read(cx);
+                    let path_style = project.path_style(cx);
+                    let mut directory_path = directory.path.clone();
+                    if match_full_paths
+                        && let Some(worktree) = project.worktree_for_id(directory.worktree_id, cx)
+                    {
+                        directory_path = worktree.read(cx).root_name().join(&directory_path).into();
+                    }
+                    let directory_text = directory_path.display(path_style).into_owned();
+                    let masks = self.file_masks(cx);
+                    let patterns = if masks.is_empty() {
+                        vec![format!("{directory_text}/**")]
+                    } else {
+                        masks
+                            .into_iter()
+                            .map(|mask| format!("{directory_text}/**/{mask}"))
+                            .collect()
+                    };
+                    if let Some(matcher) = PathMatcher::new(&patterns, path_style).log_err() {
+                        files_to_include = matcher;
+                    }
+                }
+            }
+            FindScope::OpenFiles => {
+                let buffers = self
+                    .project_search_view
+                    .read(cx)
+                    .workspace
+                    .upgrade()
+                    .map(|workspace| {
+                        workspace
+                            .read(cx)
+                            .items_of_type::<Editor>(cx)
+                            .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                open_buffers = Some(buffers);
+            }
+        }
 
         self.search_options
             .build_query(
