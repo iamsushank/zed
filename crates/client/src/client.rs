@@ -1917,6 +1917,9 @@ impl ProtoClient for Client {
 /// prefix for the zed:// url scheme
 pub const ZED_URL_SCHEME: &str = "zed";
 
+/// URL scheme registered with the operating system for One IDE links.
+pub const ONEIDE_URL_SCHEME: &str = "oneide";
+
 /// A parsed Zed link that can be handled internally by the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZedLink {
