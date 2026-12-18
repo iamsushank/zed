@@ -11,9 +11,9 @@ use editor::{Editor, EditorSettings, GotoDefinitionKind, OpenResultsIn};
 use file_icons::FileIcons;
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    AnyElement, App, AppContext, AsyncWindowContext, Context, DismissEvent, DispatchPhase, Entity,
-    EventEmitter, FocusHandle, Focusable, HighlightStyle, StyledText, Subscription, Task,
-    TextStyle, WeakEntity, prelude::*,
+    AnyElement, App, AppContext, AsyncWindowContext, Context, DismissEvent, DispatchPhase, Div,
+    Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, StyledText, Subscription, Task,
+    TextStyle, WeakEntity, actions, prelude::*,
 };
 use language::{Buffer, HighlightId, LanguageAwareStyling};
 use picker::{Picker, PickerDelegate};
@@ -28,6 +28,14 @@ use workspace::item::ItemSettings;
 use workspace::notifications::NotificationId;
 use workspace::pane::NavigationEntry;
 use workspace::{ModalView, Toast, Workspace};
+
+actions!(
+    lsp_locations,
+    [
+        /// Opens the usages shown in the popup in a multibuffer tab.
+        OpenInFindWindow,
+    ]
+);
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register).detach();
@@ -433,8 +441,12 @@ impl LspLocationsPicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let preview = picker_preview::editor_preview(project.clone(), window, cx);
-        let delegate = LspLocationsDelegate::new(kind, matches, project, editor, origin);
-        let picker = cx.new(|cx| Picker::list_with_preview(delegate, preview, window, cx));
+        let delegate = LspLocationsDelegate::new(kind, matches, project, editor, origin, cx);
+        let picker =
+            cx.new(|cx| {
+                Picker::list_with_preview(delegate, preview, window, cx)
+                    .with_default_preview_layout(picker::PreviewLayout::Below, window, cx)
+            });
         let subscription = cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(DismissEvent);
         });
@@ -456,8 +468,14 @@ impl Focusable for LspLocationsPicker {
 }
 
 impl Render for LspLocationsPicker {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().child(self.picker.clone())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .on_action(cx.listener(|this, _: &OpenInFindWindow, window, cx| {
+                this.picker.update(cx, |picker, cx| {
+                    picker.delegate.open_in_find_window(window, cx);
+                });
+            }))
+            .child(self.picker.clone())
     }
 }
 
@@ -470,6 +488,29 @@ struct LocationMatch {
     syntax_highlights: Vec<(Range<usize>, HighlightId)>,
     match_range: Range<usize>,
     line_number: u32,
+    in_project: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsageScope {
+    ProjectFiles,
+    All,
+}
+
+impl UsageScope {
+    fn label(self) -> &'static str {
+        match self {
+            UsageScope::ProjectFiles => "Project Files",
+            UsageScope::All => "All",
+        }
+    }
+
+    fn toggled(self) -> Self {
+        match self {
+            UsageScope::ProjectFiles => UsageScope::All,
+            UsageScope::All => UsageScope::ProjectFiles,
+        }
+    }
 }
 
 /// A row in the grouped display list: a non-selectable file header, a match, or
@@ -491,16 +532,47 @@ struct LspLocationsDelegate {
     entries: Vec<Entry>,
     selected_index: usize,
     max_line_number: u32,
+    scope: UsageScope,
+    symbol_name: String,
 }
 
 impl LspLocationsDelegate {
     fn new(
         kind: LspPickerKind,
-        all_matches: Vec<LocationMatch>,
+        mut all_matches: Vec<LocationMatch>,
         project: Entity<Project>,
         editor: WeakEntity<Editor>,
         origin: Option<NavigationEntry>,
+        cx: &App,
     ) -> Self {
+        for location_match in &mut all_matches {
+            location_match.in_project = project
+                .read(cx)
+                .worktree_for_id(location_match.path.worktree_id, cx)
+                .is_some_and(|worktree| worktree.read(cx).is_visible())
+                && project
+                    .read(cx)
+                    .entry_for_path(&location_match.path, cx)
+                    .is_some_and(|entry| !entry.is_ignored);
+        }
+        let symbol_name = all_matches
+            .iter()
+            .find_map(|location_match| {
+                location_match
+                    .display_text
+                    .get(location_match.match_range.clone())
+                    .filter(|text| !text.is_empty() && !text.contains('\n'))
+            })
+            .unwrap_or_default()
+            .to_string();
+        let scope = if all_matches
+            .iter()
+            .any(|location_match| location_match.in_project)
+        {
+            UsageScope::ProjectFiles
+        } else {
+            UsageScope::All
+        };
         // Match against the line text and the file path, mirroring the fuzzy
         // matching every other Zed picker uses.
         let candidates = all_matches
@@ -529,6 +601,8 @@ impl LspLocationsDelegate {
             entries: Vec::new(),
             selected_index: 0,
             max_line_number: 0,
+            scope,
+            symbol_name,
         };
         this.rebuild_entries();
         this
@@ -542,7 +616,15 @@ impl LspLocationsDelegate {
         let mut last_path: Option<&ProjectPath> = None;
         let mut max_line_number = 0;
         for &match_index in &self.matches {
-            let location_match = &self.all_matches[match_index];
+            let Some(location_match) = self.all_matches.get(match_index) else {
+                continue;
+            };
+            if self.uses_scope()
+                && self.scope == UsageScope::ProjectFiles
+                && !location_match.in_project
+            {
+                continue;
+            }
             if last_path != Some(&location_match.path) {
                 if last_path.is_some() {
                     entries.push(Entry::Separator);
@@ -556,6 +638,33 @@ impl LspLocationsDelegate {
         self.entries = entries;
         self.max_line_number = max_line_number;
         self.selected_index = self.first_selectable_index().unwrap_or(0);
+    }
+
+    fn uses_scope(&self) -> bool {
+        self.kind == LspPickerKind::References
+    }
+
+    fn usage_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Match(_)))
+            .count()
+    }
+
+    fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let action = FindAllReferences {
+            always_open_multibuffer: true,
+            open_results_in: Some(OpenResultsIn::MultiBuffer),
+        };
+        if let Some(task) = editor.update(cx, |editor, cx| {
+            editor.find_all_references(&action, window, cx)
+        }) {
+            task.detach_and_log_err(cx);
+        }
+        cx.emit(DismissEvent);
     }
 
     fn first_selectable_index(&self) -> Option<usize> {
@@ -671,6 +780,7 @@ fn build_location_matches(locations: &[Location], cx: &App) -> Vec<LocationMatch
             syntax_highlights,
             match_range,
             line_number: row + 1,
+            in_project: true,
         });
     }
 
@@ -764,6 +874,81 @@ impl PickerDelegate for LspLocationsDelegate {
 
     fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
         cx.emit(DismissEvent);
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn picker::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        if !self.uses_scope() {
+            return None;
+        }
+        let scope = self.scope;
+        let title = if self.symbol_name.is_empty() {
+            "Usages".to_string()
+        } else {
+            format!("Usages of {}", self.symbol_name)
+        };
+        Some(
+            v_flex()
+                .child(
+                    h_flex()
+                        .h_9()
+                        .px_2p5()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Label::new(title).weight(gpui::FontWeight::SEMIBOLD))
+                                .child(
+                                    Label::new(format!("{} found", self.usage_count()))
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .child(
+                            Button::new("usage-scope", scope.label())
+                                .style(ButtonStyle::Subtle)
+                                .size(ButtonSize::Compact)
+                                .end_icon(
+                                    Icon::new(IconName::ChevronDown)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                                .on_click(cx.listener(move |picker, _, window, cx| {
+                                    picker.delegate.scope = scope.toggled();
+                                    picker.refresh(window, cx);
+                                })),
+                        ),
+                )
+                .child(Divider::horizontal())
+                .child(
+                    h_flex()
+                        .h_9()
+                        .px_2p5()
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(div().flex_1().child(editor.render(window, cx))),
+                )
+                .child(Divider::horizontal()),
+        )
+    }
+
+    fn actions_menu(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Vec<picker::PickerAction> {
+        use gpui::Action as _;
+        if !self.uses_scope() {
+            return Vec::new();
+        }
+        vec![picker::PickerAction::button(
+            "Open in Find Window",
+            OpenInFindWindow.boxed_clone(),
+        )]
     }
 
     fn try_get_preview_data_for_match(&self, _cx: &App) -> Option<picker::PreviewUpdate> {
