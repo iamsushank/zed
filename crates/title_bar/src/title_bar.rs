@@ -232,6 +232,7 @@ pub struct TitleBar {
     run_configurations: Vec<SharedString>,
     run_configuration_display_labels: collections::HashMap<SharedString, SharedString>,
     current_run_configuration: Option<SharedString>,
+    build_task_label: Option<SharedString>,
     run_configuration_refresh: Task<anyhow::Result<()>>,
     running_state_poll: Task<anyhow::Result<()>>,
 }
@@ -565,6 +566,7 @@ impl TitleBar {
             run_configurations: Vec::new(),
             run_configuration_display_labels: collections::HashMap::default(),
             current_run_configuration: None,
+            build_task_label: None,
             run_configuration_refresh: Task::ready(Ok(())),
             running_state_poll: Task::ready(Ok(())),
         };
