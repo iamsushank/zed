@@ -149,9 +149,14 @@ impl TitleBar {
 
             this.update(cx, |this, cx| {
                 let mut labels: Vec<SharedString> = Vec::new();
+                let mut display_labels = collections::HashMap::default();
                 for (_, task) in used.iter().chain(current.iter()) {
                     let label = SharedString::from(task.original_task().label.clone());
                     if !labels.contains(&label) {
+                        display_labels.insert(
+                            label.clone(),
+                            SharedString::from(task.display_label().to_string()),
+                        );
                         labels.push(label);
                     }
                 }
@@ -163,6 +168,7 @@ impl TitleBar {
                     this.current_run_configuration = labels.first().cloned();
                 }
                 this.run_configurations = labels;
+                this.run_configuration_display_labels = display_labels;
                 cx.notify();
             })
         });
@@ -310,12 +316,15 @@ impl TitleBar {
     fn render_run_configuration_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current_run_configuration.clone();
         let configurations = self.run_configurations.clone();
+        let display_labels = self.run_configuration_display_labels.clone();
         let title_bar = cx.weak_entity();
         let workspace = self.workspace.clone();
 
         let label: SharedString = match &current {
             Some(label) => {
-                util::truncate_and_trailoff(label, MAX_RUN_CONFIGURATION_LABEL_LENGTH).into()
+                let display_label = display_labels.get(label).unwrap_or(label);
+                util::truncate_and_trailoff(display_label, MAX_RUN_CONFIGURATION_LABEL_LENGTH)
+                    .into()
             }
             None => "Add Configuration…".into(),
         };
@@ -324,6 +333,7 @@ impl TitleBar {
             .menu(move |window, cx| {
                 let current = current.clone();
                 let configurations = configurations.clone();
+                let display_labels = display_labels.clone();
                 let title_bar = title_bar.clone();
                 let workspace = workspace.clone();
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
@@ -331,7 +341,10 @@ impl TitleBar {
                         let title_bar = title_bar.clone();
                         let selected = configuration.clone();
                         menu = menu.toggleable_entry(
-                            configuration.clone(),
+                            display_labels
+                                .get(configuration)
+                                .unwrap_or(configuration)
+                                .clone(),
                             current.as_ref() == Some(configuration),
                             IconPosition::Start,
                             None,
