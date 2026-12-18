@@ -1121,12 +1121,12 @@
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
-    // Default: icon
-    "status_style": "icon",
+    // Default: label_color
+    "status_style": "label_color",
     // Whether to show file icons in the git panel.
     //
-    // Default: false
-    "file_icons": false,
+    // Default: true
+    "file_icons": true,
     // What to show for directories in the git panel.
     //
     // 1. A folder icon:
@@ -1136,8 +1136,8 @@
     // 3. A disclosure chevron followed by a folder icon:
     //   "both"
     //
-    // Default: icon
-    "folder_indicator": "icon",
+    // Default: both
+    "folder_indicator": "both",
     // What branch name to use if `init.defaultBranch` is not set
     //
     // Default: main
@@ -1156,8 +1156,8 @@
     "collapse_untracked_diff": false,
     // Whether to show entries with tree or flat view in the panel
     //
-    // Default: false
-    "tree_view": false,
+    // Default: true
+    "tree_view": true,
     // Whether the git panel should open on startup.
     //
     // Default: false

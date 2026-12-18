@@ -9,7 +9,7 @@ use crate::{
     git_status_icon,
     git_timestamp::format_git_timestamp,
 };
-use collections::{BTreeMap, HashMap, IndexSet};
+use collections::{BTreeMap, HashMap, HashSet, IndexSet};
 use editor::Editor;
 use file_icons::FileIcons;
 use git::{
@@ -1531,9 +1531,270 @@ pub struct GitGraph {
     changed_files_expanded_dirs: HashMap<RepoPath, bool>,
     pending_select_sha: Option<Oid>,
     nav_history: Option<ItemNavHistory>,
+    branch_sidebar_filter: Entity<Editor>,
+    branch_sidebar_collapsed: HashSet<SharedString>,
+}
+
+#[derive(Clone)]
+enum BranchSidebarTarget {
+    Source(LogSource),
+    Toggle(SharedString),
+}
+
+type BranchSidebarGroups = Vec<(Option<String>, Vec<(String, String)>)>;
+
+/// Splits branch names into an ungrouped list followed by one group per folder
+/// prefix, pairing each full name with the label shown inside its folder.
+fn group_branches_for_sidebar(
+    names: &[String],
+    split_on_first_separator: bool,
+) -> BranchSidebarGroups {
+    let mut ungrouped = Vec::new();
+    let mut folders: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for name in names {
+        let split = if split_on_first_separator {
+            name.split_once('/')
+        } else {
+            name.rsplit_once('/')
+        };
+        match split {
+            Some((folder, label)) => folders
+                .entry(folder.to_string())
+                .or_default()
+                .push((name.clone(), label.to_string())),
+            None => ungrouped.push((name.clone(), name.clone())),
+        }
+    }
+    let mut groups = Vec::new();
+    if !ungrouped.is_empty() {
+        groups.push((None, ungrouped));
+    }
+    groups.extend(
+        folders
+            .into_iter()
+            .map(|(folder, branches)| (Some(folder), branches)),
+    );
+    groups
 }
 
 impl GitGraph {
+    fn set_log_source(&mut self, log_source: LogSource, cx: &mut Context<Self>) {
+        if self.log_source == log_source {
+            return;
+        }
+        self.clear_selection();
+        self.log_source = log_source;
+        self.invalidate_state(cx);
+    }
+
+    fn branch_sidebar_row(
+        &self,
+        id: impl Into<ElementId>,
+        depth: usize,
+        icon: IconName,
+        label: impl Into<SharedString>,
+        selected: bool,
+        target: BranchSidebarTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors();
+        h_flex()
+            .id(id)
+            .h_6()
+            .w_full()
+            .pl(px(8.0 + depth as f32 * 14.0))
+            .pr_2()
+            .gap_1p5()
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.ghost_element_hover))
+            .child(Icon::new(icon).size(IconSize::Small).color(if selected {
+                Color::Accent
+            } else {
+                Color::Muted
+            }))
+            .child(
+                Label::new(label)
+                    .size(LabelSize::Small)
+                    .single_line()
+                    .truncate()
+                    .color(if selected {
+                        Color::Accent
+                    } else {
+                        Color::Default
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| match &target {
+                BranchSidebarTarget::Source(log_source) => {
+                    this.set_log_source(log_source.clone(), cx)
+                }
+                BranchSidebarTarget::Toggle(key) => {
+                    if !this.branch_sidebar_collapsed.remove(key) {
+                        this.branch_sidebar_collapsed.insert(key.clone());
+                    }
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_branch_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let branches = self
+            .get_repository(cx)
+            .map(|repository| repository.read(cx).branch_list.clone())
+            .unwrap_or_else(|| Arc::from([]));
+        let filter = self.branch_sidebar_filter.read(cx).text(cx).to_lowercase();
+        let matches_filter =
+            |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
+
+        let mut local_names = Vec::new();
+        let mut remote_names = Vec::new();
+        let mut head_name = None;
+        for branch in branches.iter() {
+            if !matches_filter(branch.name()) {
+                continue;
+            }
+            if branch.is_remote() {
+                remote_names.push(branch.name().to_string());
+            } else {
+                local_names.push(branch.name().to_string());
+            }
+        }
+        for branch in branches.iter() {
+            if branch.is_head {
+                head_name = Some(branch.name().to_string());
+            }
+        }
+        local_names.sort();
+        remote_names.sort();
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(self.branch_sidebar_row(
+            "git-graph-sidebar-all",
+            0,
+            IconName::GitGraph,
+            "All Branches",
+            self.log_source == LogSource::All,
+            BranchSidebarTarget::Source(LogSource::All),
+            cx,
+        ));
+        rows.push(self.branch_sidebar_row(
+            "git-graph-sidebar-head",
+            0,
+            IconName::GitBranch,
+            match &head_name {
+                Some(name) => format!("HEAD ({name})"),
+                None => "HEAD".to_string(),
+            },
+            self.log_source == LogSource::Branch("HEAD".into()),
+            BranchSidebarTarget::Source(LogSource::Branch("HEAD".into())),
+            cx,
+        ));
+
+        for (section_key, section_label, names, split_first) in [
+            ("local", "Local", local_names, false),
+            ("remote", "Remote", remote_names, true),
+        ] {
+            if names.is_empty() {
+                continue;
+            }
+            let section_collapsed = self
+                .branch_sidebar_collapsed
+                .contains(&SharedString::new_static(section_key));
+            rows.push(self.branch_sidebar_row(
+                ElementId::Name(format!("git-graph-sidebar-section-{section_key}").into()),
+                0,
+                if section_collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                },
+                section_label,
+                false,
+                BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
+                cx,
+            ));
+            if section_collapsed {
+                continue;
+            }
+            for (folder, entries) in group_branches_for_sidebar(&names, split_first) {
+                let mut depth = 1;
+                if let Some(folder) = &folder {
+                    let folder_key: SharedString = format!("{section_key}:{folder}").into();
+                    let folder_collapsed = self.branch_sidebar_collapsed.contains(&folder_key);
+                    rows.push(self.branch_sidebar_row(
+                        ElementId::Name(format!("git-graph-sidebar-folder-{folder_key}").into()),
+                        1,
+                        if folder_collapsed {
+                            IconName::Folder
+                        } else {
+                            IconName::FolderOpen
+                        },
+                        folder.clone(),
+                        false,
+                        BranchSidebarTarget::Toggle(folder_key),
+                        cx,
+                    ));
+                    if folder_collapsed {
+                        continue;
+                    }
+                    depth = 2;
+                }
+                for (full_name, label) in entries {
+                    let log_source = LogSource::Branch(full_name.clone().into());
+                    rows.push(self.branch_sidebar_row(
+                        ElementId::Name(
+                            format!("git-graph-sidebar-branch-{section_key}-{full_name}").into(),
+                        ),
+                        depth,
+                        IconName::GitBranch,
+                        label,
+                        self.log_source == log_source,
+                        BranchSidebarTarget::Source(log_source),
+                        cx,
+                    ));
+                }
+            }
+        }
+
+        let colors = cx.theme().colors();
+        v_flex()
+            .w(px(220.))
+            .flex_none()
+            .h_full()
+            .border_r_1()
+            .border_color(colors.border_variant)
+            .child(
+                div()
+                    .p_1p5()
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        h_flex()
+                            .h_7()
+                            .px_1p5()
+                            .gap_1()
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .rounded_md()
+                            .bg(colors.toolbar_background)
+                            .child(
+                                Icon::new(IconName::MagnifyingGlass)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(div().flex_1().child(self.branch_sidebar_filter.clone())),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("git-graph-branch-sidebar")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .children(rows),
+            )
+    }
+
     fn invalidate_state(&mut self, cx: &mut Context<Self>) {
         if self.pending_select_sha.is_none() {
             self.pending_select_sha = self.selected_commit_sha;
@@ -1719,6 +1980,12 @@ impl GitGraph {
             editor
         });
 
+        let branch_sidebar_filter = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Search branches…", window, cx);
+            editor
+        });
+
         let table_interaction_state = cx.new(|cx| {
             let mut state = TableInteractionState::new(cx);
             state.focus_handle = state.focus_handle.tab_index(1).tab_stop(true);
@@ -1828,7 +2095,11 @@ impl GitGraph {
             changed_files_expanded_dirs: HashMap::default(),
             pending_select_sha: None,
             nav_history: None,
+            branch_sidebar_filter,
+            branch_sidebar_collapsed: HashSet::default(),
         };
+        cx.observe(&this.branch_sidebar_filter, |_, _, cx| cx.notify())
+            .detach();
 
         this.fetch_initial_graph_data(cx);
         this
@@ -4909,10 +5180,19 @@ impl Render for GitGraph {
                 cx.notify();
             }))
             .child(
-                v_flex()
+                h_flex()
                     .size_full()
-                    .child(self.render_search_bar(cx))
-                    .child(div().flex_1().child(content)),
+                    .when(!self.is_path_history(), |this| {
+                        this.child(self.render_branch_sidebar(cx))
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .size_full()
+                            .child(self.render_search_bar(cx))
+                            .child(div().flex_1().child(content)),
+                    ),
             )
             .children(self.context_menu.as_ref().map(|context_menu| {
                 deferred(
@@ -5581,6 +5861,37 @@ mod tests {
     use smallvec::{SmallVec, smallvec};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn test_group_branches_for_sidebar() {
+        let names = ["main", "feat/login", "feat/search", "fix/a/b"]
+            .map(String::from)
+            .to_vec();
+        let groups = super::group_branches_for_sidebar(&names, false);
+        assert_eq!(
+            groups,
+            vec![
+                (None, vec![("main".to_string(), "main".to_string())]),
+                (
+                    Some("feat".to_string()),
+                    vec![
+                        ("feat/login".to_string(), "login".to_string()),
+                        ("feat/search".to_string(), "search".to_string()),
+                    ]
+                ),
+                (
+                    Some("fix/a".to_string()),
+                    vec![("fix/a/b".to_string(), "b".to_string())]
+                ),
+            ]
+        );
+
+        let remote_names = ["origin/main", "origin/feat/x"].map(String::from).to_vec();
+        let remote_groups = super::group_branches_for_sidebar(&remote_names, true);
+        assert_eq!(remote_groups.len(), 1);
+        assert_eq!(remote_groups[0].0.as_deref(), Some("origin"));
+        assert_eq!(remote_groups[0].1.len(), 2);
+    }
 
     fn fit_widths(
         widths: &[Pixels],
