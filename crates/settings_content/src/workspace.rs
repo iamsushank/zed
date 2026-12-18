@@ -143,6 +143,11 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: true
     pub zoomed_padding: Option<bool>,
+    /// Whether the editor area and each open dock are drawn as separate
+    /// rounded islands on the window background, with gaps between them.
+    ///
+    /// Default: true
+    pub islands_layout: Option<bool>,
     /// Whether invoking a panel's `ToggleFocus` action while the panel is
     /// already focused closes the panel, instead of just moving focus back
     /// to the editor. This only applies to a panel's focus-toggle action, not

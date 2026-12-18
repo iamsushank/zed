@@ -23,6 +23,9 @@ use ui::{
 use util::ResultExt as _;
 
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
+pub(crate) const ISLAND_GAP: Pixels = px(6.);
+pub(crate) const ISLAND_EDGE: Pixels = px(3.);
+pub(crate) const ISLAND_RADIUS: Pixels = px(10.);
 
 pub enum PanelEvent {
     ZoomIn,
@@ -1264,6 +1267,12 @@ impl Render for Dock {
         let dispatch_context = Self::dispatch_context(cx);
         if let Some(entry) = self.visible_entry() {
             let position = self.position;
+            let islands = WorkspaceSettings::get_global(cx).islands_layout;
+            let handle_offset = if islands {
+                RESIZE_HANDLE_SIZE / 2. + ISLAND_GAP / 2.
+            } else {
+                RESIZE_HANDLE_SIZE / 2.
+            };
             let create_resize_handle = || {
                 let handle = div()
                     .id("resize-handle")
@@ -1296,7 +1305,7 @@ impl Render for Dock {
                     DockPosition::Left => deferred(
                         handle
                             .absolute()
-                            .right(-RESIZE_HANDLE_SIZE / 2.)
+                            .right(-handle_offset)
                             .top(px(0.))
                             .h_full()
                             .w(RESIZE_HANDLE_SIZE)
@@ -1305,7 +1314,7 @@ impl Render for Dock {
                     DockPosition::Bottom => deferred(
                         handle
                             .absolute()
-                            .top(-RESIZE_HANDLE_SIZE / 2.)
+                            .top(-handle_offset)
                             .left(px(0.))
                             .w_full()
                             .h(RESIZE_HANDLE_SIZE)
@@ -1315,7 +1324,7 @@ impl Render for Dock {
                         handle
                             .absolute()
                             .top(px(0.))
-                            .left(-RESIZE_HANDLE_SIZE / 2.)
+                            .left(-handle_offset)
                             .h_full()
                             .w(RESIZE_HANDLE_SIZE)
                             .cursor_col_resize(),
@@ -1339,6 +1348,7 @@ impl Render for Dock {
                     Axis::Vertical => this.h_full().w_full().flex_col(),
                 })
                 .map(|this| match self.position() {
+                    _ if islands => this.rounded(ISLAND_RADIUS),
                     DockPosition::Left => this.border_r_1(),
                     DockPosition::Right => this.border_l_1(),
                     DockPosition::Bottom => this.border_t_1(),

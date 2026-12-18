@@ -258,6 +258,11 @@
   //
   // Default: true
   "zoomed_padding": true,
+  // Draw the editor area and each open dock as separate rounded islands on the
+  // window background, with gaps between them instead of border lines.
+  //
+  // Default: true
+  "islands_layout": true,
   // Window title template.
   // Available variables are ${projectName}, ${fileName}, ${filePath},
   // ${relativePath}, ${fileStem}, ${remoteName}, ${remoteHost},

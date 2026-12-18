@@ -9243,6 +9243,13 @@ impl Workspace {
                     .unwrap_or_else(|| panel.default_size(window, cx));
                 container = container.h(size);
             }
+            if WorkspaceSettings::get_global(cx).islands_layout {
+                container = match position {
+                    DockPosition::Left => container.pr(dock::ISLAND_GAP),
+                    DockPosition::Right => container.pl(dock::ISLAND_GAP),
+                    DockPosition::Bottom => container.pt(dock::ISLAND_GAP),
+                };
+            }
         }
 
         Some(container)
@@ -9396,10 +9403,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
+        let islands = WorkspaceSettings::get_global(cx).islands_layout;
+        let editor_background = cx.theme().colors().editor_background;
         div()
             .id("editor-region")
             .role(gpui::Role::Main)
             .aria_label("Editor")
+            .when(islands, |this| {
+                this.rounded(dock::ISLAND_RADIUS)
+                    .overflow_hidden()
+                    .bg(editor_background)
+            })
             .when(window.is_a11y_active(), |this| {
                 this.track_focus(&self.region_focus_handles.editor)
             })
@@ -10397,6 +10411,7 @@ impl Render for Workspace {
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        let islands = WorkspaceSettings::get_global(cx).islands_layout;
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -10477,8 +10492,8 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .border_t_1()
-                            .border_b_1()
+                            .when(islands, |this| this.p(dock::ISLAND_EDGE))
+                            .when(!islands, |this| this.border_t_1().border_b_1())
                             .border_color(colors.border)
                             .child({
                                 let this = cx.entity();
@@ -14563,7 +14578,7 @@ mod tests {
             });
         });
         cx.executor().run_until_parked();
-        assert_eq!(cx.window_title().as_deref(), Some("Zed — root1, root2"));
+        assert_eq!(cx.window_title().as_deref(), Some("One IDE — root1, root2"));
 
         let item = cx.new(|cx| {
             TestItem::new(cx).with_project_items(&[TestProjectItem::new_in_worktree(
@@ -14580,7 +14595,7 @@ mod tests {
         let expected_file_path = path!("/root1/src/one.txt");
         assert_eq!(
             cx.window_title().as_deref(),
-            Some(format!("Zed — root1, root2 — one — {expected_file_path}").as_str())
+            Some(format!("One IDE — root1, root2 — one — {expected_file_path}").as_str())
         );
     }
 
@@ -21040,7 +21055,8 @@ mod tests {
         workspace.update_in(cx, |_workspace, _window, cx| {
             *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
             settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+                settings.theme.theme =
+                    Some(ThemeSelection::Static(ThemeName("Islands Light".into())));
             });
         });
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -21049,7 +21065,7 @@ mod tests {
         // Confirm the initial persisted settings contain the static theme
         // we just wrote before any toggling happens.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
+        assert!(settings_text.contains(r#""theme": "Islands Light""#));
 
         // Toggle once. This should migrate the persisted theme settings
         // into light/dark slots and enable system mode.
@@ -21067,8 +21083,8 @@ mod tests {
             parsed["theme"],
             serde_json::json!({
                 "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
+                "light": "Islands Light",
+                "dark": "Islands Dark"
             })
         );
 
