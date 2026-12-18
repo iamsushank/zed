@@ -107,6 +107,7 @@ impl GitPicker {
                     self.repository.clone(),
                     self.width,
                     show_footer,
+                    self.popover_style,
                     window,
                     cx,
                 )
@@ -480,7 +481,9 @@ impl Render for GitPicker {
                 el.on_action(cx.listener(Self::handle_drop_stash))
                     .on_action(cx.listener(Self::handle_show_stash))
             })
-            .child(self.render_tab_bar(cx))
+            .when(!self.popover_style, |this| {
+                this.child(self.render_tab_bar(cx))
+            })
             .child(self.render_active_picker(window, cx))
     }
 }

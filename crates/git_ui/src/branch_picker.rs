@@ -155,10 +155,16 @@ pub fn create_embedded(
     repository: Option<Entity<Repository>>,
     width: Rems,
     show_footer: bool,
+    show_actions: bool,
     window: &mut Window,
     cx: &mut Context<BranchList>,
 ) -> BranchList {
-    BranchList::new_embedded(workspace, repository, width, show_footer, window, cx)
+    let list = BranchList::new_embedded(workspace, repository, width, show_footer, window, cx);
+    list.picker.update(cx, |picker, cx| {
+        picker.delegate.show_actions = show_actions;
+        picker.refresh(window, cx);
+    });
+    list
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -543,8 +549,68 @@ impl Render for BranchList {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchAction {
+    UpdateProject,
+    Commit,
+    Push,
+    IncomingAndOutgoing,
+    NewWorktree,
+    NewBranch,
+    Stashes,
+}
+
+impl BranchAction {
+    const ALL: [BranchAction; 7] = [
+        BranchAction::UpdateProject,
+        BranchAction::Commit,
+        BranchAction::Push,
+        BranchAction::IncomingAndOutgoing,
+        BranchAction::NewWorktree,
+        BranchAction::NewBranch,
+        BranchAction::Stashes,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            BranchAction::UpdateProject => "Update Project…",
+            BranchAction::Commit => "Commit…",
+            BranchAction::Push => "Push…",
+            BranchAction::IncomingAndOutgoing => "Incoming and Outgoing Commits…",
+            BranchAction::NewWorktree => "New Worktree…",
+            BranchAction::NewBranch => "New Branch…",
+            BranchAction::Stashes => "Stashes…",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            BranchAction::UpdateProject => IconName::Download,
+            BranchAction::Commit => IconName::GitCommit,
+            BranchAction::Push => IconName::ArrowUp,
+            BranchAction::IncomingAndOutgoing => IconName::GitGraph,
+            BranchAction::NewWorktree => IconName::GitWorktree,
+            BranchAction::NewBranch => IconName::GitBranchPlus,
+            BranchAction::Stashes => IconName::FolderOpen,
+        }
+    }
+
+    fn workspace_action(self) -> Option<Box<dyn Action>> {
+        match self {
+            BranchAction::UpdateProject => Some(git::Pull.boxed_clone()),
+            BranchAction::Commit => Some(zed_actions::git_panel::ToggleFocus.boxed_clone()),
+            BranchAction::Push => Some(git::Push.boxed_clone()),
+            BranchAction::IncomingAndOutgoing => Some(crate::git_graph::Open.boxed_clone()),
+            BranchAction::NewWorktree => Some(zed_actions::git::Worktree.boxed_clone()),
+            BranchAction::Stashes => Some(zed_actions::git::ViewStash.boxed_clone()),
+            BranchAction::NewBranch => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
+    Action(BranchAction),
     Branch {
         branch: Branch,
         positions: Vec<usize>,
@@ -571,6 +637,7 @@ impl Entry {
 
     fn name(&self) -> &str {
         match self {
+            Entry::Action(action) => action.label(),
             Entry::Branch { branch, .. } => branch.name(),
             Entry::NewUrl { url, .. } => url.as_str(),
             Entry::NewBranch { name, .. } => name.as_str(),
@@ -675,6 +742,7 @@ pub struct BranchListDelegate {
     show_footer: bool,
     hovered_delete_index: Option<usize>,
     remote_provider_icons: HashMap<String, IconName>,
+    show_actions: bool,
 }
 
 enum BranchSelectionBehavior {
@@ -791,6 +859,8 @@ enum PickerState {
     CreateRemote(SharedString),
     /// When we set a new branch to create
     NewBranch,
+    /// When the user asked to create a branch and is typing its name
+    CreateBranch,
 }
 
 fn delete_branch_command(is_remote: bool, branch_name: &str, force: bool) -> String {
@@ -1023,6 +1093,7 @@ impl BranchListDelegate {
             show_footer: false,
             hovered_delete_index: None,
             remote_provider_icons: HashMap::default(),
+            show_actions: false,
         }
     }
 
@@ -1251,9 +1322,11 @@ impl PickerDelegate for BranchListDelegate {
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         match self.state {
             PickerState::List if self.is_select_only() => "Select a branch…",
+            PickerState::List if self.show_actions => "Search branches and actions",
             PickerState::List | PickerState::NewRemote | PickerState::NewBranch => {
                 "Switch or type to create a branch…"
             }
+            PickerState::CreateBranch => "Enter a name for the new branch…",
             PickerState::CreateRemote(_) => "Enter a name for this remote…",
         }
         .into()
@@ -1263,6 +1336,9 @@ impl PickerDelegate for BranchListDelegate {
         match self.state {
             PickerState::CreateRemote(_) => {
                 Some(SharedString::new_static("Remote name can't be empty"))
+            }
+            PickerState::CreateBranch => {
+                Some(SharedString::new_static("Branch name can't be empty"))
             }
             _ => None,
         }
@@ -1475,6 +1551,20 @@ impl PickerDelegate for BranchListDelegate {
             };
             picker
                 .update(cx, |picker, _| {
+                    if matches!(picker.delegate.state, PickerState::CreateBranch) {
+                        let query = normalize_branch_name(&query);
+                        picker.delegate.matches = if query.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![Entry::NewBranch {
+                                name: query.clone(),
+                            }]
+                        };
+                        picker.delegate.selected_index = 0;
+                        picker.delegate.last_query = query;
+                        return;
+                    }
+
                     if let PickerState::CreateRemote(url) = &picker.delegate.state {
                         let query = normalize_branch_name(&query);
                         if !query.is_empty() {
@@ -1518,6 +1608,24 @@ impl PickerDelegate for BranchListDelegate {
                         picker.delegate.state = PickerState::List;
                     }
                     let delegate = &mut picker.delegate;
+                    let mut action_count = 0;
+                    if delegate.show_actions && !delegate.is_select_only() {
+                        let lowercase_query = query.to_lowercase();
+                        let actions = BranchAction::ALL
+                            .into_iter()
+                            .filter(|action| {
+                                lowercase_query.is_empty()
+                                    || action.label().to_lowercase().contains(&lowercase_query)
+                            })
+                            .map(Entry::Action)
+                            .collect::<Vec<_>>();
+                        action_count = if lowercase_query.is_empty() {
+                            actions.len()
+                        } else {
+                            0
+                        };
+                        matches.splice(0..0, actions);
+                    }
                     delegate.matches = matches;
                     if delegate.matches.is_empty() {
                         delegate.selected_index = 0;
@@ -1531,7 +1639,10 @@ impl PickerDelegate for BranchListDelegate {
                                         || branch.name() == ref_name.as_ref()
                                 })
                             })
-                            .unwrap_or(0);
+                            .unwrap_or(action_count);
+                    } else if action_count > 0 {
+                        delegate.selected_index =
+                            core::cmp::min(action_count, delegate.matches.len() - 1);
                     } else {
                         delegate.selected_index =
                             core::cmp::min(delegate.selected_index, delegate.matches.len() - 1);
@@ -1548,6 +1659,25 @@ impl PickerDelegate for BranchListDelegate {
         };
 
         match entry {
+            Entry::Action(BranchAction::NewBranch) => {
+                self.state = PickerState::CreateBranch;
+                self.matches = Vec::new();
+                self.selected_index = 0;
+
+                cx.defer_in(window, |picker, window, cx| {
+                    picker.refresh_placeholder(window, cx);
+                    picker.set_query("", window, cx);
+                    cx.notify();
+                });
+                return;
+            }
+            Entry::Action(action) => {
+                if let Some(workspace_action) = action.workspace_action() {
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_action(workspace_action, cx);
+                    });
+                }
+            }
             Entry::Branch { branch, .. } => {
                 if let BranchSelectionBehavior::Select { on_select, .. } =
                     &self.branch_selection_behavior
@@ -1634,6 +1764,27 @@ impl PickerDelegate for BranchListDelegate {
     ) -> Option<Self::ListItem> {
         let entry = &self.matches.get(ix)?;
 
+        if let Entry::Action(action) = entry {
+            return Some(
+                ListItem::new(format!("vcs-menu-action-{ix}"))
+                    .inset(true)
+                    .spacing(ListItemSpacing::Sparse)
+                    .toggle_state(selected)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2p5()
+                            .child(
+                                Icon::new(action.icon())
+                                    .color(Color::Muted)
+                                    .size(IconSize::Small),
+                            )
+                            .child(Label::new(action.label()).single_line()),
+                    )
+                    .into_any_element(),
+            );
+        }
+
         let (commit_time, absolute_time, author_name, subject) = entry
             .as_branch()
             .and_then(|branch| {
@@ -1674,6 +1825,7 @@ impl PickerDelegate for BranchListDelegate {
         });
 
         let entry_icon = match entry {
+            Entry::Action(action) => action.icon(),
             Entry::NewUrl { .. } | Entry::NewBranch { .. } | Entry::NewRemoteName { .. } => {
                 IconName::Plus
             }
@@ -1693,6 +1845,7 @@ impl PickerDelegate for BranchListDelegate {
         };
 
         let entry_title = match entry {
+            Entry::Action(action) => Label::new(action.label()).single_line().into_any_element(),
             Entry::NewUrl { .. } => Label::new("Create Remote Repository")
                 .single_line()
                 .truncate()
@@ -1712,6 +1865,26 @@ impl PickerDelegate for BranchListDelegate {
                     .into_any_element()
             }
         };
+
+        let tracking_label = entry
+            .as_branch()
+            .filter(|branch| !branch.is_remote())
+            .and_then(|branch| branch.upstream.as_ref())
+            .and_then(|upstream| match &upstream.tracking {
+                git::repository::UpstreamTracking::Tracked(status)
+                    if status.ahead > 0 || status.behind > 0 =>
+                {
+                    let mut parts = Vec::new();
+                    if status.behind > 0 {
+                        parts.push(format!("↙{}", status.behind));
+                    }
+                    if status.ahead > 0 {
+                        parts.push(format!("↗{}", status.ahead));
+                    }
+                    Some(parts.join(" "))
+                }
+                _ => None,
+            });
 
         let focus_handle = self.focus_handle.clone();
         let picker = cx.entity();
@@ -1806,7 +1979,16 @@ impl PickerDelegate for BranchListDelegate {
                             .id("info_container")
                             .w_full()
                             .min_w_0()
-                            .child(entry_title)
+                            .child(h_flex().gap_1p5().min_w_0().child(entry_title).when_some(
+                                tracking_label,
+                                |this, label| {
+                                    this.child(
+                                        Label::new(label)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Accent),
+                                    )
+                                },
+                            ))
                             .child({
                                 let message = match entry {
                                     Entry::NewUrl { url } => format!("Based off {url}"),
@@ -1824,7 +2006,7 @@ impl PickerDelegate for BranchListDelegate {
                                             "Based off the current branch".to_string()
                                         }
                                     }
-                                    Entry::Branch { .. } => String::new(),
+                                    Entry::Action(_) | Entry::Branch { .. } => String::new(),
                                 };
 
                                 if matches!(entry, Entry::Branch { .. }) {
@@ -2144,7 +2326,7 @@ impl PickerDelegate for BranchListDelegate {
                     )
                     .into_any_element(),
             ),
-            PickerState::NewRemote => None,
+            PickerState::NewRemote | PickerState::CreateBranch => None,
         }
     }
 }
