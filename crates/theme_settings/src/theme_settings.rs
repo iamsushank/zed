@@ -461,3 +461,24 @@ pub fn increase_buffer_font_size(cx: &mut App) {
 pub fn decrease_buffer_font_size(cx: &mut App) {
     adjust_buffer_font_size(cx, |size| size - px(1.0));
 }
+
+#[cfg(test)]
+mod bundled_theme_tests {
+    use super::*;
+
+    #[test]
+    fn test_bundled_islands_theme_parses() {
+        let family: ThemeFamilyContent =
+            serde_json::from_str(include_str!("../../../assets/themes/islands/islands.json"))
+                .expect("islands.json should deserialize as a theme family");
+        let names = family
+            .themes
+            .iter()
+            .map(|theme| theme.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Islands Light", "Islands Dark"]);
+
+        let refined = refine_theme_family(family);
+        assert_eq!(refined.themes.len(), 2);
+    }
+}

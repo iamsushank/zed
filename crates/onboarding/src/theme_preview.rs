@@ -322,14 +322,14 @@ impl Component for ThemePreviewTile {
     fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
         let theme_registry = ThemeRegistry::global(cx);
 
-        let one_dark = theme_registry.get("One Dark");
-        let one_light = theme_registry.get("One Light");
+        let islands_dark = theme_registry.get("Islands Dark");
+        let islands_light = theme_registry.get("Islands Light");
         let gruvbox_dark = theme_registry.get("Gruvbox Dark");
         let gruvbox_light = theme_registry.get("Gruvbox Light");
 
         let themes_to_preview = vec![
-            one_dark.clone().ok(),
-            one_light.ok(),
+            islands_dark.clone().ok(),
+            islands_light.ok(),
             gruvbox_dark.ok(),
             gruvbox_light.ok(),
         ]
@@ -341,13 +341,13 @@ impl Component for ThemePreviewTile {
             .gap_6()
             .p_4()
             .children({
-                if let Some(one_dark) = one_dark.ok() {
+                if let Some(islands_dark) = islands_dark.ok() {
                     vec![example_group(vec![single_example(
                         "Default",
                         div()
                             .w(px(240.))
                             .h(px(180.))
-                            .child(ThemePreviewTile::new(one_dark, 0.42))
+                            .child(ThemePreviewTile::new(islands_dark, 0.42))
                             .into_any_element(),
                     )])]
                 } else {
