@@ -35,6 +35,7 @@ pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
     workspace_id: Option<WorkspaceId>,
     _subscription: Subscription,
+    _mask_subscription: Subscription,
 }
 
 /// Persists the query and active filters of the just-closed Text Finder in the per-project
@@ -402,9 +403,18 @@ impl TextFinder {
                 return;
             };
 
-            let delegate = delegate_task.await;
+            let mut delegate = delegate_task.await;
             workspace
                 .update_in(cx, |workspace, window, cx| {
+                    delegate.active_directory = workspace
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx))
+                        .and_then(|project_path| {
+                            Some(ProjectPath {
+                                worktree_id: project_path.worktree_id,
+                                path: project_path.path.parent()?.into(),
+                            })
+                        });
                     let workspace_id = workspace.database_id();
                     workspace.toggle_modal(window, cx, |window, cx| {
                         Self::new(delegate, seed_query, workspace_id, window, cx)
@@ -422,6 +432,14 @@ impl TextFinder {
         cx: &mut Context<Self>,
     ) -> Self {
         let project = delegate.project(cx).clone();
+        let include_editor = delegate
+            .project_search_view
+            .read(cx)
+            .included_files_editor()
+            .clone();
+        delegate
+            .project_search_view
+            .update(cx, |view, _| view.set_filters_enabled(true));
         let languages = project.read(cx).languages().clone();
         let preview = picker_preview::editor_preview(project, window, cx);
         let query_editor = cx.new(|cx| Editor::single_line(window, cx));
@@ -434,6 +452,7 @@ impl TextFinder {
                 window,
                 cx,
             )
+            .with_default_preview_layout(picker::PreviewLayout::Below, window, cx)
         });
         let picker_weak = picker.downgrade();
         let picker_focus_handle = picker.focus_handle(cx);
@@ -473,11 +492,22 @@ impl TextFinder {
         let subscription = cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(DismissEvent);
         });
+        let mask_subscription = cx.subscribe_in(
+            &include_editor,
+            window,
+            |this, _, event: &editor::EditorEvent, window, cx| {
+                if matches!(event, editor::EditorEvent::Edited { .. }) {
+                    this.picker
+                        .update(cx, |picker, cx| picker.refresh(window, cx));
+                }
+            },
+        );
 
         Self {
             picker,
             workspace_id,
             _subscription: subscription,
+            _mask_subscription: mask_subscription,
         }
     }
 

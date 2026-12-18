@@ -78,7 +78,7 @@ actions!(
     ]
 );
 
-fn split_glob_patterns(text: &str) -> Vec<&str> {
+pub(crate) fn split_glob_patterns(text: &str) -> Vec<&str> {
     let mut patterns = Vec::new();
     let mut pattern_start = 0;
     let mut brace_depth: usize = 0;
@@ -2243,6 +2243,14 @@ impl ProjectSearchView {
     /// not record parse errors in `panels_with_errors`); invalid globs fall back
     /// to a default (match-all) matcher. Shared with the text finder, which is
     /// backed by the same view.
+    pub(crate) fn included_files_editor(&self) -> &Entity<Editor> {
+        &self.included_files_editor
+    }
+
+    pub(crate) fn set_filters_enabled(&mut self, enabled: bool) {
+        self.filters_enabled = enabled;
+    }
+
     pub(crate) fn file_path_filters(&self, cx: &App) -> (PathMatcher, PathMatcher) {
         if !self.filters_enabled {
             return (PathMatcher::default(), PathMatcher::default());

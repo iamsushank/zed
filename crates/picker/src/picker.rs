@@ -522,6 +522,24 @@ impl<D: PickerDelegate> Picker<D> {
         )
     }
 
+    /// Opens the preview in `layout` the first time this picker is used. Once
+    /// the user has chosen a layout, their choice is kept instead.
+    pub fn with_default_preview_layout(
+        mut self,
+        layout: preview::Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let has_saved_layout = persistence::load_last_preview_layout(D::name(), cx)
+            .log_err()
+            .flatten()
+            .is_some();
+        if self.preview.is_some() && !has_saved_layout {
+            self.set_preview_layout(layout, window, cx);
+        }
+        self
+    }
+
     pub fn list_with_preview_and_query_editor(
         delegate: D,
         preview: Arc<dyn PreviewBackend>,
