@@ -2,12 +2,13 @@ use std::any::TypeId;
 
 use debugger_panel::DebugPanel;
 use editor::{Editor, MultiBufferOffsetUtf16};
-use gpui::{Action, App, DispatchPhase, EntityInputHandler, TaskExt, actions};
+use gpui::{Action, App, DispatchPhase, Entity, EntityInputHandler, TaskExt, WeakEntity, actions};
 use new_process_modal::{NewProcessModal, NewProcessMode};
 use project::debugger::{self, breakpoint_store::SourceBreakpoint, session::ThreadStatus};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::DebugSession;
+use session::running::breakpoint_list::BreakpointsModal;
 
 use tasks_ui::{Spawn, TaskOverrides};
 use ui::{FluentBuilder, InteractiveElement};
@@ -55,6 +56,10 @@ actions!(
         Stop,
         /// Toggles whether to ignore all breakpoints.
         ToggleIgnoreBreakpoints,
+        /// Focuses the expression field of the variables view to evaluate an expression or add a watch.
+        Evaluate,
+        /// Opens a dialog listing all breakpoints in the project.
+        ViewBreakpoints,
         /// Clears all breakpoints in the project.
         ClearAllBreakpoints,
         /// Focuses on the debugger console panel.
@@ -124,6 +129,44 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace: &mut Workspace, _: &Start, window, cx| {
                 NewProcessModal::show(workspace, window, NewProcessMode::Debug, None, cx);
+            })
+            .register_action(
+                |workspace: &mut Workspace, _: &ViewBreakpoints, window, cx| {
+                    let session = workspace
+                        .panel::<DebugPanel>(cx)
+                        .and_then(|panel| panel.read(cx).active_session())
+                        .map(|session| session.read(cx).running_state().read(cx).session().clone());
+                    let weak_workspace = workspace.weak_handle();
+                    let project = workspace.project().clone();
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        BreakpointsModal::new(session, weak_workspace, &project, window, cx)
+                    });
+                },
+            )
+            .register_action(|workspace: &mut Workspace, _: &Evaluate, window, cx| {
+                let Some(debug_panel) = workspace.panel::<DebugPanel>(cx) else {
+                    return;
+                };
+                let selected_text = workspace.active_item_as::<Editor>(cx).and_then(|editor| {
+                    editor.update(cx, |editor, cx| {
+                        let selection = editor
+                            .selections
+                            .newest_adjusted(&editor.display_snapshot(cx));
+                        if selection.is_empty() {
+                            return None;
+                        }
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        Some(
+                            snapshot
+                                .text_for_range(selection.range())
+                                .collect::<String>(),
+                        )
+                    })
+                });
+                workspace.focus_panel::<DebugPanel>(window, cx);
+                debug_panel.update(cx, |debug_panel, cx| {
+                    debug_panel.focus_expression_input(selected_text, window, cx);
+                });
             })
             .register_action(|workspace: &mut Workspace, _: &Rerun, window, cx| {
                 let Some(debug_panel) = workspace.panel::<DebugPanel>(cx) else {
@@ -311,51 +354,7 @@ pub fn init(cx: &mut App) {
                                 if phase != DispatchPhase::Bubble {
                                     return;
                                 }
-                                maybe!({
-                                    let (buffer, position) = editor
-                                        .update(cx, |editor, cx| {
-                                            let cursor_point: language::Point = editor
-                                                .selections
-                                                .newest(&editor.display_snapshot(cx))
-                                                .head();
-
-                                            editor
-                                                .buffer()
-                                                .read(cx)
-                                                .point_to_buffer_point(cursor_point, cx)
-                                        })
-                                        .ok()??;
-
-                                    let path =
-                                debugger::breakpoint_store::BreakpointStore::abs_path_from_buffer(
-                                    &buffer, cx,
-                                )?;
-
-                                    let source_breakpoint = SourceBreakpoint {
-                                        row: position.row,
-                                        path,
-                                        message: None,
-                                        condition: None,
-                                        hit_condition: None,
-                                        state: debugger::breakpoint_store::BreakpointState::Enabled,
-                                    };
-
-                                    active_session.update(cx, |session, cx| {
-                                        session.running_state().update(cx, |state, cx| {
-                                            if let Some(thread_id) = state.selected_thread_id() {
-                                                state.session().update(cx, |session, cx| {
-                                                    session.run_to_position(
-                                                        source_breakpoint,
-                                                        thread_id,
-                                                        cx,
-                                                    );
-                                                })
-                                            }
-                                        });
-                                    });
-
-                                    Some(())
-                                });
+                                run_to_cursor(&editor, &active_session, cx);
                             }
                         },
                     );
@@ -411,6 +410,49 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub(crate) fn run_to_cursor(
+    editor: &WeakEntity<Editor>,
+    active_session: &Entity<DebugSession>,
+    cx: &mut App,
+) -> Option<()> {
+    let (buffer, position) = editor
+        .update(cx, |editor, cx| {
+            let cursor_point: language::Point = editor
+                .selections
+                .newest(&editor.display_snapshot(cx))
+                .head();
+
+            editor
+                .buffer()
+                .read(cx)
+                .point_to_buffer_point(cursor_point, cx)
+        })
+        .ok()??;
+
+    let path = debugger::breakpoint_store::BreakpointStore::abs_path_from_buffer(&buffer, cx)?;
+
+    let source_breakpoint = SourceBreakpoint {
+        row: position.row,
+        path,
+        message: None,
+        condition: None,
+        hit_condition: None,
+        state: debugger::breakpoint_store::BreakpointState::Enabled,
+    };
+
+    active_session.update(cx, |session, cx| {
+        session.running_state().update(cx, |state, cx| {
+            if let Some(thread_id) = state.selected_thread_id() {
+                state.session().update(cx, |session, cx| {
+                    session.run_to_position(source_breakpoint, thread_id, cx);
+                })
+            }
+        });
+    });
+
+    Some(())
 }
 
 fn spawn_task_or_modal(

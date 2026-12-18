@@ -1729,7 +1729,6 @@ impl RunningState {
         });
     }
 
-    #[cfg(test)]
     pub(crate) fn variable_list(&self) -> &Entity<VariableList> {
         &self.variable_list
     }
@@ -2006,57 +2005,47 @@ impl RunningState {
             this.activate_item(0, false, false, window, cx);
         });
 
-        let center_pane = new_debugger_pane(workspace.clone(), project.clone(), window, cx);
-        let center_pane_handle = center_pane.downgrade();
-        let center_console = SubView::console(
-            console.clone(),
-            running_state.clone(),
-            center_pane_handle.clone(),
-            cx,
-        );
-        let center_variables = SubView::new(
+        let rightmost_pane = new_debugger_pane(workspace.clone(), project, window, cx);
+        let rightmost_pane_handle = rightmost_pane.downgrade();
+        let rightmost_variables = SubView::new(
             variable_list.focus_handle(cx),
             variable_list.clone().into(),
             DebuggerPaneItem::Variables,
             running_state.clone(),
-            center_pane_handle,
+            rightmost_pane_handle.clone(),
             cx,
         );
-
-        center_pane.update(cx, |this, cx| {
-            this.add_item(Box::new(center_console), true, false, None, window, cx);
-
-            this.add_item(Box::new(center_variables), true, false, None, window, cx);
-            this.activate_item(0, false, false, window, cx);
-        });
-
-        let rightmost_pane = new_debugger_pane(workspace.clone(), project, window, cx);
+        let rightmost_console = SubView::console(
+            console.clone(),
+            running_state.clone(),
+            rightmost_pane_handle.clone(),
+            cx,
+        );
         let rightmost_terminal = SubView::new(
             debug_terminal.focus_handle(cx),
             debug_terminal.clone().into(),
             DebuggerPaneItem::Terminal,
             running_state,
-            rightmost_pane.downgrade(),
+            rightmost_pane_handle,
             cx,
         );
         rightmost_pane.update(cx, |this, cx| {
+            this.add_item(Box::new(rightmost_variables), true, false, None, window, cx);
+            this.add_item(Box::new(rightmost_console), true, false, None, window, cx);
             this.add_item(Box::new(rightmost_terminal), false, false, None, window, cx);
+            this.activate_item(0, false, false, window, cx);
         });
 
-        subscriptions.extend(
-            [&leftmost_pane, &center_pane, &rightmost_pane]
-                .into_iter()
-                .map(|entity| {
-                    (
-                        entity.entity_id(),
-                        cx.subscribe_in(entity, window, Self::handle_pane_event),
-                    )
-                }),
-        );
+        subscriptions.extend([&leftmost_pane, &rightmost_pane].into_iter().map(|entity| {
+            (
+                entity.entity_id(),
+                cx.subscribe_in(entity, window, Self::handle_pane_event),
+            )
+        }));
 
         let group_root = workspace::PaneAxis::new(
             dock_axis.invert(),
-            [leftmost_pane, center_pane, rightmost_pane]
+            [leftmost_pane, rightmost_pane]
                 .into_iter()
                 .map(workspace::Member::Pane)
                 .collect(),

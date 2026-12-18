@@ -4,11 +4,11 @@ use crate::session::running::RunningState;
 use crate::session::running::breakpoint_list::BreakpointList;
 
 use crate::{
-    ClearAllBreakpoints, Continue, ContinueThread, CopyDebugAdapterArguments, Detach,
+    ClearAllBreakpoints, Continue, ContinueThread, CopyDebugAdapterArguments, Detach, Evaluate,
     FocusBreakpointList, FocusConsole, FocusFrames, FocusLoadedSources, FocusModules,
     FocusTerminal, FocusVariables, NewProcessModal, NewProcessMode, Pause, RerunSession, StepInto,
     StepOut, StepOver, Stop, ToggleExpandItem, ToggleSessionPicker, ToggleThreadPicker,
-    persistence, spawn_task_or_modal,
+    persistence, run_to_cursor, spawn_task_or_modal,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::IndexMap;
@@ -858,6 +858,37 @@ impl DebugPanel {
                                             }
                                         }),
                                 )
+                                .child(
+                                    IconButton::new(
+                                        "debug-run-to-cursor",
+                                        IconName::DebugRunToCursor,
+                                    )
+                                    .icon_size(IconSize::Small)
+                                    .disabled(thread_status != ThreadStatus::Stopped)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.run_to_cursor(cx);
+                                    }))
+                                    .tooltip(Tooltip::text("Run to Cursor")),
+                                )
+                                .child(
+                                    IconButton::new("debug-evaluate", IconName::DebugEvaluate)
+                                        .icon_size(IconSize::Small)
+                                        .disabled(thread_status != ThreadStatus::Stopped)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus_expression_input(None, window, cx);
+                                        }))
+                                        .tooltip({
+                                            let focus_handle = focus_handle.clone();
+                                            move |_window, cx| {
+                                                Tooltip::for_action_in(
+                                                    "Evaluate Expression",
+                                                    &Evaluate,
+                                                    &focus_handle,
+                                                    cx,
+                                                )
+                                            }
+                                        }),
+                                )
                                 .child(Divider::vertical())
                                 .child(
                                     IconButton::new("debug-restart", IconName::RotateCcw)
@@ -1247,6 +1278,40 @@ impl DebugPanel {
     ) -> Result<Task<Result<()>>> {
         tasks_ui::insert_task_json_into_editor(editor, new_scenario, window, cx)?;
         Ok(editor.save(SaveOptions::default(), project, window, cx))
+    }
+
+    pub(crate) fn run_to_cursor(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        let Some(editor) = self
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        run_to_cursor(&editor.downgrade(), &session, cx);
+    }
+
+    pub(crate) fn focus_expression_input(
+        &mut self,
+        initial_text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        session.update(cx, |session, cx| {
+            session.running_state().update(cx, |running, cx| {
+                running.activate_item(DebuggerPaneItem::Variables, window, cx);
+                running.variable_list().update(cx, |variable_list, cx| {
+                    variable_list.focus_expression_input(initial_text, window, cx);
+                });
+            });
+        });
     }
 
     pub(crate) fn toggle_thread_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {

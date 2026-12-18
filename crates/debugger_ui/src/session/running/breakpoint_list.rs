@@ -4,8 +4,8 @@ use dap::{Capabilities, ExceptionBreakpointsFilter, adapters::DebugAdapterName};
 use db::kvp::KeyValueStore;
 use editor::Editor;
 use gpui::{
-    Action, AppContext, ClickEvent, Entity, FocusHandle, Focusable, MouseButton, ScrollStrategy,
-    Task, UniformListScrollHandle, WeakEntity, actions, uniform_list,
+    Action, AppContext, ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    MouseButton, ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, actions, uniform_list,
 };
 use itertools::Itertools;
 use language::Point;
@@ -23,7 +23,7 @@ use ui::{
     ScrollAxes, StatefulInteractiveElement, Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathExt;
-use workspace::Workspace;
+use workspace::{ModalView, Workspace};
 use zed_actions::{ToggleEnableBreakpoint, UnsetBreakpoint};
 
 actions!(
@@ -60,6 +60,60 @@ pub(crate) struct BreakpointList {
 impl Focusable for BreakpointList {
     fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+pub(crate) struct BreakpointsModal {
+    breakpoint_list: Entity<BreakpointList>,
+}
+
+impl BreakpointsModal {
+    pub(crate) fn new(
+        session: Option<Entity<Session>>,
+        workspace: WeakEntity<Workspace>,
+        project: &Entity<Project>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            breakpoint_list: BreakpointList::new(session, workspace, project, window, cx),
+        }
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+impl EventEmitter<DismissEvent> for BreakpointsModal {}
+
+impl ModalView for BreakpointsModal {}
+
+impl Focusable for BreakpointsModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.breakpoint_list.focus_handle(cx)
+    }
+}
+
+impl Render for BreakpointsModal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        v_flex()
+            .key_context("BreakpointsModal")
+            .on_action(cx.listener(Self::cancel))
+            .elevation_3(cx)
+            .w(rems(48.))
+            .h(rems(28.))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(Label::new("Breakpoints").size(LabelSize::Large)),
+            )
+            .child(div().flex_1().min_h_0().child(self.breakpoint_list.clone()))
     }
 }
 

@@ -92,6 +92,10 @@ async fn test_handle_output_event(executor: BackgroundExecutor, cx: &mut TestApp
             item.running_state().clone()
         });
 
+    running_state.update_in(cx, |running_state, window, cx| {
+        running_state.activate_item(crate::persistence::DebuggerPaneItem::Console, window, cx);
+    });
+
     cx.run_until_parked();
 
     // assert we have output from before the thread stopped

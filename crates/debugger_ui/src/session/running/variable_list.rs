@@ -5,10 +5,10 @@ use dap::{
     ScopePresentationHint, StackFrameId, VariablePresentationHint, VariablePresentationHintKind,
     VariableReference,
 };
-use editor::Editor;
+use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
     Action, AnyElement, ClickEvent, ClipboardItem, Context, DismissEvent, Empty, Entity,
-    FocusHandle, Focusable, Hsla, MouseDownEvent, Point, Subscription, TaskExt,
+    FocusHandle, Focusable, Hsla, MouseDownEvent, Point, Subscription, TaskExt, TextStyle,
     TextStyleRefinement, UniformListScrollHandle, WeakEntity, actions, anchored, deferred,
     uniform_list,
 };
@@ -18,7 +18,9 @@ use project::debugger::{
     dap_command::DataBreakpointContext,
     session::{Session, SessionEvent, Watcher},
 };
+use settings::Settings;
 use std::{collections::HashMap, ops::Range, sync::Arc};
+use theme_settings::ThemeSettings;
 use ui::{ContextMenu, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar, prelude::*};
 use util::{debug_panic, maybe};
 
@@ -198,6 +200,7 @@ pub struct VariableList {
     open_context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     focus_handle: FocusHandle,
     edited_path: Option<(EntryPath, Entity<Editor>)>,
+    expression_input: Entity<Editor>,
     disabled: bool,
     memory_view: Entity<MemoryView>,
     weak_running: WeakEntity<RunningState>,
@@ -242,6 +245,16 @@ impl VariableList {
 
         let list_state = UniformListScrollHandle::default();
 
+        let expression_input = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Evaluate expression or add a watch", window, cx);
+            editor.set_use_autoclose(false);
+            editor.set_show_gutter(false, cx);
+            editor.set_show_wrap_guides(false, cx);
+            editor.set_show_indent_guides(false, cx);
+            editor
+        });
+
         Self {
             list_handle: list_state,
             session,
@@ -252,12 +265,99 @@ impl VariableList {
             open_context_menu: None,
             disabled: false,
             edited_path: None,
+            expression_input,
             entries: Default::default(),
             max_width_index: None,
             entry_states: Default::default(),
             weak_running,
             memory_view,
         }
+    }
+
+    pub(crate) fn focus_expression_input(
+        &mut self,
+        initial_text: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.expression_input.update(cx, |editor, cx| {
+            if let Some(text) = initial_text {
+                editor.set_text(text, window, cx);
+                editor.select_all(&editor::actions::SelectAll, window, cx);
+            }
+            editor.focus_handle(cx).focus(window, cx);
+        });
+    }
+
+    fn submit_expression(
+        &mut self,
+        _: &menu::Confirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let expression = self.expression_input.read(cx).text(cx).trim().to_string();
+        if expression.is_empty() {
+            return;
+        }
+        let Some(stack_frame_id) = self.selected_stack_frame_id else {
+            return;
+        };
+
+        self.expression_input
+            .update(cx, |editor, cx| editor.clear(window, cx));
+
+        let add_watcher_task = self.session.update(cx, |session, cx| {
+            session.add_watcher(expression.into(), stack_frame_id, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            add_watcher_task.await?;
+            this.update(cx, |this, cx| this.build_entries(cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn render_expression_input(&self, cx: &Context<Self>) -> impl IntoElement {
+        let settings = ThemeSettings::get_global(cx);
+        let colors = cx.theme().colors();
+        let text_style = TextStyle {
+            color: colors.text,
+            font_family: settings.buffer_font.family.clone(),
+            font_features: settings.buffer_font.features.clone(),
+            font_size: settings.buffer_font_size(cx).into(),
+            font_weight: settings.buffer_font.weight,
+            line_height: relative(settings.buffer_line_height.value()),
+            ..Default::default()
+        };
+        let style = EditorStyle {
+            background: colors.editor_background,
+            local_player: cx.theme().players().local(),
+            text: text_style,
+            ..Default::default()
+        };
+
+        h_flex()
+            .id("variable-list-expression-input")
+            .on_action(cx.listener(Self::submit_expression))
+            .mx_1()
+            .mt_1()
+            .mb_0p5()
+            .px_1p5()
+            .py_0p5()
+            .gap_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(colors.border_variant)
+            .bg(colors.editor_background)
+            .child(
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .child(EditorElement::new(&self.expression_input, style)),
+            )
     }
 
     pub(super) fn disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
@@ -1633,6 +1733,7 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::remove_watcher))
             .on_action(cx.listener(Self::toggle_data_breakpoint))
             .on_action(cx.listener(Self::jump_to_variable_memory))
+            .child(self.render_expression_input(cx))
             .child(
                 uniform_list(
                     "variable-list",
