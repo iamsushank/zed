@@ -1122,6 +1122,7 @@ impl VsCodeSettings {
             }),
             zoomed_padding: None,
             islands_layout: None,
+            tool_window_stripes: None,
             focus_follows_mouse: None,
         }
     }

@@ -46,6 +46,7 @@ pub struct WorkspaceSettings {
     pub fullscreen_mode: settings::FullscreenMode,
     pub zoomed_padding: bool,
     pub islands_layout: bool,
+    pub tool_window_stripes: bool,
     pub window_decorations: settings::WindowDecorations,
     pub focus_follows_mouse: FocusFollowsMouse,
 }
@@ -153,6 +154,7 @@ impl Settings for WorkspaceSettings {
             fullscreen_mode: workspace.fullscreen_mode.unwrap(),
             zoomed_padding: workspace.zoomed_padding.unwrap(),
             islands_layout: workspace.islands_layout.unwrap(),
+            tool_window_stripes: workspace.tool_window_stripes.unwrap(),
             window_decorations: workspace.window_decorations.unwrap(),
             focus_follows_mouse: FocusFollowsMouse {
                 enabled: workspace

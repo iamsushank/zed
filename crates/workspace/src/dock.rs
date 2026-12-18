@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
+    ContextMenu, CountBadge, Divider, DividerColor, IconButton, TintColor, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -381,8 +381,15 @@ struct PanelEntry {
     _subscriptions: [Subscription; 4],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelButtonsLayout {
+    StatusBar,
+    Stripe,
+}
+
 pub struct PanelButtons {
     dock: Entity<Dock>,
+    layout: PanelButtonsLayout,
     _settings_subscription: Subscription,
 }
 
@@ -1380,10 +1387,19 @@ impl Render for Dock {
 
 impl PanelButtons {
     pub fn new(dock: Entity<Dock>, cx: &mut Context<Self>) -> Self {
+        Self::with_layout(dock, PanelButtonsLayout::StatusBar, cx)
+    }
+
+    pub fn new_stripe(dock: Entity<Dock>, cx: &mut Context<Self>) -> Self {
+        Self::with_layout(dock, PanelButtonsLayout::Stripe, cx)
+    }
+
+    fn with_layout(dock: Entity<Dock>, layout: PanelButtonsLayout, cx: &mut Context<Self>) -> Self {
         cx.observe(&dock, |_, _, cx| cx.notify()).detach();
         let settings_subscription = cx.observe_global::<SettingsStore>(|_, cx| cx.notify());
         Self {
             dock,
+            layout,
             _settings_subscription: settings_subscription,
         }
     }
@@ -1391,14 +1407,27 @@ impl PanelButtons {
 
 impl Render for PanelButtons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.layout;
+        let stripes_enabled = WorkspaceSettings::get_global(cx).tool_window_stripes;
+        if (layout == PanelButtonsLayout::Stripe) != stripes_enabled {
+            return div().into_any_element();
+        }
+        let is_stripe = layout == PanelButtonsLayout::Stripe;
+
         let dock = self.dock.read(cx);
         let active_index = dock.active_panel_index;
         let is_open = dock.is_open;
         let dock_position = dock.position;
 
-        let (menu_anchor, menu_attach) = match dock.position {
-            DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
-            DockPosition::Bottom | DockPosition::Right => (Anchor::BottomRight, Anchor::TopRight),
+        let (menu_anchor, menu_attach) = match (layout, dock.position) {
+            (PanelButtonsLayout::Stripe, DockPosition::Right) => {
+                (Anchor::TopRight, Anchor::TopLeft)
+            }
+            (PanelButtonsLayout::Stripe, _) => (Anchor::TopLeft, Anchor::TopRight),
+            (PanelButtonsLayout::StatusBar, DockPosition::Left) => {
+                (Anchor::BottomLeft, Anchor::TopLeft)
+            }
+            (PanelButtonsLayout::StatusBar, _) => (Anchor::BottomRight, Anchor::TopRight),
         };
 
         let dock_entity = self.dock.clone();
@@ -1424,17 +1453,24 @@ impl Render for PanelButtons {
                 let workspace_for_menu = workspace.clone();
 
                 let is_active_button = Some(i) == active_index && is_open;
+                let panel_toggle_action = entry.panel.toggle_action(window, cx);
                 let (action, tooltip) = if is_active_button {
                     let action = dock.toggle_action();
 
-                    let tooltip: SharedString =
-                        format!("Close {} Dock", dock.position.label()).into();
+                    let tooltip: SharedString = if is_stripe {
+                        icon_tooltip.into()
+                    } else {
+                        format!("Close {} Dock", dock.position.label()).into()
+                    };
 
                     (action, tooltip)
                 } else {
-                    let action = entry.panel.toggle_action(window, cx);
-
-                    (action, icon_tooltip.into())
+                    (panel_toggle_action.boxed_clone(), icon_tooltip.into())
+                };
+                let tooltip_action = if is_stripe {
+                    panel_toggle_action
+                } else {
+                    action.boxed_clone()
                 };
 
                 let focus_handle = dock.panel_button_focus_handle(window, cx);
@@ -1537,6 +1573,11 @@ impl Render for PanelButtons {
                             // tooltip when panel state changes (e.g., via keyboard shortcut)
                             let button = IconButton::new((name, is_active_button as u64), icon)
                                 .icon_size(IconSize::Small)
+                                .when(is_stripe, |this| {
+                                    this.size(ButtonSize::Medium)
+                                        .icon_size(IconSize::Medium)
+                                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                                })
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .aria_label(icon_tooltip)
@@ -1549,7 +1590,7 @@ impl Render for PanelButtons {
                                 })
                                 .when(!is_active, |this| {
                                     this.tooltip(move |_window, cx| {
-                                        Tooltip::for_action(tooltip.clone(), &*action, cx)
+                                        Tooltip::for_action(tooltip.clone(), &*tooltip_action, cx)
                                     })
                                 });
 
@@ -1564,6 +1605,14 @@ impl Render for PanelButtons {
                 )
             })
             .collect();
+
+        if is_stripe {
+            return v_flex()
+                .gap_0p5()
+                .items_center()
+                .children(buttons)
+                .into_any_element();
+        }
 
         if dock_position == DockPosition::Right {
             buttons.reverse();
@@ -1583,6 +1632,7 @@ impl Render for PanelButtons {
             .when(has_buttons && dock.position == DockPosition::Left, |this| {
                 this.child(Divider::vertical().color(DividerColor::Border))
             })
+            .into_any_element()
     }
 }
 

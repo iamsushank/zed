@@ -148,6 +148,11 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: true
     pub islands_layout: Option<bool>,
+    /// Whether panel buttons are shown in vertical stripes on the left and
+    /// right window edges instead of in the status bar.
+    ///
+    /// Default: true
+    pub tool_window_stripes: Option<bool>,
     /// Whether invoking a panel's `ToggleFocus` action while the panel is
     /// already focused closes the panel, instead of just moving focus back
     /// to the editor. This only applies to a panel's focus-toggle action, not
