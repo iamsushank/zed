@@ -1,9 +1,12 @@
 use crate::{
     Copy, CopyAndTrim, CopyPermalinkToLine, Cut, DisplayPoint, DisplaySnapshot, Editor,
     EvaluateSelectedText, FindAllReferences, GoToDeclaration, GoToDefinition, GoToImplementation,
-    GoToTypeDefinition, Paste, Rename, RevealInFileManager, RunToCursor, SelectMode,
+    GoToTypeDefinition, OpenResultsIn, Paste, Rename, RevealInFileManager, RunToCursor, SelectMode,
     SelectionEffects, SelectionExt, ToDisplayPoint, ToggleCodeActions,
-    actions::{Format, FormatSelections},
+    actions::{
+        DiffClipboardWithSelection, Fold, FoldAll, Format, FormatSelections, OrganizeImports,
+        ToggleGitBlameInline, UnfoldAll, UnfoldLines,
+    },
     selections_collection::SelectionsCollection,
 };
 use gpui::prelude::FluentBuilder;
@@ -246,85 +249,105 @@ pub fn deploy_context_menu(
         ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
             let builder = menu
                 .on_blur_subscription(Subscription::new(|| {}))
+                .action(
+                    "Show Context Actions",
+                    Box::new(ToggleCodeActions {
+                        deployed_from: None,
+                        quick_launch: false,
+                    }),
+                )
                 .when(run_to_cursor, |builder| {
                     builder.action("Run to Cursor", Box::new(RunToCursor))
                 })
                 .when(evaluate_selection && has_selections, |builder| {
                     builder.action("Evaluate Selection", Box::new(EvaluateSelectedText))
                 })
-                .when(
-                    run_to_cursor || (evaluate_selection && has_selections),
-                    |builder| builder.separator(),
-                )
-                .action("Go to Definition", Box::new(GoToDefinition::default()))
-                .action("Go to Declaration", Box::new(GoToDeclaration::default()))
-                .action(
-                    "Go to Type Definition",
-                    Box::new(GoToTypeDefinition::default()),
-                )
-                .action(
-                    "Go to Implementation",
-                    Box::new(GoToImplementation::default()),
-                )
-                .action(
-                    "Find All References",
-                    Box::new(FindAllReferences::default()),
-                )
-                .action(
-                    "Show Incoming Calls",
-                    Box::new(zed_actions::ShowIncomingCalls),
-                )
-                .action(
-                    "Show Outgoing Calls",
-                    Box::new(zed_actions::ShowOutgoingCalls),
-                )
                 .separator()
-                .action("Rename Symbol", Box::new(Rename))
-                .action("Format Buffer", Box::new(Format))
-                .when(format_selections, |cx| {
-                    cx.action("Format Selections", Box::new(FormatSelections))
+                .action("Paste", Box::new(Paste))
+                .submenu("Copy / Paste Special", |menu, _, _| {
+                    menu.action("Cut", Box::new(Cut))
+                        .action("Copy", Box::new(Copy))
+                        .action("Copy and Trim", Box::new(CopyAndTrim))
                 })
+                .separator()
                 .action(
-                    "Show Code Actions",
-                    Box::new(ToggleCodeActions {
-                        deployed_from: None,
-                        quick_launch: false,
+                    "Find Usages",
+                    Box::new(FindAllReferences {
+                        always_open_multibuffer: true,
+                        open_results_in: Some(OpenResultsIn::Picker),
                     }),
                 )
+                .submenu("Go To", |menu, _, _| {
+                    menu.action("Declaration or Usages", Box::new(GoToDefinition::default()))
+                        .action("Declaration", Box::new(GoToDeclaration::default()))
+                        .action("Type Declaration", Box::new(GoToTypeDefinition::default()))
+                        .action("Implementation", Box::new(GoToImplementation::default()))
+                        .separator()
+                        .action("Incoming Calls", Box::new(zed_actions::ShowIncomingCalls))
+                        .action("Outgoing Calls", Box::new(zed_actions::ShowOutgoingCalls))
+                })
+                .submenu("Folding", |menu, _, _| {
+                    menu.action("Fold", Box::new(Fold))
+                        .action("Unfold", Box::new(UnfoldLines))
+                        .action("Fold All", Box::new(FoldAll))
+                        .action("Unfold All", Box::new(UnfoldAll))
+                })
+                .separator()
+                .action("Rename…", Box::new(Rename))
+                .submenu("Refactor", |menu, _, _| {
+                    menu.action("Rename…", Box::new(Rename))
+                        .action(
+                            "Show Refactorings…",
+                            Box::new(ToggleCodeActions {
+                                deployed_from: None,
+                                quick_launch: false,
+                            }),
+                        )
+                        .action("Optimize Imports", Box::new(OrganizeImports))
+                })
+                .action("Reformat Code", Box::new(Format))
+                .when(format_selections, |cx| {
+                    cx.action("Reformat Selection", Box::new(FormatSelections))
+                })
                 .when(!disable_ai && has_selections, |this| {
                     this.action("Add to Agent Thread", Box::new(AddSelectionToThread))
                 })
                 .separator()
-                .action("Cut", Box::new(Cut))
-                .action("Copy", Box::new(Copy))
-                .action("Copy and Trim", Box::new(CopyAndTrim))
-                .action("Paste", Box::new(Paste))
+                .action(
+                    "Split Right",
+                    Box::new(workspace::pane::SplitRight::default()),
+                )
+                .submenu("Open In", move |menu, _, _| {
+                    menu.action_disabled_when(
+                        !has_reveal_target,
+                        ui::utils::reveal_in_file_manager_label(false),
+                        Box::new(RevealInFileManager),
+                    )
+                    .action_disabled_when(!has_reveal_target, "Terminal", Box::new(OpenInTerminal))
+                    .when(is_markdown, |builder| {
+                        builder.action("Markdown Preview", Box::new(OpenMarkdownPreview))
+                    })
+                    .when(is_svg, |builder| {
+                        builder.action("SVG Preview", Box::new(OpenSvgPreview))
+                    })
+                })
+                .submenu("Git", move |menu, _, _| {
+                    menu.action_disabled_when(
+                        !has_git_repo,
+                        "Show History for File",
+                        Box::new(git::FileHistory),
+                    )
+                    .action("Toggle Inline Blame", Box::new(ToggleGitBlameInline))
+                    .action_disabled_when(
+                        !has_git_repo,
+                        "Copy Permalink to Line",
+                        Box::new(CopyPermalinkToLine),
+                    )
+                })
                 .separator()
-                .action_disabled_when(
-                    !has_reveal_target,
-                    ui::utils::reveal_in_file_manager_label(false),
-                    Box::new(RevealInFileManager),
-                )
-                .when(is_markdown, |builder| {
-                    builder.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                })
-                .when(is_svg, |builder| {
-                    builder.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                })
-                .action_disabled_when(
-                    !has_reveal_target,
-                    "Open in Terminal",
-                    Box::new(OpenInTerminal),
-                )
-                .action_disabled_when(
-                    !has_git_repo,
-                    "Copy Permalink to Line",
-                    Box::new(CopyPermalinkToLine),
-                )
-                .action_disabled_when(
-                    !has_git_repo,
-                    "View File History",
-                    Box::new(git::FileHistory),
+                .action(
+                    "Compare with Clipboard",
+                    Box::new(DiffClipboardWithSelection),
                 );
             match focus {
                 Some(focus) => builder.context(focus),
@@ -458,6 +481,6 @@ mod tests {
         });
         cx.run_until_parked();
 
-        assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
+        assert!(cx.debug_bounds("MENU_ITEM-Paste").is_some());
     }
 }
