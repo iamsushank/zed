@@ -10210,6 +10210,72 @@ impl Repository {
         )
     }
 
+    pub fn merge_branch(&mut self, branch_name: String) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "merge_branch",
+            Some(format!("git merge {branch_name}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.merge_branch(branch_name).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Merging is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn rebase_onto(&mut self, base: String) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "rebase_onto",
+            Some(format!("git rebase {base}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.rebase_onto(base).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Rebasing is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn tags(&mut self) -> oneshot::Receiver<Result<Vec<String>>> {
+        self.send_job("tags", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.tags().await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Listing tags is not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    pub fn checkout_revision(&mut self, revision: String) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "checkout_revision",
+            Some(format!("git checkout --detach {revision}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.checkout_revision(revision).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!(
+                            "Checking out a revision is not supported for remote projects yet"
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     pub fn check_for_pushed_commits(&mut self) -> oneshot::Receiver<Result<Vec<SharedString>>> {
         let id = self.id;
         self.send_job(
