@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2200" height="1300" viewBox="0 0 2200 1300"><rect width="2200" height="1300" fill="#e9eaee"/>
+<symbol id="sB0" viewBox="0 0 1024 1024"><defs><filter id="b0sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="b0pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34373d"/><stop offset="1" stop-color="#202226"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#b0pl)" filter="url(#b0sh)"/>
+<defs><clipPath id="b0a"><rect x="180" y="300" width="420" height="424" rx="140"/></clipPath></defs>
+<rect x="180" y="300" width="420" height="424" rx="140" fill="#e9eaee"/>
+<rect x="424" y="300" width="420" height="424" rx="140" fill="#7f8592"/>
+<g clip-path="url(#b0a)"><rect x="424" y="300" width="420" height="424" rx="140" fill="#3871e1"/></g></symbol>
+<symbol id="sB1" viewBox="0 0 1024 1024"><defs><filter id="b1sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="b1pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26282c"/><stop offset="1" stop-color="#14151a"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#b1pl)" filter="url(#b1sh)"/>
+<rect x="140" y="250" width="500" height="524" rx="215" fill="#ffffff"/>
+<rect x="384" y="250" width="500" height="524" rx="215" fill="#aeb3be"/>
+<path d="M548 350V690H478V506L396 552V486L492 350Z" fill="#3871e1" stroke="#3871e1" stroke-width="44" stroke-linejoin="round"/></symbol>
+<symbol id="sB2" viewBox="0 0 1024 1024"><defs><filter id="b2sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="b2pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34373d"/><stop offset="1" stop-color="#202226"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#b2pl)" filter="url(#b2sh)"/>
+<rect x="156" y="156" width="470" height="470" rx="120" fill="#ffffff"/>
+<rect x="398" y="398" width="470" height="470" rx="120" fill="#8a90a0"/>
+<rect x="392" y="392" width="240" height="240" rx="64" fill="#3871e1" stroke="#26282c" stroke-width="12"/>
+<rect x="486" y="432" width="52" height="160" rx="26" fill="#ffffff"/></symbol>
+<symbol id="sB3" viewBox="0 0 1024 1024"><defs><filter id="b3sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="b3pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6f7f9"/><stop offset="1" stop-color="#d6d9e0"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#b3pl)" filter="url(#b3sh)"/>
+<defs><clipPath id="b3c"><circle cx="372" cy="512" r="240"/></clipPath></defs>
+<circle cx="372" cy="512" r="240" fill="#26282c"/>
+<circle cx="652" cy="512" r="240" fill="#8a90a0"/>
+<g clip-path="url(#b3c)"><circle cx="652" cy="512" r="240" fill="#3871e1"/></g>
+<path d="M452 438L512 396" stroke="#fff" stroke-width="56" stroke-linecap="round" fill="none"/>
+<rect x="484" y="372" width="56" height="268" rx="8" fill="#fff"/></symbol>
+<use href="#sB0" x="60" y="40" width="560" height="560"/>
+<rect x="690" y="170" width="260" height="130" rx="16" fill="#f6f7f9"/>
+<use href="#sB0" x="700" y="186" width="80" height="80"/>
+<use href="#sB0" x="820" y="202" width="40" height="40"/>
+<rect x="690" y="330" width="260" height="130" rx="16" fill="#1d1e21"/>
+<use href="#sB0" x="700" y="346" width="80" height="80"/>
+<use href="#sB0" x="820" y="362" width="40" height="40"/>
+<use href="#sB1" x="1150" y="40" width="560" height="560"/>
+<circle cx="1790" cy="100" r="9" fill="#3871e1"/>
+<rect x="1780" y="170" width="260" height="130" rx="16" fill="#f6f7f9"/>
+<use href="#sB1" x="1790" y="186" width="80" height="80"/>
+<use href="#sB1" x="1910" y="202" width="40" height="40"/>
+<rect x="1780" y="330" width="260" height="130" rx="16" fill="#1d1e21"/>
+<use href="#sB1" x="1790" y="346" width="80" height="80"/>
+<use href="#sB1" x="1910" y="362" width="40" height="40"/>
+<use href="#sB2" x="60" y="680" width="560" height="560"/>
+<circle cx="700" cy="740" r="9" fill="#3871e1"/>
+<circle cx="726" cy="740" r="9" fill="#3871e1"/>
+<rect x="690" y="810" width="260" height="130" rx="16" fill="#f6f7f9"/>
+<use href="#sB2" x="700" y="826" width="80" height="80"/>
+<use href="#sB2" x="820" y="842" width="40" height="40"/>
+<rect x="690" y="970" width="260" height="130" rx="16" fill="#1d1e21"/>
+<use href="#sB2" x="700" y="986" width="80" height="80"/>
+<use href="#sB2" x="820" y="1002" width="40" height="40"/>
+<use href="#sB3" x="1150" y="680" width="560" height="560"/>
+<circle cx="1790" cy="740" r="9" fill="#3871e1"/>
+<circle cx="1816" cy="740" r="9" fill="#3871e1"/>
+<circle cx="1842" cy="740" r="9" fill="#3871e1"/>
+<rect x="1780" y="810" width="260" height="130" rx="16" fill="#f6f7f9"/>
+<use href="#sB3" x="1790" y="826" width="80" height="80"/>
+<use href="#sB3" x="1910" y="842" width="40" height="40"/>
+<rect x="1780" y="970" width="260" height="130" rx="16" fill="#1d1e21"/>
+<use href="#sB3" x="1790" y="986" width="80" height="80"/>
+<use href="#sB3" x="1910" y="1002" width="40" height="40"/>
+</svg>

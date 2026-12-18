@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6f7f9"/><stop offset="1" stop-color="#d6d9e0"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#pl)" filter="url(#sh)"/>
+<defs><clipPath id="c"><circle cx="372" cy="512" r="240"/></clipPath></defs>
+<circle cx="372" cy="512" r="240" fill="#26282c"/>
+<circle cx="652" cy="512" r="240" fill="#8a90a0"/>
+<g clip-path="url(#c)"><circle cx="652" cy="512" r="240" fill="#3871e1"/></g>
+<path d="M452 438L512 396" stroke="#fff" stroke-width="56" stroke-linecap="round" fill="none"/>
+<rect x="484" y="372" width="56" height="268" rx="8" fill="#fff"/></svg>

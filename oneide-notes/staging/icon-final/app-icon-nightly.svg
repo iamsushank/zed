@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34373d"/><stop offset="1" stop-color="#202226"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#pl)" filter="url(#sh)"/>
+<defs><clipPath id="a"><rect x="180" y="300" width="420" height="424" rx="140"/></clipPath></defs>
+<rect x="180" y="300" width="420" height="424" rx="140" fill="#e9eaee"/>
+<rect x="424" y="300" width="420" height="424" rx="140" fill="#7f8592"/>
+<g clip-path="url(#a)"><rect x="424" y="300" width="420" height="424" rx="140" fill="#8a63d2"/></g></svg>

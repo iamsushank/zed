@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur in="SourceAlpha" stdDeviation="22"/><feOffset dy="18"/><feComponentTransfer><feFuncA type="linear" slope="0.38"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><linearGradient id="pl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a82ee"/><stop offset="1" stop-color="#2f5eb9"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#pl)" filter="url(#sh)"/>
+<path d="M410 260H520V730" stroke="#fff" stroke-width="104" fill="none" stroke-linejoin="round" stroke-linecap="butt"/>
+<path d="M410 260L330 330" stroke="#fff" stroke-width="104" stroke-linecap="round"/>
+<path d="M340 760H700" stroke="#fff" stroke-width="64" stroke-linecap="round"/>
+<path d="M690 400L780 500L690 600" stroke="#bcd0f7" stroke-width="64" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
