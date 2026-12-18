@@ -1257,6 +1257,14 @@
     },
   },
   {
+    "context": "SearchEverywhere > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "search_everywhere::NextTab",
+      "shift-tab": "search_everywhere::PreviousTab",
+    },
+  },
+  {
     "context": "LspCommandSelector > Picker > Editor",
     "use_key_equivalents": true,
     "bindings": {

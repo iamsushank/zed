@@ -72,6 +72,8 @@ together, so pulling in upstream Zed stays a routine merge.
 - **Check:** screenshot-diff tests comparing the same screens with OpenIDEA, in Light and Dark.
 
 ### Phase 2: Workspace chrome (about 3–4 weeks)
+Order: (1) Search Everywhere + Find Action and the IntelliJ keymap, (2) tool window stripes,
+(3) main toolbar, (4) status bar. Then Phase 3a (code navigation) starts.
 - **Tool window stripes:** vertical icon bars on the left and right edges and along the bottom,
   replacing Zed's status-bar dock buttons. Drag a button to move its panel to another stripe;
   numbered shortcuts (⌘1 Project, ⌘9 Git and so on).
@@ -94,6 +96,16 @@ together, so pulling in upstream Zed stays a routine merge.
 
 Each feature combines an OpenIDEA backend crate with a new GPUI view. Order goes by user value and
 by how independent the feature is.
+
+**Phase 3a — code navigation, first (requested by the user, 2026-12-18).** These come before the
+table below, right after Phase 2's Search Everywhere:
+
+| # | Feature | How |
+|---|---------|-----|
+| A1 | Find Usages popup: "Usages of X — N found", scope picker (Project Files / All), file + line + highlighted snippet rows, live code preview below the list, open-in-tool-window button | LSP `textDocument/references` (Zed already queries it); new picker-style popup in GPUI |
+| A2 | Gutter implementation markers: "I↓" (has implementations) and "I↑" (implements / overrides), click → popup of targets | LSP `textDocument/implementation` + `typeHierarchy`; gopls supports both. Computed lazily for visible lines |
+| A3 | Inline code vision above declarations: "N usages · N implementations · author date" | references/implementation counts (cached, recomputed on save), git blame for author/date (Zed has blame) |
+| A4 | External Libraries in the project tree: SDK node (e.g. "< Go SDK 1.27.4 >") and dependency node (Go Modules, Cargo crates, npm, Maven/Gradle jars) listing each library@version, browsable and searchable like project files | per-language providers: `go list -m -json all` + GOMODCACHE, `cargo metadata`, node_modules, Maven/Gradle classpath (OpenIDEA's `ide-build`/`ide-sdk` have these resolvers); new nodes in Zed's project panel |
 
 | # | Feature | Backend (reuse) | Zed today | Work |
 |---|---------|-----------------|-----------|------|

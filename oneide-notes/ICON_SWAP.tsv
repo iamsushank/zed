@@ -1,0 +1,49 @@
+zed_icon	expui_path	reason
+arrow_down	general/down.svg	down arrow, same direction
+arrow_left	general/left.svg	left arrow, same direction
+arrow_right	general/right.svg	right arrow, same direction
+arrow_up	general/up.svg	up arrow, same direction
+bell	toolwindows/notifications.svg	notifications bell glyph
+binary	fileTypes/binaryData.svg	generic binary file icon
+bookmark	toolwindows/bookmarks.svg	bookmarks tool window icon
+case_sensitive	inline/matchCase.svg	match case toggle
+chevron_down	general/chevronDownLarge.svg	down chevron, large variant
+close	general/close.svg	close X
+copy	general/copy.svg	copy to clipboard
+debug	toolwindows/debug.svg	debug tool window bug
+debug_pause	run/pause.svg	pause running process
+debug_step_into	run/stepInto.svg	step into
+debug_step_out	run/stepOut.svg	step out
+debug_step_over	run/stepOver.svg	step over
+diff	vcs/diff.svg	diff between revisions
+diff_split	diff/sideBySide.svg	side-by-side diff view
+diff_unified	diff/unified.svg	unified diff view
+ellipsis	general/moreHorizontal.svg	more actions, horizontal dots
+eye	general/show.svg	show / visible
+eye_off	general/hide.svg	hide / hidden
+file_text_filled	fileTypes/text.svg	plain text file
+file_text_outlined	fileTypes/text.svg	plain text file
+filter	general/filter.svg	filter funnel
+filter_funnel	general/filter.svg	filter funnel
+git_branch	vcs/branchLabel.svg	branch label glyph
+git_commit	vcs/commit.svg	commit action icon
+keyboard	general/keyboard.svg	keyboard shortcuts
+list_collapse	general/collapseAll.svg	collapse all items
+list_todo	toolwindows/todo.svg	TODO list tool window
+lock	general/locked.svg	locked padlock
+magnifying_glass	general/search.svg	search magnifier
+pencil	general/edit.svg	edit pencil
+pin	general/pin.svg	pin to keep open
+plus	general/add.svg	add plus
+regex	inline/regex.svg	regex toggle
+replace	actions/replace.svg	replace action
+rerun	run/rerun_stroke.svg	rerun process
+scissors	general/cut.svg	cut action
+settings	general/settings.svg	settings gear
+stop	run/stop_stroke.svg	stop process
+terminal	toolwindows/terminal.svg	terminal tool window
+text_wrap	general/softWrap.svg	soft wrap toggle
+tool_diagnostics	toolwindows/problems.svg	problems and diagnostics
+trash	general/delete.svg	delete to trash
+undo	general/undo.svg	undo action
+whole_word	inline/exactWords.svg	match whole words

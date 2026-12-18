@@ -36,6 +36,64 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Opens the buffer containing `symbol` and moves the cursor to it.
+pub fn open_symbol(
+    workspace: WeakEntity<Workspace>,
+    project: &Entity<Project>,
+    symbol: Symbol,
+    secondary: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let buffer = project.update(cx, |project, cx| {
+        project.open_buffer_for_symbol(&symbol, cx)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let buffer = buffer.await?;
+            workspace.update_in(cx, |workspace, window, cx| {
+                let position = buffer
+                    .read(cx)
+                    .clip_point_utf16(symbol.range.start, Bias::Left);
+                let pane = if secondary {
+                    workspace.adjacent_pane(window, cx)
+                } else {
+                    workspace.active_pane().clone()
+                };
+
+                let editor = workspace.open_project_item::<Editor>(
+                    secondary.then_some(pane),
+                    buffer,
+                    true,
+                    true,
+                    true,
+                    true,
+                    window,
+                    cx,
+                );
+
+                editor.update(cx, |editor, cx| {
+                    let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let Some(buffer_snapshot) = multibuffer_snapshot.as_singleton() else {
+                        return;
+                    };
+                    let text_anchor = buffer_snapshot.anchor_before(position);
+                    let Some(anchor) = multibuffer_snapshot.anchor_in_buffer(text_anchor) else {
+                        return;
+                    };
+                    editor.change_selections(
+                        SelectionEffects::scroll(Autoscroll::center()).unfold(),
+                        window,
+                        cx,
+                        |s| s.select_ranges([anchor..anchor]),
+                    );
+                });
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+}
+
 pub struct ProjectSymbolsDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
@@ -121,55 +179,14 @@ impl PickerDelegate for ProjectSymbolsDelegate {
             .get(self.selected_match_index)
             .map(|mat| self.symbols[mat.candidate_id].clone())
         {
-            let buffer = self.project.update(cx, |project, cx| {
-                project.open_buffer_for_symbol(&symbol, cx)
-            });
-            let symbol = symbol.clone();
-            let workspace = self.workspace.clone();
-            cx.spawn_in(window, async move |_, cx| {
-                let buffer = buffer.await?;
-                workspace.update_in(cx, |workspace, window, cx| {
-                    let position = buffer
-                        .read(cx)
-                        .clip_point_utf16(symbol.range.start, Bias::Left);
-                    let pane = if secondary {
-                        workspace.adjacent_pane(window, cx)
-                    } else {
-                        workspace.active_pane().clone()
-                    };
-
-                    let editor = workspace.open_project_item::<Editor>(
-                        secondary.then_some(pane),
-                        buffer,
-                        true,
-                        true,
-                        true,
-                        true,
-                        window,
-                        cx,
-                    );
-
-                    editor.update(cx, |editor, cx| {
-                        let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
-                        let Some(buffer_snapshot) = multibuffer_snapshot.as_singleton() else {
-                            return;
-                        };
-                        let text_anchor = buffer_snapshot.anchor_before(position);
-                        let Some(anchor) = multibuffer_snapshot.anchor_in_buffer(text_anchor)
-                        else {
-                            return;
-                        };
-                        editor.change_selections(
-                            SelectionEffects::scroll(Autoscroll::center()).unfold(),
-                            window,
-                            cx,
-                            |s| s.select_ranges([anchor..anchor]),
-                        );
-                    });
-                })?;
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
+            open_symbol(
+                self.workspace.clone(),
+                &self.project,
+                symbol,
+                secondary,
+                window,
+                cx,
+            );
             cx.emit(DismissEvent);
         }
     }
