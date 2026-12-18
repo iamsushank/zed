@@ -2282,7 +2282,7 @@ fn load_embedded_fonts(cx: &App) {
 
     let tasks = font_paths
         .into_iter()
-        .filter(|font_path| font_path.ends_with(".ttf"))
+        .filter(|font_path| font_path.ends_with(".ttf") || font_path.ends_with(".otf"))
         .map(|font_path| {
             let asset_source = asset_source.clone();
             executor.spawn(async move { asset_source.load(&font_path).unwrap().unwrap() })
