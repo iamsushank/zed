@@ -4423,7 +4423,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn title_bar_section() -> [SettingsPageItem; 13] {
+    fn title_bar_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4481,6 +4481,22 @@ fn window_and_layout_page() -> SettingsPage {
                             .title_bar
                             .get_or_insert_default()
                             .show_branch_name = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Main Toolbar",
+                description: "Show the run configuration selector, run, debug, stop, search everywhere and settings buttons in the titlebar.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("title_bar.main_toolbar"),
+                    pick: |settings_content| {
+                        settings_content.title_bar.as_ref()?.main_toolbar.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.title_bar.get_or_insert_default().main_toolbar = value;
                     },
                 }),
                 metadata: None,

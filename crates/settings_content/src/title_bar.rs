@@ -126,6 +126,11 @@ pub struct TitleBarSettingsContent {
     ///
     /// Default: true
     pub show_branch_name: Option<bool>,
+    /// Whether to show the IntelliJ-style main toolbar controls (run configuration
+    /// selector, run, debug, stop, search everywhere and settings) in the title bar.
+    ///
+    /// Default: true
+    pub main_toolbar: Option<bool>,
     /// Whether to show the worktree name button in the titlebar.
     ///
     /// Default: true

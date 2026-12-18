@@ -1,5 +1,8 @@
-use gpui::{App, Window, WindowButtonLayout};
+use gpui::{App, Pixels, Window, WindowButtonLayout, px};
 use settings::{RegisterSetting, Settings, SettingsContent, TitleBarVisibility};
+use ui::utils::platform_title_bar_height;
+
+const MAIN_TOOLBAR_HEIGHT: f32 = 40.;
 
 #[derive(Copy, Clone, Debug, RegisterSetting)]
 pub struct TitleBarSettings {
@@ -8,6 +11,7 @@ pub struct TitleBarSettings {
     pub show_onboarding_banner: bool,
     pub show_user_picture: bool,
     pub show_branch_name: bool,
+    pub main_toolbar: bool,
     pub show_worktree_name: bool,
     pub show_project_items: bool,
     pub show_sign_in: bool,
@@ -18,6 +22,15 @@ pub struct TitleBarSettings {
 }
 
 impl TitleBarSettings {
+    pub fn height(window: &Window, cx: &App) -> Pixels {
+        let height = platform_title_bar_height(window);
+        if Self::get_global(cx).main_toolbar {
+            height.max(px(MAIN_TOOLBAR_HEIGHT))
+        } else {
+            height
+        }
+    }
+
     pub fn is_title_bar_visible(window: &Window, cx: &App) -> bool {
         match Self::get_global(cx).show {
             TitleBarVisibility::Always => true,
@@ -38,6 +51,7 @@ impl Settings for TitleBarSettings {
             show_onboarding_banner: content.show_onboarding_banner.unwrap(),
             show_user_picture: content.show_user_picture.unwrap(),
             show_branch_name: content.show_branch_name.unwrap(),
+            main_toolbar: content.main_toolbar.unwrap(),
             show_worktree_name: content.show_worktree_name.unwrap(),
             show_project_items: content.show_project_items.unwrap(),
             show_sign_in: content.show_sign_in.unwrap(),

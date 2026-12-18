@@ -45,7 +45,6 @@ use project::project_settings::ProjectSettings;
 use project::{AgentId, AgentRegistryStore, Event as ProjectEvent, WorktreeId};
 use recent_projects::sidebar_recent_projects::SidebarRecentProjects;
 use remote::RemoteConnectionOptions;
-use ui::utils::platform_title_bar_height;
 
 use serde::{Deserialize, Serialize};
 use settings::{Settings as _, SettingsStore};
@@ -7666,7 +7665,7 @@ impl Sidebar {
         } = SidebarWindowControls::new(self.side(cx), window, cx);
         let title_bar_visible = TitleBarSettings::is_title_bar_visible(window, cx);
         let header_height = if title_bar_visible {
-            platform_title_bar_height(window)
+            TitleBarSettings::height(window, cx)
         } else {
             Tab::container_height(cx)
         };

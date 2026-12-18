@@ -776,6 +776,36 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
+    pub fn running_task_terminals(&self, cx: &App) -> Vec<Entity<Terminal>> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+
+        let workspace = workspace.read(cx);
+        let mut panes = self.center.panes().into_iter().cloned().collect::<Vec<_>>();
+        panes.extend(workspace.panes().iter().cloned());
+
+        panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .filter_map(|item| item.act_as::<TerminalView>(cx))
+            .map(|terminal_view| terminal_view.read(cx).terminal().clone())
+            .filter(|terminal| {
+                terminal
+                    .read(cx)
+                    .task()
+                    .is_some_and(|task| task.status == terminal::TaskStatus::Running)
+            })
+            .unique_by(|terminal| terminal.entity_id())
+            .collect()
+    }
+
+    pub fn stop_running_tasks(&self, cx: &mut App) {
+        for terminal in self.running_task_terminals(cx) {
+            terminal.update(cx, |terminal, _| terminal.kill_active_task());
+        }
+    }
+
     fn terminals_for_task(
         &self,
         label: &str,

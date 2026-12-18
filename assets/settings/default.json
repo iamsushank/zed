@@ -641,6 +641,9 @@
     "show_branch_status_icon": false,
     // Whether to show the branch name button in the titlebar.
     "show_branch_name": true,
+    // Whether to show the run configuration selector, run, debug, stop,
+    // search everywhere and settings buttons in the titlebar.
+    "main_toolbar": true,
     // Whether to show the worktree name button in the titlebar.
     "show_worktree_name": true,
     // Whether to show the project host and name in the titlebar.

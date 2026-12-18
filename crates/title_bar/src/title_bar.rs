@@ -1,5 +1,6 @@
 mod application_menu;
 pub mod collab;
+mod main_toolbar;
 mod onboarding_banner;
 mod plan_chip;
 mod update_version;
@@ -32,8 +33,8 @@ use command_palette_hooks::CommandPaletteFilter;
 use gpui::{
     Action, Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Context, Element, Entity,
     Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, TaskExt, WeakEntity, Window, actions, div,
-    pulsating_between,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, WeakEntity, Window, actions,
+    div, pulsating_between,
 };
 use onboarding_banner::OnboardingBanner;
 use project::{
@@ -50,7 +51,7 @@ use std::time::Duration;
 use theme::ActiveTheme;
 use ui::{
     Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
-    PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    PopoverMenuHandle, TintColor, Tooltip, prelude::*,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
@@ -228,6 +229,10 @@ pub struct TitleBar {
     update_version: Entity<UpdateVersion>,
     screen_share_popover_handle: PopoverMenuHandle<ContextMenu>,
     _diagnostics_subscription: Option<gpui::Subscription>,
+    run_configurations: Vec<SharedString>,
+    current_run_configuration: Option<SharedString>,
+    run_configuration_refresh: Task<anyhow::Result<()>>,
+    running_state_poll: Task<anyhow::Result<()>>,
 }
 
 impl Render for TitleBar {
@@ -399,6 +404,9 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(title_bar_settings.main_toolbar, |this| {
+                    this.child(self.render_main_toolbar(cx))
+                })
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -438,7 +446,7 @@ impl Render for TitleBar {
                 );
             });
 
-            let height = platform_title_bar_height(window);
+            let height = TitleBarSettings::height(window, cx);
             let title_bar_color = self.platform_titlebar.update(cx, |platform_titlebar, cx| {
                 platform_titlebar.title_bar_color(window, cx)
             });
@@ -553,9 +561,14 @@ impl TitleBar {
             update_version,
             screen_share_popover_handle: PopoverMenuHandle::default(),
             _diagnostics_subscription: None,
+            run_configurations: Vec::new(),
+            current_run_configuration: None,
+            run_configuration_refresh: Task::ready(Ok(())),
+            running_state_poll: Task::ready(Ok(())),
         };
 
         this.observe_diagnostics(cx);
+        this.observe_run_configurations(window, cx);
 
         this
     }
@@ -872,18 +885,7 @@ impl TitleBar {
                 ))
             })
             .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
+                self.project_trigger(&display_name, is_project_selected, cx),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },
@@ -924,18 +926,7 @@ impl TitleBar {
                 ))
             })
             .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
+                self.project_trigger(&display_name, is_project_selected, cx),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },
@@ -1079,6 +1070,13 @@ impl TitleBar {
                                 .size(IconSize::XSmall)
                                 .color(branch_icon_color),
                         )
+                        .when(settings.main_toolbar, |button| {
+                            button.end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
                 };
 
                 PopoverMenu::new("branch-menu")
@@ -1128,6 +1126,36 @@ impl TitleBar {
                 .children(branch_picker)
                 .into_any_element(),
         )
+    }
+
+    fn observe_run_configurations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            self._subscriptions.push(cx.subscribe_in(
+                &workspace,
+                window,
+                |this, _, event: &workspace::Event, window, cx| {
+                    if matches!(event, workspace::Event::ActiveItemChanged) {
+                        this.refresh_run_configurations(window, cx);
+                    }
+                },
+            ));
+        }
+        if let Some(inventory) = self
+            .project
+            .read(cx)
+            .task_store()
+            .read(cx)
+            .task_inventory()
+            .cloned()
+        {
+            self._subscriptions
+                .push(cx.observe_in(&inventory, window, |this, _, window, cx| {
+                    this.refresh_run_configurations(window, cx)
+                }));
+        }
+        cx.defer_in(window, |this, window, cx| {
+            this.refresh_run_configurations(window, cx);
+        });
     }
 
     fn active_call_changed(&mut self, cx: &mut Context<Self>) {
