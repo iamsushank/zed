@@ -17,13 +17,15 @@ use git::status::{FileStatus, GitSummary};
 use gpui::{
     Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, ClipboardItem, Context,
     DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, KeyContext, ListHorizontalSizingBehavior, ListSizingBehavior,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred, div, point, px, size,
-    uniform_list,
+    ImageSource, InteractiveElement, IntoElement, KeyContext, ListHorizontalSizingBehavior,
+    ListSizingBehavior, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    Resource, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred,
+    div, img, point, px, size, uniform_list,
 };
-use language::{Anchor, BufferId, BufferSnapshot, DiskState, OffsetRangeExt, OutlineItem};
+use language::{
+    Anchor, BufferId, BufferSnapshot, DiskState, OffsetRangeExt, OutlineItem, SymbolKind,
+};
 use language::{LanguageAwareStyling, language_settings::LanguageSettings};
 
 use menu::{Cancel, SelectFirst, SelectLast, SelectNext, SelectPrevious};
@@ -44,7 +46,7 @@ use project::{File, Fs, Project, ProjectPath};
 use search::{BufferSearchBar, ProjectSearchView};
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore};
-use theme::{GlobalTheme, SyntaxTheme};
+use theme::{Appearance, GlobalTheme, SyntaxTheme};
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, FluentBuilder, HighlightedLabel, IconButton, IconButtonShape, IndentGuideColors,
@@ -97,9 +99,9 @@ actions!(
         ToggleSymbols,
         /// Unfolds the selected directory.
         UnfoldDirectory,
-        /// Toggles the outline panel.
+        /// Toggles the Structure tool window.
         Toggle,
-        /// Toggles focus on the outline panel.
+        /// Toggles focus on the Structure tool window.
         ToggleFocus,
     ]
 );
@@ -148,6 +150,8 @@ pub struct OutlinePanel {
     default_depth_applied_buffers: HashSet<BufferId>,
     outline_children_cache: HashMap<BufferId, OutlineChildren>,
     hide_symbols_override: Option<bool>,
+    sort_alphabetically: bool,
+    show_fields: bool,
 }
 
 #[derive(Debug)]
@@ -1291,6 +1295,8 @@ impl OutlinePanel {
                 ],
                 outline_children_cache: HashMap::default(),
                 hide_symbols_override: None,
+                sort_alphabetically: false,
+                show_fields: true,
             };
             if let Some((item, editor)) = workspace_active_editor(workspace, cx) {
                 outline_panel.replace_active_editor(item, editor, window, cx);
@@ -2569,7 +2575,7 @@ impl OutlinePanel {
             .collapsed_entries
             .contains(&CollapsedEntry::Outline(outline.range.clone()));
 
-        let icon = if has_children {
+        let chevron = if has_children {
             self.chevron_toggle(
                 PanelEntry::Outline(OutlineEntry::Outline(outline.clone())),
                 is_expanded,
@@ -2579,6 +2585,13 @@ impl OutlinePanel {
         } else {
             empty_icon()
         };
+        let parent = self.parent_outline(outline);
+        let icon = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(chevron)
+            .child(symbol_icon(outline_kind(outline, parent), cx))
+            .into_any_element();
 
         self.entry_element(
             PanelEntry::Outline(OutlineEntry::Outline(outline.clone())),
@@ -5067,7 +5080,9 @@ impl OutlinePanel {
             } else {
                 excerpt_depth + 1
             };
-            for outline in excerpt.visible {
+            for outline in
+                arrange_outlines(excerpt.visible, self.show_fields, self.sort_alphabetically)
+            {
                 self.push_entry(
                     state,
                     track_matches,
@@ -5204,6 +5219,26 @@ impl OutlinePanel {
         cx.notify();
     }
 
+    fn parent_outline(&self, outline: &Outline) -> Option<&Outline> {
+        let index = self.cached_entries.iter().position(|cached_entry| {
+            matches!(
+                &cached_entry.entry,
+                PanelEntry::Outline(OutlineEntry::Outline(entry)) if entry == outline
+            )
+        })?;
+        let depth = self.cached_entries.get(index)?.depth;
+        for cached_entry in self.cached_entries[..index].iter().rev() {
+            if cached_entry.depth >= depth {
+                continue;
+            }
+            return match &cached_entry.entry {
+                PanelEntry::Outline(OutlineEntry::Outline(parent)) => Some(parent),
+                _ => None,
+            };
+        }
+        None
+    }
+
     fn selected_entry(&self) -> Option<&PanelEntry> {
         match &self.selected_entry {
             SelectedEntry::Invalidated(entry) => entry.as_ref(),
@@ -5282,7 +5317,7 @@ impl OutlinePanel {
             let header = if query.is_some() {
                 "No matches for query"
             } else {
-                "No outlines available"
+                "No structure to show"
             };
 
             v_flex()
@@ -5478,9 +5513,9 @@ impl OutlinePanel {
 
     fn render_filter_footer(&mut self, pinned: bool, cx: &mut Context<Self>) -> Div {
         let (pin_button_id, icon, icon_tooltip) = if pinned {
-            ("unpin_button", IconName::Unpin, "Unpin Outline")
+            ("unpin_button", IconName::Unpin, "Unpin Structure")
         } else {
-            ("pin_button", IconName::Pin, "Pin Active Outline")
+            ("pin_button", IconName::Pin, "Pin Active Structure")
         };
 
         let has_query = self.query(cx).is_some();
@@ -5539,6 +5574,29 @@ impl OutlinePanel {
                         )
                     })
                     .child(
+                        IconButton::new("sort_alphabetically", IconName::CaseSensitive)
+                            .shape(IconButtonShape::Square)
+                            .toggle_state(self.sort_alphabetically)
+                            .tooltip(Tooltip::text("Sort Alphabetically"))
+                            .on_click(cx.listener(|outline_panel, _, window, cx| {
+                                outline_panel.sort_alphabetically =
+                                    !outline_panel.sort_alphabetically;
+                                outline_panel.update_cached_entries(None, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        IconButton::new("show_fields", IconName::Filter)
+                            .shape(IconButtonShape::Square)
+                            .toggle_state(self.show_fields)
+                            .tooltip(Tooltip::text("Show Fields"))
+                            .on_click(cx.listener(|outline_panel, _, window, cx| {
+                                outline_panel.show_fields = !outline_panel.show_fields;
+                                outline_panel.update_cached_entries(None, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         IconButton::new(pin_button_id, icon)
                             .tooltip(Tooltip::for_action_title_in(
                                 icon_tooltip,
@@ -5576,6 +5634,205 @@ impl OutlinePanel {
             })
             .collect()
     }
+}
+
+fn outline_display_name<T>(outline: &OutlineItem<T>) -> &str {
+    outline
+        .name_ranges
+        .last()
+        .and_then(|range| outline.text.get(range.clone()))
+        .unwrap_or_else(|| {
+            outline
+                .text
+                .split_whitespace()
+                .last()
+                .unwrap_or(outline.text.as_ref())
+        })
+}
+
+fn keyword_kind(text: &str) -> Option<SymbolKind> {
+    let tokens =
+        text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_');
+    for token in tokens {
+        match token {
+            "fn" | "func" | "def" | "function" | "macro_rules" => {
+                return Some(SymbolKind::Function);
+            }
+            "struct" | "record" => return Some(SymbolKind::Struct),
+            "class" => return Some(SymbolKind::Class),
+            "enum" => return Some(SymbolKind::Enum),
+            "trait" | "interface" => return Some(SymbolKind::Interface),
+            "impl" => return Some(SymbolKind::Class),
+            "const" | "static" => return Some(SymbolKind::Constant),
+            "type" => return Some(SymbolKind::TypeParameter),
+            "mod" | "module" | "package" => return Some(SymbolKind::Module),
+            "var" | "let" => return Some(SymbolKind::Variable),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn outline_kind<T>(outline: &OutlineItem<T>, parent: Option<&OutlineItem<T>>) -> SymbolKind {
+    if let Some(kind) = keyword_kind(&outline.text) {
+        if matches!(kind, SymbolKind::Function)
+            && parent.is_some_and(|parent| {
+                matches!(
+                    keyword_kind(&parent.text),
+                    Some(
+                        SymbolKind::Struct
+                            | SymbolKind::Class
+                            | SymbolKind::Interface
+                            | SymbolKind::Enum
+                    )
+                )
+            })
+        {
+            return SymbolKind::Method;
+        }
+        return kind;
+    }
+    match parent.and_then(|parent| keyword_kind(&parent.text)) {
+        Some(SymbolKind::Struct | SymbolKind::Class | SymbolKind::Interface) => SymbolKind::Field,
+        Some(SymbolKind::Enum) => SymbolKind::EnumMember,
+        _ => SymbolKind::Variable,
+    }
+}
+
+fn is_field_kind(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Field | SymbolKind::Property)
+}
+
+struct OutlineNode<'a, T> {
+    item: &'a OutlineItem<T>,
+    kind: SymbolKind,
+    children: Vec<OutlineNode<'a, T>>,
+}
+
+fn arrange_outlines<T>(
+    items: Vec<&OutlineItem<T>>,
+    show_fields: bool,
+    sort_alphabetically: bool,
+) -> Vec<&OutlineItem<T>> {
+    let mut roots = Vec::new();
+    let mut stack: Vec<OutlineNode<'_, T>> = Vec::new();
+
+    fn flush_to_depth<'a, T>(
+        stack: &mut Vec<OutlineNode<'a, T>>,
+        roots: &mut Vec<OutlineNode<'a, T>>,
+        depth: usize,
+    ) {
+        while stack.last().is_some_and(|node| node.item.depth >= depth) {
+            let Some(node) = stack.pop() else {
+                break;
+            };
+            if let Some(parent) = stack.last_mut() {
+                parent.children.push(node);
+            } else {
+                roots.push(node);
+            }
+        }
+    }
+
+    for item in items {
+        flush_to_depth(&mut stack, &mut roots, item.depth);
+        let parent = stack.last().map(|node| node.item);
+        stack.push(OutlineNode {
+            item,
+            kind: outline_kind(item, parent),
+            children: Vec::new(),
+        });
+    }
+    flush_to_depth(&mut stack, &mut roots, 0);
+
+    fn retain_fields<T>(nodes: &mut Vec<OutlineNode<'_, T>>, show_fields: bool) {
+        if !show_fields {
+            nodes.retain(|node| !is_field_kind(node.kind));
+        }
+        for node in nodes.iter_mut() {
+            retain_fields(&mut node.children, show_fields);
+        }
+    }
+
+    fn sort_nodes<T>(nodes: &mut [OutlineNode<'_, T>], sort_alphabetically: bool) {
+        if sort_alphabetically {
+            nodes.sort_by(|left, right| {
+                outline_display_name(left.item)
+                    .to_lowercase()
+                    .cmp(&outline_display_name(right.item).to_lowercase())
+            });
+        }
+        for node in nodes.iter_mut() {
+            sort_nodes(&mut node.children, sort_alphabetically);
+        }
+    }
+
+    fn flatten<'a, T>(nodes: Vec<OutlineNode<'a, T>>, output: &mut Vec<&'a OutlineItem<T>>) {
+        for node in nodes {
+            output.push(node.item);
+            flatten(node.children, output);
+        }
+    }
+
+    retain_fields(&mut roots, show_fields);
+    sort_nodes(&mut roots, sort_alphabetically);
+    let mut arranged = Vec::new();
+    flatten(roots, &mut arranged);
+    arranged
+}
+
+fn symbol_icon_path(kind: SymbolKind, appearance: Appearance) -> &'static str {
+    let dark = !appearance.is_light();
+    match (kind, dark) {
+        (
+            SymbolKind::Constant
+            | SymbolKind::EnumMember
+            | SymbolKind::Number
+            | SymbolKind::Boolean,
+            false,
+        ) => "icons/symbols/constant.svg",
+        (
+            SymbolKind::Constant
+            | SymbolKind::EnumMember
+            | SymbolKind::Number
+            | SymbolKind::Boolean,
+            true,
+        ) => "icons/symbols/constant_dark.svg",
+        (SymbolKind::Function, false) => "icons/symbols/function.svg",
+        (SymbolKind::Function, true) => "icons/symbols/function_dark.svg",
+        (SymbolKind::Method | SymbolKind::Constructor, false) => "icons/symbols/method.svg",
+        (SymbolKind::Method | SymbolKind::Constructor, true) => "icons/symbols/method_dark.svg",
+        (SymbolKind::Field | SymbolKind::Event, false) => "icons/symbols/field.svg",
+        (SymbolKind::Field | SymbolKind::Event, true) => "icons/symbols/field_dark.svg",
+        (SymbolKind::Property, false) => "icons/symbols/property.svg",
+        (SymbolKind::Property, true) => "icons/symbols/property_dark.svg",
+        (SymbolKind::Variable, false) => "icons/symbols/variable.svg",
+        (SymbolKind::Variable, true) => "icons/symbols/variable_dark.svg",
+        (SymbolKind::Class, false) => "icons/symbols/class.svg",
+        (SymbolKind::Class, true) => "icons/symbols/class_dark.svg",
+        (SymbolKind::Interface, false) => "icons/symbols/interface.svg",
+        (SymbolKind::Interface, true) => "icons/symbols/interface_dark.svg",
+        (SymbolKind::Enum, false) => "icons/symbols/enum.svg",
+        (SymbolKind::Enum, true) => "icons/symbols/enum_dark.svg",
+        (SymbolKind::Struct, false) => "icons/symbols/record.svg",
+        (SymbolKind::Struct, true) => "icons/symbols/record_dark.svg",
+        (SymbolKind::TypeParameter, false) => "icons/symbols/type.svg",
+        (SymbolKind::TypeParameter, true) => "icons/symbols/type_dark.svg",
+        (SymbolKind::Module | SymbolKind::Namespace, false) => "icons/symbols/module.svg",
+        (SymbolKind::Module | SymbolKind::Namespace, true) => "icons/symbols/module_dark.svg",
+        (SymbolKind::Package | SymbolKind::File, false) => "icons/symbols/package.svg",
+        (SymbolKind::Package | SymbolKind::File, true) => "icons/symbols/package_dark.svg",
+        (_, false) => "icons/symbols/variable.svg",
+        (_, true) => "icons/symbols/variable_dark.svg",
+    }
+}
+
+fn symbol_icon(kind: SymbolKind, cx: &App) -> impl IntoElement {
+    img(ImageSource::Resource(Resource::Embedded(
+        symbol_icon_path(kind, cx.theme().appearance()).into(),
+    )))
+    .size(IconSize::Small.rems())
+    .flex_none()
 }
 
 fn workspace_active_editor(
@@ -5647,7 +5904,7 @@ impl Panel for OutlinePanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _: &App) -> Option<&'static str> {
-        Some("Outline Panel")
+        Some("Structure")
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {
@@ -5788,6 +6045,14 @@ impl Render for OutlinePanel {
                 }),
             )
             .track_focus(&self.focus_handle)
+            .child(
+                h_flex()
+                    .h(Tab::container_height(cx))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .child(Label::new("Structure")),
+            )
             .child(self.render_filter_footer(pinned, cx))
             .when_some(search_query_text, |outline_panel, query_text| {
                 outline_panel.child(
@@ -13621,5 +13886,57 @@ test/
             assert_eq!(selection.head(), selection.end);
             (start.buffer_id, (start..end).to_point(buffer))
         })
+    }
+
+    fn test_outline(depth: usize, text: &str, name: &str) -> OutlineItem<usize> {
+        let name_start = text.find(name).unwrap_or(0);
+        OutlineItem {
+            depth,
+            range: 0..1,
+            selection_range: 0..1,
+            source_range_for_text: 0..text.len(),
+            text: text.to_string().into(),
+            highlight_ranges: Vec::new(),
+            name_ranges: vec![name_start..name_start + name.len()],
+            body_range: None,
+            annotation_range: None,
+        }
+    }
+
+    #[test]
+    fn test_structure_hides_fields_and_sorts_siblings() {
+        let struct_item = test_outline(0, "struct Point", "Point");
+        let field_y = test_outline(1, "y", "y");
+        let field_x = test_outline(1, "x", "x");
+        let method = test_outline(1, "fn new", "new");
+        let function = test_outline(0, "fn main", "main");
+        let items = vec![&struct_item, &field_y, &field_x, &method, &function];
+
+        assert_eq!(
+            outline_kind(&field_x, Some(&struct_item)),
+            SymbolKind::Field
+        );
+        assert_eq!(
+            outline_kind(&method, Some(&struct_item)),
+            SymbolKind::Method
+        );
+
+        let without_fields = arrange_outlines(items.clone(), false, false);
+        assert_eq!(
+            without_fields
+                .iter()
+                .map(|item| item.text.as_ref())
+                .collect::<Vec<_>>(),
+            vec!["struct Point", "fn new", "fn main"]
+        );
+
+        let sorted = arrange_outlines(items, true, true);
+        assert_eq!(
+            sorted
+                .iter()
+                .map(|item| item.text.as_ref())
+                .collect::<Vec<_>>(),
+            vec!["fn main", "struct Point", "fn new", "x", "y"]
+        );
     }
 }

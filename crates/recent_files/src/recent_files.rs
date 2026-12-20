@@ -80,7 +80,7 @@ const TOOL_WINDOWS: &[ToolWindow] = &[
         action_name: "debug_panel::ToggleFocus",
     },
     ToolWindow {
-        title: "Outline",
+        title: "Structure",
         icon: IconName::ListTree,
         action_name: "outline_panel::ToggleFocus",
     },
