@@ -361,16 +361,18 @@ impl Render for TitleBar {
                                         .children(self.render_project_host(cx))
                                         .child(self.render_project_name(project_name, window, cx))
                                 })
-                                .when_some(
-                                    repository.filter(|_| is_git_enabled),
-                                    |title_bar, repository| {
+                                .when(is_git_enabled, |title_bar| match repository {
+                                    Some(repository) => {
                                         title_bar.children(self.render_worktree_and_branch(
                                             repository,
                                             linked_worktree_name,
                                             cx,
                                         ))
-                                    },
-                                )
+                                    }
+                                    None => {
+                                        title_bar.children(self.render_version_control_menu(cx))
+                                    }
+                                })
                         })
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -936,6 +938,47 @@ impl TitleBar {
                 },
             )
             .anchor(gpui::Anchor::TopLeft)
+    }
+
+    fn render_version_control_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let project = self.project.read(cx);
+        if !project.is_local() || project.visible_worktrees(cx).next().is_none() {
+            return None;
+        }
+
+        let menu_entry = |label: &'static str, action_name: &'static str| {
+            move |menu: ContextMenu| -> ContextMenu {
+                menu.entry(label, None, move |window, cx| {
+                    if let Some(action) = cx.build_action(action_name, None).log_err() {
+                        window.dispatch_action(action, cx);
+                    }
+                })
+            }
+        };
+
+        Some(
+            PopoverMenu::new("version-control-menu")
+                .trigger(
+                    Button::new("version_control_trigger", "Version Control")
+                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                        .label_size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .tab_index(0isize)
+                        .end_icon(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                )
+                .menu(move |window, cx| {
+                    Some(ContextMenu::build(window, cx, |menu, _, _| {
+                        let menu = menu_entry("Create Git Repository…", "git::Init")(menu);
+                        menu_entry("Clone…", "git::Clone")(menu)
+                    }))
+                })
+                .anchor(gpui::Anchor::TopLeft)
+                .into_any_element(),
+        )
     }
 
     fn render_worktree_and_branch(
