@@ -52,7 +52,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     }
 
     view_items.extend([
-        MenuItem::action("Git Panel", git_panel::ToggleFocus),
+        MenuItem::action("Commit", git_panel::ToggleFocus),
+        MenuItem::action("Git", git_ui::git_tool_window::ToggleFocus),
         MenuItem::separator(),
         MenuItem::action("Diagnostics", diagnostics::Deploy),
         MenuItem::separator(),
