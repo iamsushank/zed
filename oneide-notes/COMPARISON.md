@@ -49,3 +49,21 @@ OpenIDEA's menu matches IntelliJ (Show Context Actions, Paste, Copy/Paste Specia
 
 ## Project widget
 OpenIDEA: New Project…, Open…, Clone Repository…, Remote Development…, Open Projects, Recent Projects with coloured avatars. One IDE: Zed's recent-projects picker (search, Recent Projects, Open Local Folders, Open Remote Folder). In progress (workbench).
+
+## Git (side by side on a test repo, 2026-12-20)
+Refs: ~/oneide-refshots/openidea-commit-window.jpg, openidea-git-log.jpg, side-by-side-commit.jpg, oneide-history-tab.jpg, side-by-side-vcs-idle.jpg
+
+| Area | OpenIDEA | One IDE | Fix |
+|---|---|---|---|
+| Commit tool window tabs | `Commit` (pill) / `Stash`, ⋮ and — at the right | `Commit (3)` / `History`, plus `Uncommitted ▾` and `Publish` buttons | tabs Commit / Stash; move remote actions into ⋮ / branch popup |
+| Include checkboxes | Changes **checked by default** (include in commit); count `*1` next to Amend | unchecked (Zed staging) | default-include tracked changes; show selected count |
+| Unversioned Files | collapsed by default, file names **red** | expanded, names **green** | collapse by default; unversioned = red |
+| Line counts | none | `+1 −0` per file | hide by default |
+| Commit message | empty with "Commit Message" placeholder; Amend ▾, history clock, AI ✦ | prefilled "Update main.go", "Select a Model" | no prefill; IntelliJ icon row |
+| Buttons | blue primary **Commit**, outlined **Commit and Push…**, ⚙ | low-emphasis "Commit Tracked", "Commit and Push…" | primary-styled "Commit" label |
+| Last-commit footer | none | "Tweak main" row with undo | remove from Commit tool window |
+| Stripe | Commit button with change-count badge (3) | no badge | badge with change count |
+| Git tool window (⌘9) | bottom tool window with tabs **Git / Log / Console / Worktrees**; Log = vertical toolbar, branch tree with search, commit graph list (refs, author, relative date), filter bar (text, .*, Cc, Branch: HEAD pill, User, Date, Paths), details pane "Select a commit to view changes" | only a `History` tab (flat list) inside the commit panel; graph is an editor tab | build the Git tool window as a bottom panel with those tabs |
+| Title bar | `V vc… ▾` + single branch widget `m… ▾` | `vcscompare ▾  ⤳ main / ⤳ main ▾` (worktree + branch) | single branch widget like OpenIDEA |
+| UI text size | larger | noticeably smaller (ui_font_size 13 in GPUI renders smaller than OpenIDEA's 13 CSS px) | recalibrate ui_font_size so tree/tab/text height matches |
+| Empty editor | hints: Search Everywhere ⇧⇧, Project ⌘1, Go to File ⇧⌘O, Recent Files ⌘E, Navigation Bar ⌘↑, Drop files here | blank | add the hints |
