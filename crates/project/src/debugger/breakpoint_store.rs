@@ -613,6 +613,83 @@ impl BreakpointStore {
         cx.notify();
     }
 
+    pub fn set_breakpoint_properties(
+        &mut self,
+        abs_path: &Arc<Path>,
+        row: u32,
+        condition: Option<BreakpointMessage>,
+        message: Option<BreakpointMessage>,
+        hit_condition: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(breakpoint_set) = self.breakpoints.get_mut(abs_path) else {
+            return;
+        };
+        let snapshot = breakpoint_set.buffer.read(cx).text_snapshot();
+        let Some(target) = breakpoint_set
+            .breakpoints
+            .iter_mut()
+            .find(|bp| bp.position().summary::<Point>(&snapshot).row == row)
+        else {
+            return;
+        };
+
+        let next_condition = condition.filter(|value| !value.is_empty());
+        let next_message = message.filter(|value| !value.is_empty());
+        let next_hit_condition = hit_condition.filter(|value| !value.is_empty());
+
+        if target.bp.bp.condition == next_condition
+            && target.bp.bp.message == next_message
+            && target.bp.bp.hit_condition == next_hit_condition
+        {
+            return;
+        }
+
+        target.bp.bp.condition = next_condition;
+        target.bp.bp.message = next_message;
+        target.bp.bp.hit_condition = next_hit_condition;
+
+        if let BreakpointStoreMode::Remote(remote) = &self.mode {
+            if let Some(breakpoint) =
+                target
+                    .bp
+                    .bp
+                    .to_proto(abs_path, target.position(), &HashMap::default())
+            {
+                cx.background_spawn(remote.upstream_client.request(proto::ToggleBreakpoint {
+                    project_id: remote.upstream_project_id,
+                    path: abs_path.to_string_lossy().into_owned(),
+                    breakpoint: Some(breakpoint),
+                }))
+                .detach();
+            }
+        } else if let Some((client, project_id)) = &self.downstream_client {
+            let breakpoints = breakpoint_set
+                .breakpoints
+                .iter()
+                .filter_map(|bp| {
+                    bp.bp
+                        .bp
+                        .to_proto(abs_path, bp.position(), &bp.session_state)
+                })
+                .collect();
+
+            if let Err(err) = client.send(proto::BreakpointsForFile {
+                project_id: *project_id,
+                path: abs_path.to_string_lossy().into_owned(),
+                breakpoints,
+            }) {
+                log::error!("Failed to send updated breakpoints: {err:#}");
+            }
+        }
+
+        cx.emit(BreakpointStoreEvent::BreakpointsUpdated(
+            abs_path.clone(),
+            BreakpointUpdatedReason::Toggled,
+        ));
+        cx.notify();
+    }
+
     pub fn clear_breakpoints(&mut self, cx: &mut Context<Self>) {
         let breakpoint_paths = self.breakpoints.keys().cloned().collect();
         self.breakpoints.clear();

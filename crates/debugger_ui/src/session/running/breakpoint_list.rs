@@ -5,7 +5,8 @@ use db::kvp::KeyValueStore;
 use editor::Editor;
 use gpui::{
     Action, AppContext, ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    MouseButton, ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, actions, uniform_list,
+    MouseButton, ScrollStrategy, Subscription, Task, UniformListScrollHandle, WeakEntity, actions,
+    uniform_list,
 };
 use itertools::Itertools;
 use language::Point;
@@ -19,8 +20,8 @@ use project::{
     worktree_store::WorktreeStore,
 };
 use ui::{
-    Divider, DividerColor, FluentBuilder as _, Indicator, IntoElement, ListItem, Render,
-    ScrollAxes, StatefulInteractiveElement, Tooltip, WithScrollbar, prelude::*,
+    Checkbox, Divider, DividerColor, FluentBuilder as _, Indicator, IntoElement, ListItem, Render,
+    ScrollAxes, StatefulInteractiveElement, ToggleState, Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathExt;
 use workspace::{ModalView, Workspace};
@@ -63,8 +64,26 @@ impl Focusable for BreakpointList {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ModalBreakpointKey {
+    Line(Arc<Path>, u32),
+    Data(String),
+    Exception(String),
+}
+
 pub(crate) struct BreakpointsModal {
-    breakpoint_list: Entity<BreakpointList>,
+    workspace: WeakEntity<Workspace>,
+    breakpoint_store: Entity<BreakpointStore>,
+    worktree_store: Entity<WorktreeStore>,
+    session: Option<Entity<Session>>,
+    focus_handle: FocusHandle,
+    selected: Option<ModalBreakpointKey>,
+    collapsed_files: collections::HashSet<Arc<Path>>,
+    condition_input: Entity<Editor>,
+    log_message_input: Entity<Editor>,
+    hit_condition_input: Entity<Editor>,
+    editing_line: Option<(Arc<Path>, u32)>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl BreakpointsModal {
@@ -75,13 +94,248 @@ impl BreakpointsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
-            breakpoint_list: BreakpointList::new(session, workspace, project, window, cx),
+        let project = project.read(cx);
+        let breakpoint_store = project.breakpoint_store();
+        let worktree_store = project.worktree_store();
+        let focus_handle = cx.focus_handle();
+
+        let make_input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut editor = Editor::single_line(window, cx);
+                editor.set_placeholder_text(placeholder, window, cx);
+                editor.set_use_autoclose(false);
+                editor.set_show_gutter(false, cx);
+                editor.set_show_wrap_guides(false, cx);
+                editor.set_show_indent_guides(false, cx);
+                editor
+            })
+        };
+
+        let condition_input = make_input("e.g. i == 2", window, cx);
+        let log_message_input = make_input("Message to log when hit", window, cx);
+        let hit_condition_input = make_input("e.g. 2 or >= 3", window, cx);
+
+        let mut subscriptions = vec![cx.observe(&breakpoint_store, |_, _, cx| cx.notify())];
+        if let Some(session) = &session {
+            subscriptions.push(cx.observe(session, |_, _, cx| cx.notify()));
+        }
+
+        let mut this = Self {
+            workspace,
+            breakpoint_store,
+            worktree_store,
+            session,
+            focus_handle,
+            selected: None,
+            collapsed_files: collections::HashSet::default(),
+            condition_input,
+            log_message_input,
+            hit_condition_input,
+            editing_line: None,
+            _subscriptions: subscriptions,
+        };
+        this.ensure_selection(window, cx);
+        this
+    }
+
+    fn first_key(&self, cx: &App) -> Option<ModalBreakpointKey> {
+        let all = self.breakpoint_store.read(cx).all_source_breakpoints(cx);
+        if let Some((path, mut bps)) = all.into_iter().next() {
+            bps.sort_by_key(|bp| bp.row);
+            if let Some(bp) = bps.first() {
+                return Some(ModalBreakpointKey::Line(path, bp.row));
+            }
+        }
+        if let Some(session) = &self.session {
+            if let Some(data_bp) = session.read(cx).data_breakpoints().next() {
+                return Some(ModalBreakpointKey::Data(data_bp.dap.data_id.clone()));
+            }
+            if let Some((exc, _)) = session.read(cx).exception_breakpoints().next() {
+                return Some(ModalBreakpointKey::Exception(exc.filter.clone()));
+            }
+        }
+        None
+    }
+
+    fn ensure_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let valid = self.selected.as_ref().is_some_and(|key| match key {
+            ModalBreakpointKey::Line(path, row) => self
+                .breakpoint_store
+                .read(cx)
+                .breakpoint_at_row(path, *row, cx)
+                .is_some(),
+            ModalBreakpointKey::Data(id) => self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.read(cx).data_breakpoints().any(|bp| &bp.dap.data_id == id)),
+            ModalBreakpointKey::Exception(id) => self.session.as_ref().is_some_and(|s| {
+                s.read(cx)
+                    .exception_breakpoints()
+                    .any(|(f, _)| &f.filter == id)
+            }),
+        });
+        if !valid {
+            self.selected = self.first_key(cx);
+            self.sync_inputs_from_selection(window, cx);
         }
     }
 
+    fn commit_inputs(&mut self, cx: &mut Context<Self>) {
+        let Some((path, row)) = self.editing_line.clone() else {
+            return;
+        };
+        let condition = self.condition_input.read(cx).text(cx);
+        let condition = (!condition.trim().is_empty()).then(|| Arc::from(condition.trim()));
+        let message = self.log_message_input.read(cx).text(cx);
+        let message = (!message.trim().is_empty()).then(|| Arc::from(message.trim()));
+        let hit_condition = self.hit_condition_input.read(cx).text(cx);
+        let hit_condition =
+            (!hit_condition.trim().is_empty()).then(|| Arc::from(hit_condition.trim()));
+        self.breakpoint_store.update(cx, |store, cx| {
+            store.set_breakpoint_properties(&path, row, condition, message, hit_condition, cx);
+        });
+    }
+
+    fn sync_inputs_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ModalBreakpointKey::Line(path, row)) = self.selected.clone() {
+            let bp = self
+                .breakpoint_store
+                .read(cx)
+                .source_breakpoints_from_path(&path, cx)
+                .into_iter()
+                .find(|bp| bp.row == row);
+            if let Some(bp) = bp {
+                let condition = bp.condition.as_deref().unwrap_or("");
+                let message = bp.message.as_deref().unwrap_or("");
+                let hit_condition = bp.hit_condition.as_deref().unwrap_or("");
+                self.condition_input
+                    .update(cx, |editor, cx| editor.set_text(condition, window, cx));
+                self.log_message_input
+                    .update(cx, |editor, cx| editor.set_text(message, window, cx));
+                self.hit_condition_input
+                    .update(cx, |editor, cx| editor.set_text(hit_condition, window, cx));
+                self.editing_line = Some((path, row));
+                return;
+            }
+        }
+        self.editing_line = None;
+    }
+
+    fn select_key(
+        &mut self,
+        key: ModalBreakpointKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_inputs(cx);
+        self.selected = Some(key);
+        self.sync_inputs_from_selection(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_inputs(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inputs(cx);
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inputs(cx);
         cx.emit(DismissEvent);
+    }
+
+    fn go_to_line(
+        &mut self,
+        path: Arc<Path>,
+        row: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_inputs(cx);
+        let task = self
+            .worktree_store
+            .update(cx, |this, cx| this.find_or_create_worktree(path, false, cx));
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let (worktree, relative_path) = task.await?;
+            let worktree_id = worktree.read_with(cx, |this, _| this.id());
+            let item = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_path((worktree_id, relative_path), None, true, window, cx)
+                })?
+                .await?;
+            if let Some(editor) = item.downcast::<Editor>() {
+                editor
+                    .update_in(cx, |this, window, cx| {
+                        this.go_to_singleton_buffer_point(Point { row, column: 0 }, window, cx);
+                    })
+                    .ok();
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        cx.emit(DismissEvent);
+    }
+
+    fn render_labeled_field(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        editor: &Entity<Editor>,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        v_flex()
+            .gap_1()
+            .child(
+                Label::new(label)
+                    .size(LabelSize::Small)
+                    .color(if enabled {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    }),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if enabled {
+                        colors.border
+                    } else {
+                        colors.border_disabled
+                    })
+                    .bg(colors.editor_background)
+                    .child(editor.clone()),
+            )
+    }
+
+    fn relative_dir(&self, path: &Arc<Path>, cx: &App) -> Option<String> {
+        let multiple_worktrees = self.worktree_store.read(cx).visible_worktrees(cx).count() > 1;
+        let rel = self
+            .worktree_store
+            .read(cx)
+            .find_worktree(path, cx)
+            .and_then(|(worktree, relative_path)| {
+                worktree.read(cx).is_visible().then(|| {
+                    if multiple_worktrees {
+                        worktree.read(cx).root_name().join(&relative_path)
+                    } else {
+                        relative_path.to_rel_path_buf()
+                    }
+                })
+            });
+        rel.as_deref()
+            .map(|rel_path| rel_path.as_std_path())
+            .unwrap_or(&path.as_ref().compact())
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .filter(|dir| !dir.is_empty())
     }
 }
 
@@ -90,30 +344,674 @@ impl EventEmitter<DismissEvent> for BreakpointsModal {}
 impl ModalView for BreakpointsModal {}
 
 impl Focusable for BreakpointsModal {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.breakpoint_list.focus_handle(cx)
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
 impl Render for BreakpointsModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_selection(window, cx);
+        let (
+            border_color,
+            border_variant,
+            selected_bg,
+            hover_bg,
+            panel_bg,
+            surface_bg,
+            muted_text,
+        ) = {
+            let colors = cx.theme().colors();
+            (
+                colors.border,
+                colors.border_variant,
+                colors.element_selected,
+                colors.ghost_element_hover,
+                colors.panel_background,
+                colors.surface_background,
+                colors.text_muted,
+            )
+        };
+
+        let all_source = self.breakpoint_store.read(cx).all_source_breakpoints(cx);
+        let has_any_source = all_source.values().any(|bps| !bps.is_empty());
+        let is_muted = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.read(cx).ignore_breakpoints());
+        let data_bps: Vec<_> = self
+            .session
+            .as_ref()
+            .map(|session| session.read(cx).data_breakpoints().cloned().collect())
+            .unwrap_or_default();
+        let exception_bps: Vec<_> = self
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .read(cx)
+                    .exception_breakpoints()
+                    .map(|(f, enabled)| (f.clone(), *enabled))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut tree_rows: Vec<AnyElement> = Vec::new();
+        if has_any_source {
+            tree_rows.push(
+                div()
+                    .px_2()
+                    .pt_1p5()
+                    .pb_0p5()
+                    .child(
+                        Label::new("Line Breakpoints")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element(),
+            );
+            for (path, mut bps) in all_source {
+                if bps.is_empty() {
+                    continue;
+                }
+                bps.sort_by_key(|bp| bp.row);
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let dir = self.relative_dir(&path, cx);
+                let is_collapsed = self.collapsed_files.contains(&path);
+                let group_path = path.clone();
+
+                tree_rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("bp-modal-file-{}", path.display())))
+                        .w_full()
+                        .h(px(22.0))
+                        .px_1p5()
+                        .gap_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.collapsed_files.insert(group_path.clone()) {
+                                this.collapsed_files.remove(&group_path);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(if is_collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                        )
+                        .child(Label::new(file_name.clone()).size(LabelSize::Small))
+                        .when_some(dir, |this, dir| {
+                            this.child(
+                                Label::new(dir)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            )
+                        })
+                        .into_any_element(),
+                );
+
+                if !is_collapsed {
+                    for bp in bps {
+                        let key = ModalBreakpointKey::Line(path.clone(), bp.row);
+                        let is_selected = self.selected.as_ref() == Some(&key);
+                        let is_enabled = bp.state.is_enabled();
+                        let line_num = bp.row + 1;
+                        let row_icon = if !is_enabled {
+                            IconName::DebugDisabledBreakpoint
+                        } else if bp.message.is_some() {
+                            IconName::DebugLogBreakpoint
+                        } else {
+                            IconName::DebugBreakpoint
+                        };
+                        let toggle_path = path.clone();
+                        let toggle_row = bp.row;
+                        let dbl_path = path.clone();
+                        let dbl_row = bp.row;
+                        let badge = if bp.condition.is_some() {
+                            Some("if")
+                        } else if bp.message.is_some() {
+                            Some("log")
+                        } else if bp.hit_condition.is_some() {
+                            Some("hit")
+                        } else {
+                            None
+                        };
+
+                        tree_rows.push(
+                            h_flex()
+                                .id(SharedString::from(format!(
+                                    "bp-modal-line-{}:{}",
+                                    path.display(),
+                                    bp.row
+                                )))
+                                .w_full()
+                                .h(px(24.0))
+                                .pl_6()
+                                .pr_2()
+                                .gap_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .when(is_selected, |this| this.bg(selected_bg))
+                                .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                    if event.click_count() >= 2 {
+                                        this.go_to_line(dbl_path.clone(), dbl_row, window, cx);
+                                    } else {
+                                        this.select_key(key.clone(), window, cx);
+                                    }
+                                }))
+                                .child(
+                                    Checkbox::new(
+                                        SharedString::from(format!(
+                                            "bp-modal-check-{}:{}",
+                                            path.display(),
+                                            bp.row
+                                        )),
+                                        ToggleState::from(is_enabled),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        BreakpointList::edit_line_breakpoint_inner(
+                                            &this.breakpoint_store,
+                                            toggle_path.clone(),
+                                            toggle_row,
+                                            BreakpointEditAction::InvertState,
+                                            cx,
+                                        );
+                                    })),
+                                )
+                                .child(
+                                    Icon::new(row_icon)
+                                        .size(IconSize::XSmall)
+                                        .color(if is_muted {
+                                            Color::Muted
+                                        } else {
+                                            Color::Debugger
+                                        }),
+                                )
+                                .child(
+                                    Label::new(format!("{file_name}:{line_num}"))
+                                        .size(LabelSize::Small)
+                                        .truncate()
+                                        .flex_1(),
+                                )
+                                .when_some(badge, |this, badge| {
+                                    this.child(
+                                        Label::new(badge)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted),
+                                    )
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+
+        if !data_bps.is_empty() {
+            tree_rows.push(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_0p5()
+                    .child(
+                        Label::new("Data Breakpoints")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element(),
+            );
+            for data_bp in &data_bps {
+                let id = data_bp.dap.data_id.clone();
+                let key = ModalBreakpointKey::Data(id.clone());
+                let is_selected = self.selected.as_ref() == Some(&key);
+                let is_enabled = data_bp.is_enabled;
+                let toggle_id = id.clone();
+                tree_rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("bp-modal-data-{id}")))
+                        .w_full()
+                        .h(px(24.0))
+                        .pl_3()
+                        .pr_2()
+                        .gap_1p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(is_selected, |this| this.bg(selected_bg))
+                        .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_key(key.clone(), window, cx);
+                        }))
+                        .child(
+                            Checkbox::new(
+                                SharedString::from(format!("bp-modal-data-check-{id}")),
+                                ToggleState::from(is_enabled),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(session) = &this.session {
+                                    session.update(cx, |s, cx| {
+                                        s.toggle_data_breakpoint(&toggle_id, cx);
+                                    });
+                                }
+                            })),
+                        )
+                        .child(Icon::new(IconName::Binary).size(IconSize::XSmall).color(
+                            if is_enabled {
+                                Color::Debugger
+                            } else {
+                                Color::Muted
+                            },
+                        ))
+                        .child(
+                            Label::new(data_bp.context.human_readable_label())
+                                .size(LabelSize::Small)
+                                .truncate(),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        if !exception_bps.is_empty() {
+            tree_rows.push(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_0p5()
+                    .child(
+                        Label::new("Exception Breakpoints")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element(),
+            );
+            for (filter, is_enabled) in &exception_bps {
+                let id = filter.filter.clone();
+                let key = ModalBreakpointKey::Exception(id.clone());
+                let is_selected = self.selected.as_ref() == Some(&key);
+                let is_enabled = *is_enabled;
+                let toggle_id = id.clone();
+                tree_rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("bp-modal-exc-{id}")))
+                        .w_full()
+                        .h(px(24.0))
+                        .pl_3()
+                        .pr_2()
+                        .gap_1p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(is_selected, |this| this.bg(selected_bg))
+                        .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_key(key.clone(), window, cx);
+                        }))
+                        .child(
+                            Checkbox::new(
+                                SharedString::from(format!("bp-modal-exc-check-{id}")),
+                                ToggleState::from(is_enabled),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(session) = &this.session {
+                                    session.update(cx, |s, cx| {
+                                        s.toggle_exception_breakpoint(&toggle_id, cx);
+                                    });
+                                }
+                            })),
+                        )
+                        .child(Icon::new(IconName::Flame).size(IconSize::XSmall).color(
+                            if is_enabled {
+                                Color::Debugger
+                            } else {
+                                Color::Muted
+                            },
+                        ))
+                        .child(
+                            Label::new(filter.label.clone())
+                                .size(LabelSize::Small)
+                                .truncate(),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let detail_pane: AnyElement = match self.selected.clone() {
+            Some(ModalBreakpointKey::Line(path, row)) => {
+                let bp = self
+                    .breakpoint_store
+                    .read(cx)
+                    .source_breakpoints_from_path(&path, cx)
+                    .into_iter()
+                    .find(|bp| bp.row == row);
+                if let Some(bp) = bp {
+                    let file_name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let dir = self.relative_dir(&path, cx);
+                    let is_enabled = bp.state.is_enabled();
+                    let go_path = path.clone();
+                    let remove_path = path.clone();
+                    let toggle_path = path;
+                    let bp_icon = if !is_enabled {
+                        IconName::DebugDisabledBreakpoint
+                    } else if bp.message.is_some() {
+                        IconName::DebugLogBreakpoint
+                    } else {
+                        IconName::DebugBreakpoint
+                    };
+
+                    v_flex()
+                        .size_full()
+                        .p_3()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .gap_2()
+                                .pb_2()
+                                .border_b_1()
+                                .border_color(border_variant)
+                                .child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .child(
+                                            Icon::new(bp_icon)
+                                                .size(IconSize::Small)
+                                                .color(Color::Debugger),
+                                        )
+                                        .child(
+                                            Label::new(format!("{file_name}:{}", row + 1))
+                                                .size(LabelSize::Default),
+                                        )
+                                        .when_some(dir, |this, dir| {
+                                            this.child(
+                                                Label::new(dir)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted)
+                                                    .truncate(),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .child(
+                                            Button::new("bp-modal-go-to-source", "Go to Source")
+                                                .style(ButtonStyle::Subtle)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.go_to_line(
+                                                        go_path.clone(),
+                                                        row,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("bp-modal-remove", "Remove")
+                                                .style(ButtonStyle::Subtle)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    BreakpointList::edit_line_breakpoint_inner(
+                                                        &this.breakpoint_store,
+                                                        remove_path.clone(),
+                                                        row,
+                                                        BreakpointEditAction::Toggle,
+                                                        cx,
+                                                    );
+                                                    this.ensure_selection(window, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Checkbox::new("bp-modal-detail-enabled", ToggleState::from(is_enabled))
+                                .label("Enabled")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    BreakpointList::edit_line_breakpoint_inner(
+                                        &this.breakpoint_store,
+                                        toggle_path.clone(),
+                                        row,
+                                        BreakpointEditAction::InvertState,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(self.render_labeled_field(
+                            "bp-modal-condition",
+                            "Condition",
+                            &self.condition_input,
+                            is_enabled,
+                            cx,
+                        ))
+                        .child(self.render_labeled_field(
+                            "bp-modal-log-message",
+                            "Evaluate and log",
+                            &self.log_message_input,
+                            is_enabled,
+                            cx,
+                        ))
+                        .child(self.render_labeled_field(
+                            "bp-modal-hit-condition",
+                            "Hit count",
+                            &self.hit_condition_input,
+                            is_enabled,
+                            cx,
+                        ))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            Some(ModalBreakpointKey::Data(id)) => {
+                if let Some(data_bp) = data_bps.iter().find(|bp| bp.dap.data_id == id) {
+                    let is_enabled = data_bp.is_enabled;
+                    let toggle_id = id.clone();
+                    v_flex()
+                        .size_full()
+                        .p_3()
+                        .gap_3()
+                        .child(
+                            Label::new(data_bp.context.human_readable_label())
+                                .size(LabelSize::Default),
+                        )
+                        .child(
+                            Checkbox::new(
+                                "bp-modal-data-detail-enabled",
+                                ToggleState::from(is_enabled),
+                            )
+                            .label("Enabled")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(session) = &this.session {
+                                    session.update(cx, |s, cx| {
+                                        s.toggle_data_breakpoint(&toggle_id, cx);
+                                    });
+                                }
+                            })),
+                        )
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            Some(ModalBreakpointKey::Exception(id)) => {
+                if let Some((filter, is_enabled)) = exception_bps.iter().find(|(f, _)| f.filter == id)
+                {
+                    let is_enabled = *is_enabled;
+                    let toggle_id = id.clone();
+                    v_flex()
+                        .size_full()
+                        .p_3()
+                        .gap_3()
+                        .child(Label::new(filter.label.clone()).size(LabelSize::Default))
+                        .when_some(filter.description.clone(), |this, desc| {
+                            this.child(
+                                Label::new(desc)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .child(
+                            Checkbox::new(
+                                "bp-modal-exc-detail-enabled",
+                                ToggleState::from(is_enabled),
+                            )
+                            .label("Enabled")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(session) = &this.session {
+                                    session.update(cx, |s, cx| {
+                                        s.toggle_exception_breakpoint(&toggle_id, cx);
+                                    });
+                                }
+                            })),
+                        )
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            None => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(
+                    div()
+                        .text_ui_sm(cx)
+                        .text_color(muted_text)
+                        .child("No breakpoints. Click a line number to add one."),
+                )
+                .into_any_element(),
+        };
+
         v_flex()
             .key_context("BreakpointsModal")
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm_inputs))
             .elevation_3(cx)
-            .w(rems(48.))
-            .h(rems(28.))
+            .w(rems(52.))
+            .h(rems(32.))
             .overflow_hidden()
             .child(
                 h_flex()
                     .px_3()
                     .py_2()
+                    .justify_between()
                     .border_b_1()
-                    .border_color(colors.border_variant)
-                    .child(Label::new("Breakpoints").size(LabelSize::Large)),
+                    .border_color(border_variant)
+                    .child(Label::new("Breakpoints").size(LabelSize::Large))
+                    .child(
+                        IconButton::new("bp-modal-close", IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.commit_inputs(cx);
+                                cx.emit(DismissEvent);
+                            })),
+                    ),
             )
-            .child(div().flex_1().min_h_0().child(self.breakpoint_list.clone()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .w(rems(19.))
+                            .h_full()
+                            .bg(panel_bg)
+                            .border_r_1()
+                            .border_color(border_color)
+                            .child(
+                                h_flex()
+                                    .px_2()
+                                    .py_1()
+                                    .justify_between()
+                                    .border_b_1()
+                                    .border_color(border_variant)
+                                    .child(
+                                        self.session.as_ref().map(|_| {
+                                            Checkbox::new(
+                                                "bp-modal-mute-all",
+                                                ToggleState::from(is_muted),
+                                            )
+                                            .label("Mute")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(session) = &this.session {
+                                                    session.update(cx, |s, cx| {
+                                                        s.toggle_ignore_breakpoints(cx).detach();
+                                                    });
+                                                }
+                                            }))
+                                            .into_any_element()
+                                        }).unwrap_or_else(|| div().into_any_element()),
+                                    )
+                                    .child(
+                                        IconButton::new("bp-modal-remove-all", IconName::Trash)
+                                            .icon_size(IconSize::Small)
+                                            .disabled(!has_any_source)
+                                            .tooltip(Tooltip::text("Remove All Breakpoints"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.breakpoint_store.update(cx, |store, cx| {
+                                                    store.clear_breakpoints(cx);
+                                                });
+                                                this.ensure_selection(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("bp-modal-tree")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p_1()
+                                    .gap_0p5()
+                                    .when(tree_rows.is_empty(), |this| {
+                                        this.items_center().justify_center().child(
+                                            Label::new("No Breakpoints")
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                    })
+                                    .children(tree_rows),
+                            ),
+                    )
+                    .child(div().flex_1().h_full().bg(surface_bg).child(detail_pane)),
+            )
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .justify_end()
+                    .border_t_1()
+                    .border_color(border_variant)
+                    .child(
+                        Button::new("bp-modal-done", "Done")
+                            .style(ButtonStyle::Filled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.commit_inputs(cx);
+                                cx.emit(DismissEvent);
+                            })),
+                    ),
+            )
     }
 }
 
