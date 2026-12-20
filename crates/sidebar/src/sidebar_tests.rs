@@ -3014,6 +3014,13 @@ async fn test_header_alignment_with_title_bar_and_tabs(cx: &mut TestAppContext) 
     });
     let window_handle = cx.update(|window, _| window.window_handle());
 
+    // The islands layout insets the tab bar from the sidebar header, which this test expects flush.
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.islands_layout = Some(false);
+        });
+    });
+
     for (header_selector, search_selector) in [
         ("sidebar-header", "sidebar-header-search"),
         ("threads-archive-header", "threads-archive-header-search"),
