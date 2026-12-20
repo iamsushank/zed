@@ -26,6 +26,7 @@ use project::{
     search::{SearchQuery, SearchResult},
 };
 use project_symbols::open_symbol;
+use settings_ui::SettingsSearchEntry;
 use ui::{
     Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Divider, HighlightedLabel,
     KeyBinding, ListItem, ListItemSpacing, ToggleState, Toggleable, prelude::*,
@@ -120,6 +121,10 @@ impl SearchTab {
     }
 
     fn includes_actions(self) -> bool {
+        matches!(self, SearchTab::All | SearchTab::Actions)
+    }
+
+    fn includes_settings(self) -> bool {
         matches!(self, SearchTab::All | SearchTab::Actions)
     }
 
@@ -265,6 +270,7 @@ impl SearchEverywhere {
             current_path,
             recent_files,
             actions,
+            settings: settings_ui::settings_search_entries(cx),
             entries: Vec::new(),
             selected_index: 0,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -449,6 +455,11 @@ struct ActionEntry {
     positions: Vec<usize>,
 }
 
+struct SettingEntry {
+    index: usize,
+    positions: Vec<usize>,
+}
+
 struct RankedEntry {
     tier: u8,
     source: u8,
@@ -469,6 +480,7 @@ enum Entry {
     File(FileEntry),
     Symbol(SymbolEntry),
     Action(ActionEntry),
+    Setting(SettingEntry),
     Text(TextEntry),
 }
 
@@ -481,6 +493,7 @@ pub struct SearchEverywhereDelegate {
     current_path: Option<ProjectPath>,
     recent_files: Vec<ProjectPath>,
     actions: Vec<ActionCommand>,
+    settings: Vec<SettingsSearchEntry>,
     entries: Vec<Entry>,
     selected_index: usize,
     cancel_flag: Arc<AtomicBool>,
@@ -502,6 +515,12 @@ struct SymbolMatch {
 struct ActionMatch {
     index: usize,
     positions: Vec<usize>,
+}
+
+struct SettingMatch {
+    index: usize,
+    positions: Vec<usize>,
+    tier: u8,
 }
 
 fn file_entry_from_parts(
@@ -685,6 +704,7 @@ impl SearchEverywhereDelegate {
         files: Vec<FileEntry>,
         symbols: Vec<SymbolMatch>,
         actions: Vec<ActionMatch>,
+        settings: Vec<SettingMatch>,
         texts: Vec<TextEntry>,
         cx: &mut Context<Picker<Self>>,
     ) {
@@ -726,6 +746,16 @@ impl SearchEverywhereDelegate {
                 entry: Entry::Action(ActionEntry {
                     index: action_match.index,
                     positions: action_match.positions,
+                }),
+            });
+        }
+        for setting_match in settings {
+            ranked.push(RankedEntry {
+                tier: setting_match.tier,
+                source: 4,
+                entry: Entry::Setting(SettingEntry {
+                    index: setting_match.index,
+                    positions: setting_match.positions,
                 }),
             });
         }
@@ -802,7 +832,7 @@ impl SearchEverywhereDelegate {
             Entry::File(file) => Some(format!("{}{}", file.directory, file.file_name)),
             Entry::Symbol(symbol) => Some(symbol.location.clone()),
             Entry::Text(text) => Some(text.location.clone()),
-            Entry::Header(_) | Entry::Action(_) => None,
+            Entry::Header(_) | Entry::Action(_) | Entry::Setting(_) => None,
         }
     }
 
@@ -1022,6 +1052,13 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 .map(|(index, command)| (index, command.name.clone(), command.raw_name.clone()))
                 .collect::<Vec<_>>()
         });
+        let setting_candidates = (tab.includes_settings() && !query.is_empty()).then(|| {
+            self.settings
+                .iter()
+                .enumerate()
+                .map(|(index, setting)| (index, setting.title.clone()))
+                .collect::<Vec<_>>()
+        });
         let action_query = normalize_action_query(&query);
         let executor = cx.background_executor().clone();
 
@@ -1135,12 +1172,34 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 None => Vec::new(),
             };
 
+            let setting_matches = match setting_candidates {
+                Some(candidates) => {
+                    let mut matches = candidates
+                        .into_iter()
+                        .filter_map(|(index, title)| {
+                            let positions = match_substrings(&title, &action_query)?;
+                            let tier = match_tier(&title, &positions, &action_query);
+                            Some(SettingMatch {
+                                index,
+                                positions,
+                                tier,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    matches.sort_by_key(|setting_match| setting_match.tier);
+                    matches.truncate(limit);
+                    matches
+                }
+                None => Vec::new(),
+            };
+
             picker
                 .update(cx, |picker, cx| {
                     picker.delegate.set_entries(
                         files.entries,
                         symbol_matches,
                         action_matches,
+                        setting_matches,
                         texts,
                         cx,
                     );
@@ -1208,6 +1267,18 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     .detach_and_log_err(cx);
                 }
                 cx.emit(DismissEvent);
+            }
+            Entry::Setting(setting) => {
+                let Some(setting) = self.settings.get(setting.index) else {
+                    return;
+                };
+                let action = zed_actions::OpenSettingsAt {
+                    path: setting.path.to_string(),
+                    target: None,
+                };
+                window.focus(&self.previous_focus_handle, cx);
+                cx.emit(DismissEvent);
+                window.dispatch_action(Box::new(action), cx);
             }
             Entry::Action(action) => {
                 let Some(command) = self.actions.get(action.index) else {
@@ -1396,6 +1467,29 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         .truncate(),
                 ))
             }
+            Entry::Setting(setting_entry) => {
+                let setting = self.settings.get(setting_entry.index)?;
+                let location = if setting.section.is_empty() || setting.section == setting.page {
+                    format!("Settings: {} | {}", setting.category, setting.page)
+                } else {
+                    format!(
+                        "Settings: {} | {} | {}",
+                        setting.category, setting.page, setting.section
+                    )
+                };
+                Some(Self::render_row(
+                    ix,
+                    selected,
+                    Icon::new(IconName::Settings),
+                    HighlightedLabel::new(setting.title.clone(), setting_entry.positions.clone())
+                        .boxed_highlights()
+                        .truncate(),
+                    Label::new(location)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                ))
+            }
             Entry::Action(action) => {
                 let command = self.actions.get(action.index)?;
                 Some(Self::render_row(
@@ -1434,6 +1528,7 @@ mod tests {
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| {
             let state = AppState::test(cx);
+            AppState::set_global(state.clone(), cx);
             theme::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             super::init(cx);
@@ -1529,6 +1624,29 @@ mod tests {
                 _ => false,
             });
             assert!(found, "expected `Cancel Menu` in the actions list");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_all_tab_includes_settings(cx: &mut TestAppContext) {
+        let (_workspace, picker, cx) = open_popup(cx).await;
+        cx.simulate_input("font size");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            let setting_paths = picker
+                .delegate
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Setting(setting) => picker.delegate.settings.get(setting.index),
+                    _ => None,
+                })
+                .map(|setting| setting.path.to_string())
+                .collect::<Vec<_>>();
+            assert!(
+                setting_paths.iter().any(|path| path == "buffer_font_size"),
+                "expected the buffer font size setting, got {setting_paths:?}"
+            );
         });
     }
 

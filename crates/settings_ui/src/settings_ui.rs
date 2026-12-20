@@ -1135,6 +1135,54 @@ fn category_description(title: &str) -> &'static str {
     }
 }
 
+/// A single setting that other UI, such as Search Everywhere, can offer as a result.
+pub struct SettingsSearchEntry {
+    pub title: SharedString,
+    pub category: SharedString,
+    pub page: SharedString,
+    pub section: SharedString,
+    /// The path to pass to [`OpenSettingsAt`].
+    pub path: SharedString,
+}
+
+/// Lists every setting that has a stable path, with the navigation location it lives under.
+pub fn settings_search_entries(cx: &App) -> Vec<SettingsSearchEntry> {
+    let mut entries = Vec::new();
+    for page in page_data::settings_data(cx) {
+        let category = SETTINGS_CATEGORIES
+            .iter()
+            .find(|(_, page_titles)| page_titles.contains(&page.title))
+            .map_or("Other", |(category, _)| *category);
+        let mut section = "";
+        for item in page.items.iter() {
+            let setting_item = match item {
+                SettingsPageItem::SectionHeader(header) => {
+                    section = header;
+                    continue;
+                }
+                SettingsPageItem::SettingItem(item) => item,
+                SettingsPageItem::DynamicItem(dynamic_item) => &dynamic_item.discriminant,
+                SettingsPageItem::SubPageLink(_) | SettingsPageItem::ActionLink(_) => continue,
+            };
+            let Some(path) = setting_item.field.json_path() else {
+                continue;
+            };
+            let path = path.trim_end_matches('$');
+            if path.contains("$(") {
+                continue;
+            }
+            entries.push(SettingsSearchEntry {
+                title: setting_item.title.into(),
+                category: category.into(),
+                page: page.title.into(),
+                section: section.into(),
+                path: path.to_string().into(),
+            });
+        }
+    }
+    entries
+}
+
 const SETTINGS_CATEGORIES: &[(&str, &[&str])] = &[
     (
         "Appearance & Behavior",

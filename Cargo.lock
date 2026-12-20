@@ -16823,11 +16823,13 @@ dependencies = [
  "project",
  "project_symbols",
  "serde_json",
+ "settings_ui",
  "text",
  "theme",
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]

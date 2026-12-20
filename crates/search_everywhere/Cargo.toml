@@ -25,10 +25,12 @@ menu.workspace = true
 picker.workspace = true
 project.workspace = true
 project_symbols.workspace = true
+settings_ui.workspace = true
 text.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
+zed_actions.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }
