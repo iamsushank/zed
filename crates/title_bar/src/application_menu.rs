@@ -328,16 +328,21 @@ impl Render for ApplicationMenu {
         let all_menus_shown = self.all_menus_shown(cx);
 
         if let Some(pending_menu_open) = self.pending_menu_open.take()
-            && let Some(entry) = self
-                .entries
-                .iter()
-                .find(|entry| entry.menu.name == pending_menu_open && !entry.handle.is_deployed())
+            && let Some(entry) = self.entries.iter().find(|entry| {
+                let name_matches = if pending_menu_open.is_empty() {
+                    true
+                } else {
+                    entry.menu.name == pending_menu_open
+                };
+                name_matches && !entry.handle.is_deployed()
+            })
         {
+            let opened_menu_name = entry.menu.name.clone();
             let handle_to_show = entry.handle.clone();
             let handles_to_hide: Vec<_> = self
                 .entries
                 .iter()
-                .filter(|e| e.menu.name != pending_menu_open && e.handle.is_deployed())
+                .filter(|e| e.menu.name != opened_menu_name && e.handle.is_deployed())
                 .map(|e| e.handle.clone())
                 .collect();
 

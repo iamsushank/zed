@@ -204,9 +204,7 @@ pub fn init(cx: &mut App) {
         vec![
             workspace::EmptyPaneHint {
                 label: "Search Everywhere".into(),
-                action: Some(Box::new(|| {
-                    search_everywhere::Toggle.boxed_clone()
-                })),
+                action: Some(Box::new(|| search_everywhere::Toggle.boxed_clone())),
             },
             workspace::EmptyPaneHint {
                 label: "Project".into(),
@@ -1777,7 +1775,7 @@ fn open_about_window(cx: &mut App) {
     let open_window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zed".into()),
+                title: Some(format!("About {}", ReleaseChannel::global(cx).display_name()).into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
