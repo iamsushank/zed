@@ -7,17 +7,19 @@ use dap::StackFrameId;
 use dap::adapters::DebugAdapterName;
 use db::kvp::KeyValueStore;
 use gpui::{
-    Action, AnyElement, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ListState,
-    Subscription, Task, TaskExt, WeakEntity, list,
+    Action, Anchor, AnyElement, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    ImageSource, ListState, Resource, Subscription, Task, TaskExt, WeakEntity, img, list,
 };
-use util::{debug_panic, paths::PathStyle};
+use util::{debug_panic, paths::PathStyle, truncate_and_trailoff};
 
 use crate::ToggleUserFrames;
 use language::PointUtf16;
 use project::debugger::breakpoint_store::ActiveStackFrame;
-use project::debugger::session::{Session, SessionEvent, StackFrame, ThreadStatus};
+use project::debugger::session::{Session, SessionEvent, StackFrame, ThreadId, ThreadStatus};
 use project::{ProjectItem, ProjectPath};
-use ui::{Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    ContextMenu, DropdownMenu, Indicator, PopoverMenuHandle, Tooltip, WithScrollbar, prelude::*,
+};
 use workspace::{Workspace, WorkspaceId};
 
 use super::RunningState;
@@ -77,6 +79,7 @@ pub struct StackFrameList {
     list_filter: StackFrameFilter,
     filter_entries_indices: Vec<usize>,
     error: Option<SharedString>,
+    thread_picker_handle: PopoverMenuHandle<ContextMenu>,
     _refresh_task: Task<()>,
 }
 
@@ -140,6 +143,7 @@ impl StackFrameList {
             opened_stack_frame_id: None,
             list_filter,
             list_state,
+            thread_picker_handle: PopoverMenuHandle::default(),
             _refresh_task: Task::ready(()),
         };
         this.schedule_refresh(true, window, cx);
@@ -565,6 +569,151 @@ impl StackFrameList {
             .into_any()
     }
 
+    pub(crate) fn toggle_thread_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.thread_picker_handle.toggle(window, cx);
+    }
+
+    fn thread_status_display(status: ThreadStatus) -> (Color, &'static str) {
+        match status {
+            ThreadStatus::Stopped => (Color::Conflict, "Suspended"),
+            ThreadStatus::Running => (Color::Success, "Running"),
+            ThreadStatus::Stepping => (Color::Info, "Stepping"),
+            ThreadStatus::Exited => (Color::Muted, "Exited"),
+            ThreadStatus::Ended => (Color::Muted, "Ended"),
+        }
+    }
+
+    fn render_thread_selector(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let session = self.session.clone();
+        if !session.read(cx).is_started() {
+            return None;
+        }
+        let session_id = session.read(cx).session_id();
+        let session_terminated = session.read(cx).is_terminated();
+        let threads = session.update(cx, |session, cx| session.threads(cx));
+        if threads.is_empty() {
+            return None;
+        }
+
+        let selected_thread_id = self
+            .state
+            .read_with(cx, |state, _| state.thread_id())
+            .ok()
+            .flatten();
+        let (selected_label, selected_status) = threads
+            .iter()
+            .find(|(thread, _)| selected_thread_id.map(|id| id.0) == Some(thread.id))
+            .or_else(|| threads.first())
+            .map(|(thread, status)| {
+                let label = if thread.name.is_empty() {
+                    format!("Tid: {}", thread.id)
+                } else {
+                    thread.name.clone()
+                };
+                (truncate_and_trailoff(&label, 80), *status)
+            })?;
+
+        let (dot_color, status_text) = Self::thread_status_display(selected_status);
+        let trigger = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1p5()
+            .child(Indicator::dot().color(dot_color))
+            .child(
+                Label::new(selected_label)
+                    .size(LabelSize::Small)
+                    .truncate()
+                    .flex_1(),
+            )
+            .child(
+                Label::new(status_text)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .flex_shrink_0(),
+            )
+            .into_any_element();
+
+        let running_state = self.state.clone();
+        let menu = DropdownMenu::new_with_element(
+            ("frames-thread-selector", session_id.0),
+            trigger,
+            ContextMenu::build(window, cx, move |mut menu, _, _| {
+                for (thread, status) in threads {
+                    let running_state = running_state.clone();
+                    let thread_id = thread.id;
+                    let name = if thread.name.is_empty() {
+                        format!("Tid: {}", thread.id)
+                    } else {
+                        thread.name
+                    };
+                    let name = truncate_and_trailoff(&name, 120);
+                    let (entry_color, entry_status) = Self::thread_status_display(status);
+                    let is_selected = selected_thread_id.map(|id| id.0) == Some(thread_id);
+                    menu = menu.custom_entry(
+                        move |_window, cx| {
+                            let text_color = if is_selected {
+                                cx.theme().colors().text
+                            } else {
+                                cx.theme().colors().text_muted
+                            };
+                            h_flex()
+                                .w_full()
+                                .gap_1p5()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(Indicator::dot().color(entry_color))
+                                        .child(
+                                            Label::new(name.clone())
+                                                .size(LabelSize::Small)
+                                                .truncate()
+                                                .color(Color::from(text_color)),
+                                        ),
+                                )
+                                .child(
+                                    Label::new(entry_status)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted)
+                                        .flex_shrink_0(),
+                                )
+                                .into_any_element()
+                        },
+                        move |window, cx| {
+                            running_state
+                                .update(cx, |running_state, cx| {
+                                    running_state.select_thread(ThreadId(thread_id), window, cx);
+                                })
+                                .ok();
+                        },
+                    );
+                }
+                menu
+            }),
+        )
+        .full_width(true)
+        .attach(Anchor::BottomLeft)
+        .disabled(session_terminated)
+        .handle(self.thread_picker_handle.clone())
+        .trigger_tooltip(Tooltip::text("Select Thread / Goroutine"));
+
+        Some(
+            h_flex()
+                .w_full()
+                .h(px(28.0))
+                .px_1()
+                .border_b_1()
+                .border_color(cx.theme().colors().border)
+                .child(menu),
+        )
+    }
+
     fn render_normal_entry(
         &self,
         ix: usize,
@@ -574,15 +723,22 @@ impl StackFrameList {
         let source = stack_frame.source.clone();
         let is_selected_frame = Some(ix) == self.selected_ix;
 
-        let path = source.and_then(|s| s.path.or(s.name));
-        let formatted_path = path.map(|path| format!("{}:{}", path, stack_frame.line,));
-        let formatted_path = formatted_path.map(|path| {
-            Label::new(path)
-                .size(LabelSize::XSmall)
-                .line_height_style(LineHeightStyle::UiLabel)
-                .truncate()
-                .color(Color::Muted)
+        let full_path = source.as_ref().and_then(|s| s.path.clone().or(s.name.clone()));
+        let file_name = source.and_then(|s| {
+            s.path
+                .as_deref()
+                .and_then(|path| Path::new(path).file_name())
+                .and_then(|name| name.to_str())
+                .map(ToOwned::to_owned)
+                .or(s.name)
         });
+        let tooltip_text = match &full_path {
+            Some(path) if stack_frame.line > 0 => {
+                format!("{}, {}:{}", stack_frame.name, path, stack_frame.line)
+            }
+            Some(path) => format!("{}, {}", stack_frame.name, path),
+            None => stack_frame.name.clone(),
+        };
 
         let supports_frame_restart = self
             .session
@@ -598,16 +754,34 @@ impl StackFrameList {
                     | dap::StackFramePresentationHint::Deemphasize
             )
         );
+        let icon_path = if cx.theme().appearance() == theme::Appearance::Dark {
+            "icons/symbols/method_dark.svg"
+        } else {
+            "icons/symbols/method.svg"
+        };
+        let (selected_bg, hover_bg, restart_border, restart_bg, restart_hover) = {
+            let colors = cx.theme().colors();
+            (
+                colors.element_selected,
+                colors.ghost_element_hover,
+                colors.element_selected,
+                colors.element_background,
+                colors.ghost_element_hover,
+            )
+        };
+
         h_flex()
-            .rounded_md()
+            .relative()
+            .h(px(22.0))
+            .px_2()
+            .gap_1p5()
+            .rounded_sm()
             .justify_between()
             .w_full()
             .group("")
             .id(("stack-frame", stack_frame.id))
-            .p_1()
-            .when(is_selected_frame, |this| {
-                this.bg(cx.theme().colors().element_hover)
-            })
+            .when(is_selected_frame, |this| this.bg(selected_bg))
+            .tooltip(Tooltip::text(tooltip_text))
             .on_any_mouse_down(|_, _, cx| {
                 cx.stop_propagation();
             })
@@ -615,18 +789,44 @@ impl StackFrameList {
                 this.selected_ix = Some(ix);
                 this.activate_selected_entry(window, cx);
             }))
-            .hover(|style| style.bg(cx.theme().colors().element_hover).cursor_pointer())
-            .overflow_x_scroll()
+            .hover(move |style| style.bg(hover_bg).cursor_pointer())
+            .overflow_hidden()
             .child(
-                v_flex()
-                    .gap_0p5()
+                h_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1p5()
                     .child(
-                        Label::new(stack_frame.name.clone())
-                            .size(LabelSize::Small)
-                            .truncate()
-                            .when(should_deemphasize, |this| this.color(Color::Muted)),
+                        img(ImageSource::Resource(Resource::Embedded(icon_path.into())))
+                            .size(px(14.0))
+                            .flex_none(),
                     )
-                    .children(formatted_path),
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                Label::new(stack_frame.name.clone())
+                                    .size(LabelSize::Small)
+                                    .single_line()
+                                    .truncate()
+                                    .when(should_deemphasize, |this| this.color(Color::Muted)),
+                            )
+                            .when_some(file_name, |this, name| {
+                                let location = if stack_frame.line > 0 {
+                                    format!(", {name}:{}", stack_frame.line)
+                                } else {
+                                    format!(", {name}")
+                                };
+                                this.child(
+                                    Label::new(location)
+                                        .size(LabelSize::Small)
+                                        .single_line()
+                                        .truncate()
+                                        .color(Color::Muted),
+                                )
+                            }),
+                    ),
             )
             .when(
                 supports_frame_restart && stack_frame.can_restart.unwrap_or(true),
@@ -636,17 +836,13 @@ impl StackFrameList {
                             .id(("restart-stack-frame", stack_frame.id))
                             .visible_on_hover("")
                             .absolute()
-                            .right_2()
+                            .right_1()
                             .overflow_hidden()
-                            .rounded_md()
+                            .rounded_sm()
                             .border_1()
-                            .border_color(cx.theme().colors().element_selected)
-                            .bg(cx.theme().colors().element_background)
-                            .hover(|style| {
-                                style
-                                    .bg(cx.theme().colors().ghost_element_hover)
-                                    .cursor_pointer()
-                            })
+                            .border_color(restart_border)
+                            .bg(restart_bg)
+                            .hover(move |style| style.bg(restart_hover).cursor_pointer())
                             .child(
                                 IconButton::new(
                                     ("restart-stack-frame", stack_frame.id),
@@ -933,7 +1129,8 @@ impl StackFrameList {
 
 impl Render for StackFrameList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let thread_selector = self.render_thread_selector(window, cx);
+        v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(Self::select_next))
@@ -941,6 +1138,7 @@ impl Render for StackFrameList {
             .on_action(cx.listener(Self::select_first))
             .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::confirm))
+            .children(thread_selector)
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     h_flex()
@@ -957,7 +1155,7 @@ impl Render for StackFrameList {
                         ),
                 )
             })
-            .child(self.render_list(window, cx))
+            .child(div().flex_1().min_h_0().child(self.render_list(window, cx)))
             .vertical_scrollbar_for(&self.list_state, window, cx)
     }
 }

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use collections::HashMap;
 use gpui::{Anchor, Entity, WeakEntity};
-use project::debugger::session::{ThreadId, ThreadStatus};
+use project::debugger::session::ThreadStatus;
 use ui::{CommonAnimationExt, ContextMenu, DropdownMenu, Indicator, Tooltip, prelude::*};
 use util::{maybe, truncate_and_trailoff};
 
@@ -268,66 +268,5 @@ impl DebugPanel {
                     }),
             )
             .into_any_element()
-    }
-
-    pub(crate) fn render_thread_dropdown(
-        &self,
-        running_state: &Entity<RunningState>,
-        threads: Vec<(dap::Thread, ThreadStatus)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<DropdownMenu> {
-        const MAX_LABEL_CHARS: usize = 150;
-
-        let running_state = running_state.clone();
-        let running_state_read = running_state.read(cx);
-        let thread_id = running_state_read.thread_id();
-        let session = running_state_read.session();
-        let session_id = session.read(cx).session_id();
-        let session_terminated = session.read(cx).is_terminated();
-        let selected_thread_name = threads
-            .iter()
-            .find(|(thread, _)| thread_id.map(|id| id.0) == Some(thread.id))
-            .map(|(thread, _)| {
-                thread
-                    .name
-                    .is_empty()
-                    .then(|| format!("Tid: {}", thread.id))
-                    .unwrap_or_else(|| thread.name.clone())
-            });
-
-        if let Some(selected_thread_name) = selected_thread_name {
-            let trigger = DebugPanel::dropdown_label(selected_thread_name).into_any_element();
-            Some(
-                DropdownMenu::new_with_element(
-                    ("thread-list", session_id.0),
-                    trigger,
-                    ContextMenu::build(window, cx, move |mut this, _, _| {
-                        for (thread, _) in threads {
-                            let running_state = running_state.clone();
-                            let thread_id = thread.id;
-                            let entry_name = thread
-                                .name
-                                .is_empty()
-                                .then(|| format!("Tid: {}", thread.id))
-                                .unwrap_or_else(|| thread.name);
-                            let entry_name = truncate_and_trailoff(&entry_name, MAX_LABEL_CHARS);
-
-                            this = this.entry(entry_name, None, move |window, cx| {
-                                running_state.update(cx, |running_state, cx| {
-                                    running_state.select_thread(ThreadId(thread_id), window, cx);
-                                });
-                            });
-                        }
-                        this
-                    }),
-                )
-                .attach(Anchor::BottomLeft)
-                .disabled(session_terminated)
-                .handle(self.thread_picker_menu_handle.clone()),
-            )
-        } else {
-            None
-        }
     }
 }

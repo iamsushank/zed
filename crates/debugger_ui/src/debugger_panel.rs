@@ -67,7 +67,6 @@ pub struct DebugPanel {
     debug_scenario_scheduled_last: bool,
     pub(crate) sessions_with_children:
         IndexMap<Entity<DebugSession>, Vec<WeakEntity<DebugSession>>>,
-    pub(crate) thread_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     fs: Arc<dyn Fs>,
     is_zoomed: bool,
@@ -84,7 +83,6 @@ impl DebugPanel {
         cx.new(|cx| {
             let project = workspace.project().clone();
             let focus_handle = cx.focus_handle();
-            let thread_picker_menu_handle = PopoverMenuHandle::default();
             let session_picker_menu_handle = PopoverMenuHandle::default();
 
             let focus_subscription = cx.on_focus(
@@ -115,7 +113,6 @@ impl DebugPanel {
                 workspace: workspace.weak_handle(),
                 context_menu: None,
                 fs: workspace.app_state().fs.clone(),
-                thread_picker_menu_handle,
                 session_picker_menu_handle,
                 is_zoomed: false,
                 _subscriptions: [focus_subscription, breakpoint_subscription],
@@ -840,17 +837,6 @@ impl DebugPanel {
         let is_stopped = thread_status == ThreadStatus::Stopped;
         let is_running = thread_status == ThreadStatus::Running;
 
-        let threads = running_state.update(cx, |running_state, cx| {
-            let session = running_state.session();
-            session
-                .read(cx)
-                .is_started()
-                .then(|| session.update(cx, |session, cx| session.threads(cx)))
-        });
-        let thread_dropdown = threads.and_then(|threads| {
-            self.render_thread_dropdown(&running_state, threads, window, cx)
-        });
-
         Some(
             h_flex()
                 .w_full()
@@ -1193,10 +1179,7 @@ impl DebugPanel {
                                 .style(ui::SplitButtonStyle::Outlined),
                             )
                         }),
-                )
-                .when_some(thread_dropdown, |this, dropdown| {
-                    this.child(h_flex().flex_shrink_0().child(dropdown))
-                }),
+                ),
         )
     }
 
@@ -1460,7 +1443,16 @@ impl DebugPanel {
     }
 
     pub(crate) fn toggle_thread_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread_picker_menu_handle.toggle(window, cx);
+        if let Some(session) = self.active_session() {
+            session.update(cx, |session, cx| {
+                session.running_state().update(cx, |running, cx| {
+                    running.activate_item(DebuggerPaneItem::Frames, window, cx);
+                    running.stack_frame_list().update(cx, |list, cx| {
+                        list.toggle_thread_picker(window, cx);
+                    });
+                });
+            });
+        }
     }
 
     pub(crate) fn toggle_session_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
