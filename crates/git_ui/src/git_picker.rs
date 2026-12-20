@@ -107,7 +107,7 @@ impl GitPicker {
                     self.repository.clone(),
                     self.width,
                     show_footer,
-                    self.popover_style,
+                    true,
                     window,
                     cx,
                 )
@@ -496,9 +496,18 @@ fn open_with_tab(
 ) {
     let workspace_handle = workspace.weak_handle();
     let repository = workspace.project().read(cx).active_repository(cx);
+    let popover_style = tab == GitPickerTab::Branches;
 
     workspace.toggle_modal(window, cx, |window, cx| {
-        GitPicker::new(workspace_handle, repository, tab, rems(34.), window, cx)
+        GitPicker::new_internal(
+            workspace_handle,
+            repository,
+            tab,
+            rems(34.),
+            popover_style,
+            window,
+            cx,
+        )
     })
 }
 

@@ -62,14 +62,22 @@ pub fn popover(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<BranchList> {
-    let (style, width) = if modal_style {
-        (BranchListStyle::Modal, rems(34.))
-    } else {
-        (BranchListStyle::Popover, rems(20.))
-    };
-
     cx.new(|cx| {
-        let list = BranchList::new(workspace, repository, style, width, window, cx);
+        let mut list = BranchList::new(
+            workspace,
+            repository.clone(),
+            BranchListStyle::Modal,
+            rems(34.),
+            window,
+            cx,
+        );
+        list.picker.update(cx, |picker, _| {
+            picker.delegate.show_footer = modal_style;
+        });
+        list.enable_tree_mode(repository.as_ref(), window, cx);
+        list.picker.update(cx, |picker, cx| {
+            picker.refresh(window, cx);
+        });
         list.focus_handle(cx).focus(window, cx);
         list
     })
@@ -165,7 +173,7 @@ pub fn create_embedded(
     window: &mut Window,
     cx: &mut Context<BranchList>,
 ) -> BranchList {
-    let list = BranchList::new_embedded(
+    let mut list = BranchList::new_embedded(
         workspace,
         repository.clone(),
         width,
@@ -173,18 +181,10 @@ pub fn create_embedded(
         window,
         cx,
     );
+    if show_actions {
+        list.enable_tree_mode(repository.as_ref(), window, cx);
+    }
     list.picker.update(cx, |picker, cx| {
-        picker.delegate.show_actions = show_actions;
-        if show_actions {
-            picker.delegate.has_filter_menu = false;
-            picker.delegate.branch_filter = BranchFilter::All;
-            picker.delegate.all_branches = repository
-                .as_ref()
-                .map(|repository| process_branches(&repository.read(cx).branch_list, false))
-                .unwrap_or_default();
-            picker.delegate.load_tree_data(window, cx);
-            picker.refresh_placeholder(window, cx);
-        }
         picker.refresh(window, cx);
     });
     list
@@ -206,6 +206,24 @@ pub struct BranchList {
 }
 
 impl BranchList {
+    fn enable_tree_mode(
+        &mut self,
+        repository: Option<&Entity<Repository>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.show_actions = true;
+            picker.delegate.has_filter_menu = false;
+            picker.delegate.branch_filter = BranchFilter::All;
+            picker.delegate.all_branches = repository
+                .map(|repository| process_branches(&repository.read(cx).branch_list, false))
+                .unwrap_or_default();
+            picker.delegate.load_tree_data(window, cx);
+            picker.refresh_placeholder(window, cx);
+        });
+    }
+
     fn new(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
