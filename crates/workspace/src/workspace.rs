@@ -149,7 +149,7 @@ pub use toolbar::{
     PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
 };
 pub use ui;
-use ui::{Window, prelude::*};
+use ui::{Tooltip, Window, prelude::*};
 use url::Url;
 use util::{
     ResultExt, TryFutureExt,
@@ -9270,6 +9270,20 @@ impl Workspace {
         Some(container)
     }
 
+    fn render_problems_stripe_button(cx: &App) -> impl IntoElement {
+        let deploy_action = cx.build_action("diagnostics::Deploy", None).log_err();
+        IconButton::new("problems-stripe-button", IconName::Warning)
+            .size(ButtonSize::Medium)
+            .icon_size(IconSize::Medium)
+            .aria_label("Problems")
+            .tooltip(Tooltip::text("Problems"))
+            .on_click(move |_, window, cx| {
+                if let Some(action) = deploy_action.as_ref() {
+                    window.dispatch_action(action.boxed_clone(), cx);
+                }
+            })
+    }
+
     fn render_stripe(&self, position: DockPosition, cx: &App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let islands = WorkspaceSettings::get_global(cx).islands_layout;
@@ -9297,7 +9311,8 @@ impl Workspace {
             _ => stripe
                 .child(self.stripe_buttons.left.clone())
                 .child(div().flex_1())
-                .child(self.stripe_buttons.bottom.clone()),
+                .child(self.stripe_buttons.bottom.clone())
+                .child(Self::render_problems_stripe_button(cx)),
         }
     }
 
