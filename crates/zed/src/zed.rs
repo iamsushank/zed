@@ -216,9 +216,7 @@ pub fn init(cx: &mut App) {
             },
             workspace::EmptyPaneHint {
                 label: "Go to File".into(),
-                action: Some(Box::new(|| {
-                    workspace::ToggleFileFinder::default().boxed_clone()
-                })),
+                action: Some(Box::new(|| search_everywhere::ToggleFiles.boxed_clone())),
             },
             workspace::EmptyPaneHint {
                 label: "Recent Files".into(),
