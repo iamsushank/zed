@@ -718,6 +718,34 @@ impl Inventory {
             .collect()
     }
 
+    /// Returns all task templates loaded from worktree `.zed/tasks.json` and global `tasks.json`,
+    /// preserving file order within each source.
+    pub fn file_based_templates(
+        &self,
+        worktree: Option<WorktreeId>,
+    ) -> Vec<(TaskSourceKind, TaskTemplate)> {
+        let mut templates = Vec::new();
+        if let Some(worktree_id) = worktree {
+            templates.extend(self.worktree_templates_from_settings(worktree_id));
+        }
+        templates.extend(self.global_templates_from_settings());
+        templates
+    }
+
+    /// Returns all debug scenarios loaded from worktree `.zed/debug.json` and global `debug.json`,
+    /// preserving file order within each source.
+    pub fn file_based_debug_scenarios(
+        &self,
+        worktree: Option<WorktreeId>,
+    ) -> Vec<(TaskSourceKind, DebugScenario)> {
+        let mut scenarios = Vec::new();
+        if let Some(worktree_id) = worktree {
+            scenarios.extend(self.worktree_scenarios_from_settings(worktree_id));
+        }
+        scenarios.extend(self.global_debug_scenarios_from_settings());
+        scenarios
+    }
+
     fn retain_unchanged_tasks(
         &mut self,
         is_updated_source: impl Fn(&TaskSourceKind) -> bool,
