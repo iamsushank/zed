@@ -471,6 +471,8 @@ impl Render for BreakpointsModal {
                             IconName::DebugDisabledBreakpoint
                         } else if bp.message.is_some() {
                             IconName::DebugLogBreakpoint
+                        } else if bp.condition.is_some() || bp.hit_condition.is_some() {
+                            IconName::DebugConditionalBreakpoint
                         } else {
                             IconName::DebugBreakpoint
                         };
@@ -713,6 +715,8 @@ impl Render for BreakpointsModal {
                         IconName::DebugDisabledBreakpoint
                     } else if bp.message.is_some() {
                         IconName::DebugLogBreakpoint
+                    } else if bp.condition.is_some() || bp.hit_condition.is_some() {
+                        IconName::DebugConditionalBreakpoint
                     } else {
                         IconName::DebugBreakpoint
                     };
@@ -1779,10 +1783,14 @@ impl LineBreakpoint {
         focus_handle: FocusHandle,
         weak: WeakEntity<BreakpointList>,
     ) -> ListItem {
-        let icon_name = if self.breakpoint.state.is_enabled() {
-            IconName::DebugBreakpoint
-        } else {
+        let icon_name = if !self.breakpoint.state.is_enabled() {
             IconName::DebugDisabledBreakpoint
+        } else if self.breakpoint.message.is_some() {
+            IconName::DebugLogBreakpoint
+        } else if self.breakpoint.condition.is_some() || self.breakpoint.hit_condition.is_some() {
+            IconName::DebugConditionalBreakpoint
+        } else {
+            IconName::DebugBreakpoint
         };
         let path = self.breakpoint.path.clone();
         let row = self.breakpoint.row;

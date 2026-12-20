@@ -4712,11 +4712,14 @@ impl Editor {
         let is_rejected = state.is_some_and(|s| !s.verified);
 
         let (color, icon) = {
-            let icon = match (&breakpoint.message.is_some(), breakpoint.is_disabled()) {
-                (false, false) => ui::IconName::DebugBreakpoint,
-                (true, false) => ui::IconName::DebugLogBreakpoint,
-                (false, true) => ui::IconName::DebugDisabledBreakpoint,
-                (true, true) => ui::IconName::DebugDisabledLogBreakpoint,
+            let is_conditional =
+                breakpoint.condition.is_some() || breakpoint.hit_condition.is_some();
+            let icon = match (is_conditional, breakpoint.message.is_some(), breakpoint.is_disabled()) {
+                (_, true, false) => ui::IconName::DebugLogBreakpoint,
+                (_, true, true) => ui::IconName::DebugDisabledLogBreakpoint,
+                (true, false, false) => ui::IconName::DebugConditionalBreakpoint,
+                (false, false, false) => ui::IconName::DebugBreakpoint,
+                (_, false, true) => ui::IconName::DebugDisabledBreakpoint,
             };
 
             let color = if is_rejected {
@@ -4749,7 +4752,7 @@ impl Editor {
             SharedString::from("Right-click for more options")
         };
         IconButton::new(("breakpoint_indicator", row.0 as usize), icon)
-            .icon_size(IconSize::XSmall)
+            .icon_size(IconSize::Small)
             .size(ui::ButtonSize::None)
             .when(is_rejected, |this| {
                 this.indicator(Indicator::icon(Icon::new(IconName::Warning)).color(Color::Warning))

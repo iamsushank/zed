@@ -88,6 +88,7 @@ pub enum IconName {
     Dash,
     Debug,
     DebugBreakpoint,
+    DebugConditionalBreakpoint,
     DebugContinue,
     DebugContinueThread,
     DebugDetach,
