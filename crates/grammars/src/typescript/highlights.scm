@@ -12,9 +12,12 @@
 ; Special identifiers
 (type_identifier) @type
 
-(predefined_type) @type.builtin
+(predefined_type) @type
 
-(this_type) @type.builtin
+((predefined_type) @keyword
+  (#eq? @keyword "void"))
+
+(this_type) @keyword
 
 (type_alias_declaration
   (type_identifier) @type)
@@ -99,8 +102,8 @@
   (identifier)
   (shorthand_property_identifier)
   (shorthand_property_identifier_pattern)
-] @constant
-  (#match? @constant "^_*[A-Z_][A-Z\\d_]*$"))
+] @variable
+  (#match? @variable "^_*[A-Z_][A-Z\\d_]*$"))
 
 ; Properties
 (property_identifier) @property
@@ -113,14 +116,14 @@
 
 ; Function and method calls
 (call_expression
-  function: (identifier) @function)
+  function: (identifier) @function.call)
 
 (call_expression
   function: (member_expression
     property: [
       (property_identifier)
       (private_property_identifier)
-    ] @function.method))
+    ] @function.method.call))
 
 (new_expression
   constructor: (identifier) @type.class)
@@ -139,17 +142,17 @@
   name: [
     (property_identifier)
     (private_property_identifier)
-  ] @function.method)
+  ] @property)
 
 (method_definition
-  name: (property_identifier) @constructor
-  (#eq? @constructor "constructor"))
+  name: (property_identifier) @property
+  (#eq? @property "constructor"))
 
 (pair
   key: [
     (property_identifier)
     (private_property_identifier)
-  ] @function.method
+  ] @property
   value: [
     (function_expression)
     (arrow_function)
@@ -160,21 +163,21 @@
     property: [
       (property_identifier)
       (private_property_identifier)
-    ] @function.method)
+    ] @property)
   right: [
     (function_expression)
     (arrow_function)
   ])
 
 (variable_declarator
-  name: (identifier) @function
+  name: (identifier) @variable
   value: [
     (function_expression)
     (arrow_function)
   ])
 
 (assignment_expression
-  left: (identifier) @function
+  left: (identifier) @variable
   right: [
     (function_expression)
     (arrow_function)
@@ -234,14 +237,14 @@
   name: (identifier) @variable.parameter)
 
 ; Literals
-(this) @variable.special
+(this) @keyword
 
-(super) @variable.special
+(super) @keyword
 
 [
   (null)
   (undefined)
-] @constant.builtin
+] @boolean
 
 [
   (true)
@@ -257,6 +260,9 @@
   ] @type.builtin)
 
 (comment) @comment
+
+((comment) @comment.doc
+  (#match? @comment.doc "^/[*][*][^*]"))
 
 (hash_bang_line) @comment
 
@@ -438,7 +444,7 @@
 
 ; `void` is also a unary operator, so the keyword rule above would otherwise win in type positions.
 (predefined_type
-  "void" @type.builtin)
+  "void" @keyword)
 
 [
   "const"

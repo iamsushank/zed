@@ -173,18 +173,21 @@ pub fn init(
         LanguageInfo {
             name: "tsx",
             adapters: vec![typescript_lsp_adapter.clone(), vtsls_adapter.clone()],
+            semantic_token_rules: Some(typescript::semantic_token_rules()),
             context: Some(typescript_context.clone()),
             ..Default::default()
         },
         LanguageInfo {
             name: "typescript",
             adapters: vec![typescript_lsp_adapter.clone(), vtsls_adapter.clone()],
+            semantic_token_rules: Some(typescript::semantic_token_rules()),
             context: Some(typescript_context.clone()),
             ..Default::default()
         },
         LanguageInfo {
             name: "javascript",
             adapters: vec![typescript_lsp_adapter.clone(), vtsls_adapter.clone()],
+            semantic_token_rules: Some(typescript::semantic_token_rules()),
             context: Some(typescript_context),
             ..Default::default()
         },

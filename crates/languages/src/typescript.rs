@@ -23,11 +23,20 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
+use settings::SemanticTokenRules;
 use task::{TaskTemplate, TaskTemplates, VariableName};
 use util::rel_path::RelPath;
 use util::{ResultExt, maybe};
 
 use crate::{PackageJson, PackageJsonData};
+
+pub(crate) fn semantic_token_rules() -> SemanticTokenRules {
+    let content = grammars::get_file("typescript/semantic_token_rules.json")
+        .expect("missing typescript/semantic_token_rules.json");
+    let json = std::str::from_utf8(&content.data).expect("invalid utf-8 in semantic_token_rules");
+    settings::parse_json_with_comments::<SemanticTokenRules>(json)
+        .expect("failed to parse typescript semantic_token_rules.json")
+}
 
 pub(crate) struct TypeScriptContextProvider {
     fs: Arc<dyn Fs>,
@@ -973,7 +982,7 @@ mod tests {
             "class B { add(): this { return this; } }\nfunction log(): void { void 0; }",
         );
         let theme =
-            SyntaxTheme::new_test([("keyword", Hsla::red()), ("type.builtin", Hsla::blue())]);
+            SyntaxTheme::new_test([("keyword", Hsla::red())]);
 
         for language in [
             crate::language(
@@ -984,9 +993,6 @@ mod tests {
         ] {
             language.set_theme(&theme);
             let grammar = language.grammar().expect("grammar should be loaded");
-            let builtin_highlight = grammar
-                .highlight_id_for_name("type.builtin")
-                .expect("type.builtin highlight should be defined");
             let keyword_highlight = grammar
                 .highlight_id_for_name("keyword")
                 .expect("keyword highlight should be defined");
@@ -996,8 +1002,8 @@ mod tests {
                 .collect::<Vec<_>>();
 
             for expected in [
-                (17..21, builtin_highlight),
-                (57..61, builtin_highlight),
+                (17..21, keyword_highlight),
+                (57..61, keyword_highlight),
                 (64..68, keyword_highlight),
             ] {
                 assert!(
@@ -1014,7 +1020,7 @@ mod tests {
         let source = Rope::from(
             "const value:  number = 1;\nconst identity = (input: number): number => { return input; };",
         );
-        let theme = SyntaxTheme::new_test([("type", Hsla::blue()), ("function", Hsla::red())]);
+        let theme = SyntaxTheme::new_test([("type", Hsla::blue())]);
 
         for language in [
             crate::language(
@@ -1028,9 +1034,6 @@ mod tests {
             let type_highlight = grammar
                 .highlight_id_for_name("type")
                 .expect("type highlight should be defined");
-            let function_highlight = grammar
-                .highlight_id_for_name("function")
-                .expect("function highlight should be defined");
 
             assert_eq!(
                 language
@@ -1038,7 +1041,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec![
                     (14..20, type_highlight),
-                    (32..40, function_highlight),
                     (51..57, type_highlight),
                     (60..66, type_highlight),
                 ],

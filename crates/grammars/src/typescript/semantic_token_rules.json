@@ -1,0 +1,29 @@
+[
+  {
+    "token_type": "function",
+    "token_modifiers": ["declaration"],
+    "style": []
+  },
+  {
+    "token_type": "function",
+    "style": ["function.call"]
+  },
+  {
+    "token_type": "method",
+    "token_modifiers": ["declaration"],
+    "style": ["property"]
+  },
+  {
+    "token_type": "method",
+    "style": ["function.method.call"]
+  },
+  {
+    "token_type": "variable",
+    "token_modifiers": ["defaultLibrary"],
+    "style": ["variable"]
+  },
+  {
+    "token_type": "enumMember",
+    "style": ["property"]
+  }
+]
