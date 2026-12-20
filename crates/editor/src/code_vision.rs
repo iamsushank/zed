@@ -124,9 +124,38 @@ impl Editor {
     }
 
     pub(super) fn refresh_code_vision(&mut self, cx: &mut Context<Self>) {
-        let settings = EditorSettings::get_global(cx).code_vision;
+        let mut settings = EditorSettings::get_global(cx).code_vision;
+        let mut waiting_for_server = false;
+        if let Some(project) = self.project.as_ref() {
+            let project = project.read(cx);
+            let lsp_store = project.lsp_store().read(cx);
+            let supports_references = lsp_store
+                .lsp_server_capabilities
+                .values()
+                .any(|capabilities| capabilities.references_provider.is_some());
+            let supports_implementations = lsp_store
+                .lsp_server_capabilities
+                .values()
+                .any(|capabilities| capabilities.implementation_provider.is_some());
+            waiting_for_server = (settings.usages || settings.implementations)
+                && !supports_references
+                && project.language_server_statuses(cx).next().is_some();
+            settings.usages &= supports_references;
+            settings.implementations &= supports_implementations;
+        }
+        log::debug!("code vision refresh: {settings:?}, waiting_for_server={waiting_for_server}");
         if !self.code_vision_applicable(&settings, cx) {
             self.clear_code_vision(cx);
+            return;
+        }
+        if waiting_for_server && self.code_vision.retry_attempts < MAX_RETRY_ATTEMPTS {
+            self.code_vision.retry_attempts += 1;
+            self.code_vision.refresh_task = cx.spawn(async move |editor, cx| {
+                cx.background_executor().timer(RETRY_DELAY).await;
+                editor
+                    .update(cx, |editor, cx| editor.refresh_code_vision(cx))
+                    .ok();
+            });
             return;
         }
         let settings_changed = self.code_vision.settings != Some(settings);
@@ -659,6 +688,9 @@ impl Editor {
             metadata.push((position, line));
         }
 
+        let changed = !blocks_to_remove.is_empty()
+            || !renderers_to_replace.is_empty()
+            || !properties.is_empty();
         if !blocks_to_remove.is_empty() {
             self.remove_blocks(blocks_to_remove, None, cx);
         }
@@ -687,7 +719,9 @@ impl Editor {
             }
         }
         self.code_vision.blocks = blocks_by_buffer;
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 }
 
@@ -702,6 +736,7 @@ async fn run_refresh(
         return;
     };
     let items = items_task.await;
+    log::debug!("code vision outline items: {}", items.len());
     let Ok((to_compute, version)) = editor.update(cx, |editor, cx| {
         let version = buffer.read(cx).version();
         (
@@ -711,6 +746,7 @@ async fn run_refresh(
     }) else {
         return;
     };
+    log::debug!("code vision declarations to compute: {}", to_compute.len());
     editor
         .update(cx, |editor, cx| editor.rebuild_code_vision_blocks(cx))
         .ok();
@@ -1017,6 +1053,7 @@ pub(super) fn show_for_declaration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt as _;
 
     #[test]
     fn classifies_go_declarations() {
@@ -1078,5 +1115,58 @@ mod tests {
         assert_eq!(count_label(0, "usage", "usages", "no usages"), "no usages");
         assert_eq!(count_label(1, "usage", "usages", "no usages"), "1 usage");
         assert_eq!(count_label(4, "usage", "usages", "no usages"), "4 usages");
+    }
+
+    #[gpui::test]
+    async fn test_code_vision_counts_usages_excluding_the_declaration(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            editor_tests::init_test,
+            test::editor_lsp_test_context::EditorLspTestContext,
+        };
+
+        init_test(cx, |_| {});
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        cx.update_editor(|editor, window, cx| editor.set_visible_line_count(20.0, window, cx));
+
+        let mut references =
+            cx.set_request_handler::<lsp::request::References, _, _>(move |url, _, _| async move {
+                let location = |row: u32, start: u32, end: u32| lsp::Location {
+                    uri: url.clone(),
+                    range: lsp::Range::new(lsp::Position::new(row, start), lsp::Position::new(row, end)),
+                };
+                Ok(Some(vec![location(0, 3, 8), location(3, 4, 9), location(4, 4, 9)]))
+            });
+
+        cx.set_state("fn hello() {}\n\nfn caller() {\n    hello();\n    hello();\n}ˇ");
+        references.next().await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        cx.editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let usages = editor
+                .code_vision
+                .declarations
+                .values()
+                .flatten()
+                .map(|declaration| {
+                    (
+                        declaration.name_anchor.to_point(&snapshot.as_singleton().expect("singleton")).row,
+                        declaration.usages,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                usages.contains(&(0, Some(2))),
+                "hello should have two usages once its own declaration is excluded, got {usages:?}"
+            );
+        });
     }
 }
