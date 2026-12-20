@@ -82,6 +82,13 @@ pub struct FakeGitRepositoryState {
     /// The revisions passed to each `load_revisions` call.
     pub load_revisions_calls: Vec<Vec<String>>,
     pub branches_requiring_force_delete: HashSet<String>,
+    pub tags: Vec<String>,
+    /// Branches passed to `merge_branch`, in call order.
+    pub merged_branches: Vec<String>,
+    /// Bases passed to `rebase_onto`, in call order.
+    pub rebase_bases: Vec<String>,
+    /// Set when HEAD was detached by `checkout_revision`.
+    pub detached_revision: Option<String>,
     pub worktrees_requiring_force_delete: HashSet<PathBuf>,
     pub refs: HashMap<String, String>,
     pub graph_commits: Vec<Arc<InitialGraphCommitData>>,
@@ -112,6 +119,10 @@ impl FakeGitRepositoryState {
             simulated_unreadable_revisions: HashSet::default(),
             load_revisions_calls: Vec::new(),
             branches_requiring_force_delete: Default::default(),
+            tags: Vec::new(),
+            merged_branches: Vec::new(),
+            rebase_bases: Vec::new(),
+            detached_revision: None,
             worktrees_requiring_force_delete: Default::default(),
             refs: HashMap::from_iter([("HEAD".into(), "abc".into())]),
             merge_base_contents: Default::default(),
@@ -1163,6 +1174,41 @@ impl GitRepository for FakeGitRepository {
             if state.current_branch_name == Some(branch) {
                 state.current_branch_name = Some(new_name);
             }
+            Ok(())
+        })
+    }
+
+    fn merge_branch(&self, branch: String) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            if !state.branches.contains(&branch) {
+                bail!("merge: {branch} - not something we can merge");
+            }
+            state.merged_branches.push(branch);
+            Ok(())
+        })
+    }
+
+    fn rebase_onto(&self, base: String) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            if !state.branches.contains(&base) {
+                bail!("invalid upstream '{base}'");
+            }
+            state.rebase_bases.push(base);
+            Ok(())
+        })
+    }
+
+    fn tags(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        self.with_state_async(false, |state| Ok(state.tags.clone()))
+    }
+
+    fn checkout_revision(&self, revision: String) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            if !state.tags.contains(&revision) && !state.branches.contains(&revision) {
+                bail!("fatal: invalid reference: {revision}");
+            }
+            state.current_branch_name = None;
+            state.detached_revision = Some(revision);
             Ok(())
         })
     }

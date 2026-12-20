@@ -147,6 +147,7 @@
       "cmd-f5": "task::Rerun",
       "cmd-e": "file_finder::Toggle",
       "cmd-k": "git_panel::FocusEditor",
+      "cmd-t": "git::Pull",
       "cmd-shift-o": "file_finder::Toggle",
       "cmd-shift-n": "file_finder::Toggle",
       "cmd-n": "project_symbols::Toggle",
@@ -174,6 +175,12 @@
       "cmd-8": null, // Services (bottom dock)
       "cmd-9": "git_panel::ToggleFocus",
       "cmd-0": "git_panel::ToggleFocus",
+    },
+  },
+  {
+    "context": "GitBranchSelector",
+    "bindings": {
+      "alt-cmd-n": "branch_picker::NewBranch",
     },
   },
   {

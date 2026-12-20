@@ -875,6 +875,18 @@ pub trait GitRepository: Send + Sync {
     -> BoxFuture<'_, Result<()>>;
     fn rename_branch(&self, branch: String, new_name: String) -> BoxFuture<'_, Result<()>>;
 
+    /// Merges `branch` into the currently checked out branch.
+    fn merge_branch(&self, branch: String) -> BoxFuture<'_, Result<()>>;
+
+    /// Rebases the currently checked out branch onto `base`.
+    fn rebase_onto(&self, base: String) -> BoxFuture<'_, Result<()>>;
+
+    /// Lists the names of all tags, newest first.
+    fn tags(&self) -> BoxFuture<'_, Result<Vec<String>>>;
+
+    /// Checks out a tag or any revision with a detached HEAD.
+    fn checkout_revision(&self, revision: String) -> BoxFuture<'_, Result<()>>;
+
     fn delete_branch(
         &self,
         is_remote: bool,
@@ -2560,6 +2572,65 @@ impl GitRepository for RealGitRepository {
                 let git_binary = git_binary?;
                 git_binary
                     .run(&["branch", "-m", &branch, &new_name])
+                    .await?;
+                anyhow::Ok(())
+            })
+            .boxed()
+    }
+
+    fn merge_branch(&self, branch: String) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary_in_worktree();
+
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?;
+                git_binary.run(&["merge", "--no-edit", &branch]).await?;
+                anyhow::Ok(())
+            })
+            .boxed()
+    }
+
+    fn rebase_onto(&self, base: String) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary_in_worktree();
+
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?;
+                git_binary.run(&["rebase", &base]).await?;
+                anyhow::Ok(())
+            })
+            .boxed()
+    }
+
+    fn tags(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        let git_binary = self.git_binary_in_worktree();
+
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?;
+                let output = git_binary
+                    .run(&["tag", "--list", "--sort=-creatordate"])
+                    .await?;
+                anyhow::Ok(
+                    output
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            })
+            .boxed()
+    }
+
+    fn checkout_revision(&self, revision: String) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary_in_worktree();
+
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?;
+                git_binary
+                    .run(&["checkout", "--detach", &revision, "--"])
                     .await?;
                 anyhow::Ok(())
             })
@@ -5564,6 +5635,72 @@ mod tests {
                 .unwrap(),
             "true"
         );
+    }
+
+    #[gpui::test]
+    async fn test_merge_rebase_tags_and_detached_checkout(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let repo_dir = temp_dir.path().join("repo");
+        git_init_repo(&repo_dir);
+        git_command(&repo_dir, ["config", "user.email", "test@example.com"]);
+        git_command(&repo_dir, ["config", "user.name", "Test"]);
+        fs::write(repo_dir.join("base.txt"), "base").unwrap();
+        git_command(&repo_dir, ["add", "base.txt"]);
+        git_command(&repo_dir, ["commit", "-m", "base"]);
+        git_command(&repo_dir, ["tag", "v1.0"]);
+        git_command(&repo_dir, ["checkout", "-b", "feat/one"]);
+        fs::write(repo_dir.join("feature.txt"), "feature").unwrap();
+        git_command(&repo_dir, ["add", "feature.txt"]);
+        git_command(&repo_dir, ["commit", "-m", "feature"]);
+        git_command(&repo_dir, ["checkout", "-"]);
+        fs::write(repo_dir.join("main.txt"), "main").unwrap();
+        git_command(&repo_dir, ["add", "main.txt"]);
+        git_command(&repo_dir, ["commit", "-m", "main work"]);
+        git_command(&repo_dir, ["tag", "v1.1"]);
+
+        let repository = RealGitRepository::new(
+            &repo_dir.join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+
+        let mut tags = repository.tags().await.unwrap();
+        tags.sort();
+        assert_eq!(tags, vec!["v1.0".to_string(), "v1.1".to_string()]);
+
+        repository
+            .merge_branch("feat/one".to_string())
+            .await
+            .unwrap();
+        assert!(repo_dir.join("feature.txt").exists());
+        assert!(repo_dir.join("main.txt").exists());
+
+        repository
+            .checkout_revision("v1.0".to_string())
+            .await
+            .unwrap();
+        assert!(!repo_dir.join("feature.txt").exists());
+        let head_state = repository
+            .git_binary()
+            .run(&["symbolic-ref", "--quiet", "HEAD"])
+            .await;
+        assert!(head_state.is_err(), "HEAD should be detached");
+
+        git_command(&repo_dir, ["checkout", "feat/one"]);
+        repository.rebase_onto("v1.1".to_string()).await.unwrap();
+        assert!(repo_dir.join("main.txt").exists());
+        assert!(repo_dir.join("feature.txt").exists());
+
+        let error = repository
+            .merge_branch("does-not-exist".to_string())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("does-not-exist"));
     }
 
     #[gpui::test]
