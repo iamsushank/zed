@@ -9,6 +9,21 @@ impl Editor {
         self.show_completions_on_input_override = show_completions_on_input;
     }
 
+    pub fn toggle_sort_completions_alphabetically(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sort_completions_alphabetically = !self.sort_completions_alphabetically;
+        let sort_alphabetically = self.sort_completions_alphabetically;
+        let provider = self.completion_provider.clone();
+        let mut context_menu = self.context_menu.borrow_mut().take();
+        if let Some(CodeContextMenu::Completions(menu)) = context_menu.as_mut() {
+            menu.set_sort_alphabetically(sort_alphabetically, provider.as_deref(), window, cx);
+        }
+        *self.context_menu.borrow_mut() = context_menu;
+    }
+
     pub fn text_layout_details(&self, window: &mut Window, cx: &mut App) -> TextLayoutDetails {
         TextLayoutDetails {
             text_system: window.text_system().clone(),
@@ -630,7 +645,7 @@ impl Editor {
                         .as_ref()
                         .and_then(|(workspace, _)| workspace.upgrade())
                         .map(|workspace| workspace.read(cx).app_state().languages.clone());
-                    let menu = CompletionsMenu::new(
+                    let mut menu = CompletionsMenu::new(
                         id,
                         requested_source.unwrap_or(if load_provider_completions {
                             CompletionsMenuSource::Normal
@@ -655,6 +670,7 @@ impl Editor {
                         language,
                         cx,
                     );
+                    menu.set_sort_alphabetically_initial(editor.sort_completions_alphabetically);
 
                     let query = if filter_completions { query } else { None };
                     let matches_task = menu.do_async_filtering(

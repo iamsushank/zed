@@ -1,9 +1,10 @@
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
-    AnyElement, Entity, Focusable, FontWeight, HighlightStyle, ListSizingBehavior, ScrollHandle,
-    ScrollStrategy, SharedString, Size, StrikethroughStyle, StyledText, Task, TaskExt,
-    UniformListScrollHandle, div, px, uniform_list,
+    AnyElement, BoxShadow, Entity, Focusable, FontWeight, HighlightStyle, ImageSource, KeyContext,
+    KeybindingKeystroke, ListSizingBehavior, Resource, ScrollHandle, ScrollStrategy, SharedString,
+    Size, StrikethroughStyle, StyledText, Task, TaskExt, UniformListScrollHandle, div, hsla, img,
+    px, uniform_list,
 };
 use itertools::Itertools;
 use language::CodeLabel;
@@ -38,21 +39,34 @@ use crate::hover_popover::{hover_markdown_style, open_markdown_url};
 use crate::{
     CodeActionProvider, CompletionId, CompletionProvider, DisplayRow, Editor, EditorStyle,
     ResolvedTasks,
-    actions::{ConfirmCodeAction, ConfirmCompletion},
+    actions::{
+        ConfirmCodeAction, ConfirmCompletion, ConfirmCompletionInsert, ConfirmCompletionReplace,
+    },
     split_words, styled_runs_for_code_label,
 };
 use crate::{CodeActionSource, EditorSettings};
 use collections::{HashMap, HashSet, VecDeque};
 use settings::{CompletionDetailAlignment, CompletionMenuItemKind, Settings, SnippetSortOrder};
+use theme::Appearance;
 
 pub const MENU_GAP: Pixels = px(4.);
 pub const MENU_ASIDE_X_PADDING: Pixels = px(16.);
 pub const MENU_ASIDE_MIN_WIDTH: Pixels = px(260.);
 pub const MENU_ASIDE_MAX_WIDTH: Pixels = px(500.);
-pub const COMPLETION_MENU_MIN_WIDTH: Pixels = px(280.);
+pub const COMPLETION_MENU_MIN_WIDTH: Pixels = px(320.);
 pub const COMPLETION_MENU_MAX_WIDTH: Pixels = px(540.);
 pub const CODE_ACTION_MENU_MIN_WIDTH: Pixels = px(220.);
 pub const CODE_ACTION_MENU_MAX_WIDTH: Pixels = px(540.);
+
+const COMPLETION_MENU_ROW_MIN_HEIGHT: Pixels = px(24.);
+const COMPLETION_MENU_ROW_EDGE_INSET: Pixels = px(4.);
+const COMPLETION_MENU_ROW_PADDING_LEFT: Pixels = px(6.);
+const COMPLETION_MENU_ROW_PADDING_RIGHT: Pixels = px(8.);
+const COMPLETION_MENU_ROW_GAP: Pixels = px(6.);
+const COMPLETION_MENU_ICON_SIZE: Pixels = px(16.);
+const COMPLETION_MENU_SELECTION_RADIUS: Pixels = px(4.);
+const COMPLETION_MENU_RADIUS: Pixels = px(8.);
+const COMPLETION_MENU_FOOTER_HEIGHT: Pixels = px(24.);
 
 // Constants for the markdown cache. The purpose of this cache is to reduce flickering due to
 // documentation not yet being parsed.
@@ -249,6 +263,8 @@ pub struct CompletionsMenu {
     pub id: CompletionId,
     pub source: CompletionsMenuSource,
     sort_completions: bool,
+    sort_alphabetically: bool,
+    relevance_entries: Option<Box<[CompletionMenuEntry]>>,
     pub initial_position: Anchor,
     pub initial_query: Option<Arc<String>>,
     pub is_incomplete: bool,
@@ -397,6 +413,8 @@ impl CompletionsMenu {
             id,
             source,
             sort_completions,
+            sort_alphabetically: false,
+            relevance_entries: None,
             initial_position,
             initial_query,
             is_incomplete,
@@ -481,6 +499,8 @@ impl CompletionsMenu {
             id,
             source: CompletionsMenuSource::SnippetChoices,
             sort_completions,
+            sort_alphabetically: false,
+            relevance_entries: None,
             initial_position,
             initial_query: None,
             is_incomplete: false,
@@ -944,6 +964,10 @@ impl CompletionsMenu {
         let editor_settings = EditorSettings::get_global(cx);
         let completion_detail_alignment = editor_settings.completion_detail_alignment;
         let completion_menu_item_kind = editor_settings.completion_menu_item_kind;
+        let sort_alphabetically = self.sort_alphabetically;
+        let appearance = cx.theme().appearance();
+        let row_height = window.line_height().max(COMPLETION_MENU_ROW_MIN_HEIGHT);
+        let max_list_rows = max_height_in_lines.saturating_sub(1).max(1);
         let widest_completion_ix = if self.display_options.dynamic_width {
             let completions = self.completions.borrow();
             let widest_completion_ix = self
@@ -955,18 +979,32 @@ impl CompletionsMenu {
                 .max_by_key(|(_, mat)| {
                     let completion = &completions[mat.candidate_id];
                     let documentation = &completion.documentation;
+                    let (main_text, suffix_text) = completion
+                        .label
+                        .text
+                        .split_at(completion.label.filter_range.end);
+                    let detail = completion_detail_text(completion, suffix_text);
 
-                    let mut len = completion.label.text.chars().count();
+                    let mut len = main_text.chars().count();
+                    if let Some(detail) = detail.as_deref() {
+                        len += detail.chars().count() + 3;
+                    }
                     if show_completion_documentation {
                         match documentation {
                             Some(CompletionDocumentation::SingleLine(text)) => {
-                                len += text.chars().count();
+                                let trimmed = text.trim();
+                                if detail.as_deref() != Some(trimmed) {
+                                    len += trimmed.chars().count() + 2;
+                                }
                             }
                             Some(CompletionDocumentation::SingleLineAndMultiLinePlainText {
                                 single_line,
                                 ..
                             }) => {
-                                len += single_line.chars().count();
+                                let trimmed = single_line.trim();
+                                if detail.as_deref() != Some(trimmed) {
+                                    len += trimmed.chars().count() + 2;
+                                }
                             }
                             _ => {}
                         }
@@ -995,6 +1033,7 @@ impl CompletionsMenu {
                 let start_ix = range.start;
                 let completions_guard = completions.borrow_mut();
                 let label_matches_guard = label_matches.borrow();
+                let colors = cx.theme().colors().clone();
 
                 entries.borrow()[range]
                     .iter()
@@ -1005,6 +1044,8 @@ impl CompletionsMenu {
                         let Some(mat) = entry.as_match() else {
                             return match entry {
                                 CompletionMenuEntry::GroupHeader(label) => div()
+                                    .px(px(12.))
+                                    .py(px(2.))
                                     .child(ListSubHeader::new(label.clone()).inset(true))
                                     .into_any_element(),
                                 CompletionMenuEntry::Divider => h_flex()
@@ -1077,7 +1118,7 @@ impl CompletionsMenu {
                                         thickness: 1.0.into(),
                                         ..Default::default()
                                     });
-                                    highlight.color = Some(cx.theme().colors().text_muted);
+                                    highlight.color = Some(colors.text_muted);
                                 }
 
                                 (range, highlight)
@@ -1086,27 +1127,28 @@ impl CompletionsMenu {
 
                         let highlights: Vec<_> = highlights.collect();
 
-                        let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
+                        let ((main_text, main_highlights), (suffix_text, _suffix_highlights)) =
                             split_completion_label(
                                 &completion.label.text,
                                 &completion.label.filter_range,
                                 &highlights,
                             );
+                        let main_label_style = gpui::TextStyle {
+                            color: colors.text,
+                            ..style.text.clone()
+                        };
                         let main_label = StyledText::new(main_text.to_string())
-                            .with_default_highlights(&style.text, main_highlights);
+                            .with_default_highlights(&main_label_style, main_highlights);
 
-                        let suffix_label = if !suffix_text.is_empty() {
-                            let suffix_text_style = gpui::TextStyle {
-                                color: cx.theme().colors().text_muted,
+                        let detail_text = completion_detail_text(completion, suffix_text);
+                        let detail_label = detail_text.as_deref().map(|detail| {
+                            let detail_style = gpui::TextStyle {
+                                color: colors.text_muted,
                                 ..style.text.clone()
                             };
-                            Some(
-                                StyledText::new(suffix_text.to_string())
-                                    .with_default_highlights(&suffix_text_style, suffix_highlights),
-                            )
-                        } else {
-                            None
-                        };
+                            StyledText::new(detail.to_string())
+                                .with_default_highlights(&detail_style, std::iter::empty())
+                        });
 
                         let left_aligned_suffix =
                             matches!(completion_detail_alignment, CompletionDetailAlignment::Left);
@@ -1122,11 +1164,12 @@ impl CompletionsMenu {
                                 single_line: text,
                                 ..
                             }) => {
-                                if text.trim().is_empty() {
+                                let trimmed = text.trim();
+                                if trimmed.is_empty() || detail_text.as_deref() == Some(trimmed) {
                                     None
                                 } else {
                                     Some(
-                                        Label::new(text.trim().to_string())
+                                        Label::new(trimmed.to_string())
                                             .ml_4()
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
@@ -1149,7 +1192,7 @@ impl CompletionsMenu {
                             .or_else(|| {
                                 completion.icon_path.as_ref().map(|path| {
                                     Icon::from_path(path)
-                                        .size(IconSize::XSmall)
+                                        .size(IconSize::Small)
                                         .color(
                                             completion
                                                 .icon_color
@@ -1159,34 +1202,52 @@ impl CompletionsMenu {
                                 })
                             });
 
-                        let kind_letter_slot = match completion_menu_item_kind {
+                        let kind_slot = match completion_menu_item_kind {
                             CompletionMenuItemKind::Off => None,
-                            CompletionMenuItemKind::Symbol => Some(render_completion_kind_letter(
+                            CompletionMenuItemKind::Symbol => Some(render_completion_kind_icon(
                                 completion.kind(),
                                 item_ix,
+                                appearance,
                                 &style,
                             )),
                         };
 
-                        let start_slot = match (kind_letter_slot, icon_or_color_slot) {
-                            (Some(letter), Some(icon_or_color)) => Some(
+                        let start_slot = match (kind_slot, icon_or_color_slot) {
+                            (Some(kind), Some(icon_or_color)) => Some(
                                 h_flex()
+                                    .flex_none()
                                     .gap_0p5()
-                                    .child(letter)
+                                    .child(kind)
                                     .child(icon_or_color)
                                     .into_any_element(),
                             ),
-                            (Some(letter), None) => Some(letter),
+                            (Some(kind), None) => Some(kind),
                             (None, slot) => slot,
                         };
 
+                        let is_selected = item_ix == selected_item;
+
                         div()
+                            .w_full()
                             .min_w(COMPLETION_MENU_MIN_WIDTH)
                             .max_w(COMPLETION_MENU_MAX_WIDTH)
+                            .px(COMPLETION_MENU_ROW_EDGE_INSET)
                             .child(
-                                ListItem::new(mat.candidate_id)
-                                    .inset(true)
-                                    .toggle_state(item_ix == selected_item)
+                                h_flex()
+                                    .id(("completion-item", mat.candidate_id))
+                                    .w_full()
+                                    .h(row_height)
+                                    .pl(COMPLETION_MENU_ROW_PADDING_LEFT)
+                                    .pr(COMPLETION_MENU_ROW_PADDING_RIGHT)
+                                    .gap(COMPLETION_MENU_ROW_GAP)
+                                    .rounded(COMPLETION_MENU_SELECTION_RADIUS)
+                                    .cursor_pointer()
+                                    .when(is_selected, |this| {
+                                        this.bg(colors.ghost_element_selected)
+                                    })
+                                    .when(!is_selected, |this| {
+                                        this.hover(|style| style.bg(colors.ghost_element_hover))
+                                    })
                                     .on_click(cx.listener(move |editor, _event, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(task) = editor.confirm_completion(
@@ -1199,10 +1260,12 @@ impl CompletionsMenu {
                                             task.detach_and_log_err(cx)
                                         }
                                     }))
-                                    .start_slot::<AnyElement>(start_slot)
+                                    .when_some(start_slot, |this, slot| this.child(slot))
                                     .child(
                                         h_flex()
                                             .flex_grow_1()
+                                            .min_w_0()
+                                            .gap(COMPLETION_MENU_ROW_GAP)
                                             .when(left_aligned_suffix, |this| this.justify_start())
                                             .when(right_aligned_suffix, |this| {
                                                 this.justify_between()
@@ -1213,8 +1276,19 @@ impl CompletionsMenu {
                                                     .whitespace_nowrap()
                                                     .child(main_label),
                                             )
-                                            .when_some(suffix_label, |this, suffix| {
-                                                this.child(div().truncate().child(suffix))
+                                            .when_some(detail_label, |this, detail| {
+                                                this.child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_color(colors.text_muted)
+                                                        .when(right_aligned_suffix, |this| {
+                                                            this.ml_4()
+                                                        })
+                                                        .child(detail),
+                                                )
                                             }),
                                     )
                                     .when_some(documentation_label, |this, doc| {
@@ -1233,7 +1307,7 @@ impl CompletionsMenu {
             }),
         )
         .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
+        .max_h(max_list_rows as f32 * row_height)
         .track_scroll(&self.scroll_handle)
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .map(|this| {
@@ -1244,7 +1318,62 @@ impl CompletionsMenu {
             }
         });
 
-        Popover::new()
+        let colors = cx.theme().colors();
+        let footer_bg = if appearance == Appearance::Light {
+            colors.surface_background
+        } else {
+            colors.elevated_surface_background
+        };
+        let hint_text = completion_footer_hint(window, cx);
+        let sort_color = if sort_alphabetically {
+            colors.text_accent
+        } else {
+            colors.text_muted
+        };
+        let sort_hover_color = colors.text;
+
+        let footer = h_flex()
+            .w_full()
+            .h(COMPLETION_MENU_FOOTER_HEIGHT)
+            .justify_between()
+            .gap_2()
+            .pl(px(12.))
+            .pr(px(8.))
+            .bg(footer_bg)
+            .text_size(rems_from_px(12_f32))
+            .text_color(colors.text_muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(hint_text),
+            )
+            .child(
+                div()
+                    .id("completion-sort-by-name")
+                    .flex_none()
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_color(sort_color)
+                    .hover(move |style| style.text_color(sort_hover_color))
+                    .tooltip(Tooltip::text(if sort_alphabetically {
+                        "Sort suggestions by relevance"
+                    } else {
+                        "Sort suggestions alphabetically"
+                    }))
+                    .on_click(cx.listener(|editor, _event, window, cx| {
+                        cx.stop_propagation();
+                        editor.toggle_sort_completions_alphabetically(window, cx);
+                    }))
+                    .child("Sort by name"),
+            );
+
+        completion_popup_container(cx)
+            .pt(px(4.))
+            .overflow_hidden()
             .child(
                 div().child(list).custom_scrollbars(
                     Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
@@ -1254,6 +1383,7 @@ impl CompletionsMenu {
                     cx,
                 ),
             )
+            .child(footer)
             .into_any_element()
     }
 
@@ -1319,7 +1449,8 @@ impl CompletionsMenu {
         };
 
         Some(
-            Popover::new()
+            completion_popup_container(cx)
+                .py(px(4.))
                 .child(
                     multiline_docs
                         .id("multiline_docs")
@@ -1557,6 +1688,60 @@ impl CompletionsMenu {
         })
     }
 
+    pub fn set_sort_alphabetically_initial(&mut self, sort_alphabetically: bool) {
+        self.sort_alphabetically = sort_alphabetically;
+    }
+
+    pub fn set_sort_alphabetically(
+        &mut self,
+        sort_alphabetically: bool,
+        provider: Option<&dyn CompletionProvider>,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
+        if self.sort_alphabetically == sort_alphabetically {
+            return;
+        }
+        self.sort_alphabetically = sort_alphabetically;
+
+        let selected_candidate_id = {
+            let entries = self.entries.borrow();
+            entries
+                .get(self.selected_item)
+                .and_then(|entry| entry.as_match().map(|mat| mat.candidate_id))
+        };
+
+        let new_entries = if sort_alphabetically {
+            let current_entries = self.entries.borrow().clone();
+            let completions = self.completions.borrow();
+            let sorted = sort_entries_alphabetically(&current_entries, &completions);
+            drop(completions);
+            self.relevance_entries = Some(current_entries);
+            sorted
+        } else if let Some(relevance_entries) = self.relevance_entries.take() {
+            relevance_entries
+        } else {
+            cx.notify();
+            return;
+        };
+
+        *self.entries.borrow_mut() = new_entries;
+        self.selected_item = selected_candidate_id
+            .and_then(|candidate_id| {
+                self.entries.borrow().iter().position(|entry| {
+                    entry
+                        .as_match()
+                        .is_some_and(|mat| mat.candidate_id == candidate_id)
+                })
+            })
+            .or_else(|| self.find_selectable_entry(0, true))
+            .unwrap_or(0);
+        self.scroll_handle
+            .scroll_to_item(self.selected_item, ScrollStrategy::Nearest);
+        *self.last_rendered_range.borrow_mut() = None;
+        self.handle_selection_changed(provider, window, cx);
+    }
+
     pub fn set_filter_results(
         &mut self,
         match_results: CompletionMatchResults,
@@ -1570,31 +1755,41 @@ impl CompletionsMenu {
             preselected_candidate,
         } = match_results;
         let completions = self.completions.borrow();
-        let mut entries: Vec<CompletionMenuEntry> = Vec::with_capacity(filter_matches.len());
+        let mut relevance_entries: Vec<CompletionMenuEntry> =
+            Vec::with_capacity(filter_matches.len());
         let mut last_group: Option<&CompletionGroup> = None;
         let mut preselected_entry = None;
         for mat in filter_matches {
             let group = completions[mat.candidate_id].group.as_ref();
             if group != last_group {
                 if group.is_some() || last_group.is_some() {
-                    if !entries.is_empty() {
-                        entries.push(CompletionMenuEntry::Divider);
+                    if !relevance_entries.is_empty() {
+                        relevance_entries.push(CompletionMenuEntry::Divider);
                     }
                     if let Some(label) = group.and_then(|g| g.label.as_ref()) {
-                        entries.push(CompletionMenuEntry::GroupHeader(label.clone()));
+                        relevance_entries.push(CompletionMenuEntry::GroupHeader(label.clone()));
                     }
                 }
                 last_group = group;
             }
             if preselected_candidate == Some(mat.candidate_id) {
-                preselected_entry = Some(entries.len());
+                preselected_entry = Some(relevance_entries.len());
             }
-            entries.push(CompletionMenuEntry::Match(mat));
+            relevance_entries.push(CompletionMenuEntry::Match(mat));
         }
+        let relevance_entries = relevance_entries.into_boxed_slice();
+        let (entries, initial_selection) = if self.sort_alphabetically {
+            let sorted = sort_entries_alphabetically(&relevance_entries, &completions);
+            self.relevance_entries = Some(relevance_entries);
+            (sorted, None)
+        } else {
+            self.relevance_entries = None;
+            (relevance_entries, preselected_entry)
+        };
         drop(completions);
         *self.label_match_state.label_matches.borrow_mut() = label_matches;
-        *self.entries.borrow_mut() = entries.into_boxed_slice();
-        self.selected_item = preselected_entry
+        *self.entries.borrow_mut() = entries;
+        self.selected_item = initial_selection
             .or_else(|| self.find_selectable_entry(0, true))
             .unwrap_or(0);
         self.scroll_handle
@@ -1675,6 +1870,261 @@ impl CompletionsMenu {
     }
 }
 
+fn completion_popup_container(cx: &App) -> gpui::Div {
+    let colors = cx.theme().colors();
+    let is_light = cx.theme().appearance() == Appearance::Light;
+    ui::v_flex()
+        .bg(colors.elevated_surface_background)
+        .rounded(COMPLETION_MENU_RADIUS)
+        .border_1()
+        .border_color(colors.border)
+        .shadow(vec![
+            BoxShadow::new(
+                px(0.),
+                px(6.),
+                hsla(0., 0., 0., if is_light { 0.12 } else { 0.45 }),
+            )
+            .blur_radius(px(20.)),
+        ])
+}
+
+fn sort_entries_alphabetically(
+    entries: &[CompletionMenuEntry],
+    completions: &[Completion],
+) -> Box<[CompletionMenuEntry]> {
+    let mut matches: Vec<StringMatch> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            CompletionMenuEntry::Match(mat) => Some(mat.clone()),
+            CompletionMenuEntry::Divider | CompletionMenuEntry::GroupHeader(_) => None,
+        })
+        .collect();
+    matches.sort_by(|left, right| {
+        let left_label = completions[left.candidate_id].label.filter_text();
+        let right_label = completions[right.candidate_id].label.filter_text();
+        left_label
+            .to_lowercase()
+            .cmp(&right_label.to_lowercase())
+            .then_with(|| left_label.cmp(right_label))
+    });
+    matches
+        .into_iter()
+        .map(CompletionMenuEntry::Match)
+        .collect()
+}
+
+fn completion_detail_text(completion: &Completion, suffix_text: &str) -> Option<String> {
+    if let Some(lsp_completion) = completion.source.lsp_completion(false) {
+        if let Some(detail) = lsp_completion.detail.as_deref() {
+            let trimmed = detail.trim();
+            if trimmed.contains(" (from ") && !trimmed.starts_with("func(") {
+                return Some(trimmed.replace('\n', " "));
+            }
+        }
+        if suffix_text.trim().is_empty() {
+            if let Some(description) = lsp_completion
+                .label_details
+                .as_ref()
+                .and_then(|details| details.description.as_deref())
+            {
+                let trimmed = description.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.replace('\n', " "));
+                }
+            }
+        }
+    }
+
+    let trimmed_suffix = suffix_text.trim();
+    if !trimmed_suffix.is_empty() {
+        return Some(trimmed_suffix.to_string());
+    }
+
+    if let Some(lsp_completion) = completion.source.lsp_completion(false)
+        && completion.label.text == lsp_completion.label
+        && let Some(detail) = lsp_completion.detail.as_deref()
+    {
+        let trimmed = detail.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.replace('\n', " "));
+        }
+    }
+
+    None
+}
+
+fn completion_footer_hint(window: &Window, cx: &App) -> SharedString {
+    let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
+    key_context.add("Editor");
+    key_context.add("menu");
+    key_context.add("showing_completions");
+
+    let insert_key = window
+        .bindings_for_action_in_context(&ConfirmCompletion::default(), key_context.clone())
+        .into_iter()
+        .last()
+        .or_else(|| {
+            window
+                .bindings_for_action_in_context(&ConfirmCompletionInsert, key_context.clone())
+                .into_iter()
+                .last()
+        })
+        .map(|binding| compact_keystrokes_label(binding.keystrokes()));
+    let replace_key = window
+        .bindings_for_action_in_context(&ConfirmCompletionReplace, key_context)
+        .into_iter()
+        .last()
+        .map(|binding| compact_keystrokes_label(binding.keystrokes()));
+
+    match (insert_key, replace_key) {
+        (Some(insert), Some(replace)) => {
+            format!("Press {insert} to insert, {replace} to replace").into()
+        }
+        (Some(insert), None) => format!("Press {insert} to insert").into(),
+        (None, Some(replace)) => format!("Press {replace} to replace").into(),
+        (None, None) => SharedString::default(),
+    }
+}
+
+fn compact_keystrokes_label(keystrokes: &[KeybindingKeystroke]) -> String {
+    let is_mac = cfg!(target_os = "macos");
+    keystrokes
+        .iter()
+        .map(|keystroke| {
+            let modifiers = keystroke.modifiers();
+            let mut label = String::new();
+            if is_mac {
+                if modifiers.control {
+                    label.push('⌃');
+                }
+                if modifiers.alt {
+                    label.push('⌥');
+                }
+                if modifiers.shift {
+                    label.push('⇧');
+                }
+                if modifiers.platform {
+                    label.push('⌘');
+                }
+            } else {
+                if modifiers.control {
+                    label.push_str("Ctrl+");
+                }
+                if modifiers.alt {
+                    label.push_str("Alt+");
+                }
+                if modifiers.shift {
+                    label.push_str("Shift+");
+                }
+                if modifiers.platform {
+                    label.push_str("Super+");
+                }
+            }
+            let key = keystroke.key();
+            match key {
+                "enter" | "return" => label.push('↵'),
+                "tab" => label.push('⇥'),
+                "space" => label.push_str("Space"),
+                "escape" => label.push_str("Esc"),
+                other => label.push_str(&other.to_uppercase()),
+            }
+            label
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn render_completion_kind_icon(
+    kind: Option<CompletionItemKind>,
+    item_ix: usize,
+    appearance: Appearance,
+    style: &EditorStyle,
+) -> AnyElement {
+    let Some(kind) = kind else {
+        return div()
+            .flex_none()
+            .size(COMPLETION_MENU_ICON_SIZE)
+            .into_any_element();
+    };
+
+    if let Some(icon_path) = completion_kind_icon_path(kind, appearance) {
+        return div()
+            .id(("completion-kind", item_ix))
+            .flex_none()
+            .size(COMPLETION_MENU_ICON_SIZE)
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(Tooltip::text(completion_kind_name(kind)))
+            .child(
+                img(ImageSource::Resource(Resource::Embedded(icon_path.into())))
+                    .size(COMPLETION_MENU_ICON_SIZE)
+                    .flex_none(),
+            )
+            .into_any_element();
+    }
+
+    render_completion_kind_letter(Some(kind), item_ix, style)
+}
+
+fn completion_kind_icon_path(
+    kind: CompletionItemKind,
+    appearance: Appearance,
+) -> Option<&'static str> {
+    let dark = appearance == Appearance::Dark;
+    Some(match (kind, dark) {
+        (
+            CompletionItemKind::CONSTANT
+            | CompletionItemKind::VALUE
+            | CompletionItemKind::UNIT
+            | CompletionItemKind::ENUM_MEMBER,
+            false,
+        ) => "icons/symbols/constant.svg",
+        (
+            CompletionItemKind::CONSTANT
+            | CompletionItemKind::VALUE
+            | CompletionItemKind::UNIT
+            | CompletionItemKind::ENUM_MEMBER,
+            true,
+        ) => "icons/symbols/constant_dark.svg",
+        (CompletionItemKind::FUNCTION, false) => "icons/symbols/function.svg",
+        (CompletionItemKind::FUNCTION, true) => "icons/symbols/function_dark.svg",
+        (CompletionItemKind::METHOD, false) => "icons/symbols/method.svg",
+        (CompletionItemKind::METHOD, true) => "icons/symbols/method_dark.svg",
+        (CompletionItemKind::CONSTRUCTOR, false) => "icons/symbols/constructor.svg",
+        (CompletionItemKind::CONSTRUCTOR, true) => "icons/symbols/constructor_dark.svg",
+        (CompletionItemKind::FIELD | CompletionItemKind::EVENT, false) => "icons/symbols/field.svg",
+        (CompletionItemKind::FIELD | CompletionItemKind::EVENT, true) => {
+            "icons/symbols/field_dark.svg"
+        }
+        (CompletionItemKind::PROPERTY, false) => "icons/symbols/property.svg",
+        (CompletionItemKind::PROPERTY, true) => "icons/symbols/property_dark.svg",
+        (CompletionItemKind::VARIABLE | CompletionItemKind::REFERENCE, false) => {
+            "icons/symbols/variable.svg"
+        }
+        (CompletionItemKind::VARIABLE | CompletionItemKind::REFERENCE, true) => {
+            "icons/symbols/variable_dark.svg"
+        }
+        (CompletionItemKind::CLASS, false) => "icons/symbols/class.svg",
+        (CompletionItemKind::CLASS, true) => "icons/symbols/class_dark.svg",
+        (CompletionItemKind::INTERFACE, false) => "icons/symbols/interface.svg",
+        (CompletionItemKind::INTERFACE, true) => "icons/symbols/interface_dark.svg",
+        (CompletionItemKind::ENUM, false) => "icons/symbols/enum.svg",
+        (CompletionItemKind::ENUM, true) => "icons/symbols/enum_dark.svg",
+        (CompletionItemKind::STRUCT, false) => "icons/symbols/record.svg",
+        (CompletionItemKind::STRUCT, true) => "icons/symbols/record_dark.svg",
+        (CompletionItemKind::TYPE_PARAMETER, false) => "icons/symbols/type.svg",
+        (CompletionItemKind::TYPE_PARAMETER, true) => "icons/symbols/type_dark.svg",
+        (CompletionItemKind::MODULE, false) => "icons/symbols/module.svg",
+        (CompletionItemKind::MODULE, true) => "icons/symbols/module_dark.svg",
+        (CompletionItemKind::FOLDER, false) => "icons/symbols/package.svg",
+        (CompletionItemKind::FOLDER, true) => "icons/symbols/package_dark.svg",
+        (CompletionItemKind::SNIPPET, false) => "icons/symbols/template.svg",
+        (CompletionItemKind::SNIPPET, true) => "icons/symbols/template_dark.svg",
+        _ => return None,
+    })
+}
+
 fn render_completion_kind_letter(
     kind: Option<CompletionItemKind>,
     item_ix: usize,
@@ -1682,7 +2132,7 @@ fn render_completion_kind_letter(
 ) -> AnyElement {
     let badge = div()
         .flex_none()
-        .w(IconSize::XSmall.rems())
+        .w(COMPLETION_MENU_ICON_SIZE)
         .text_center()
         .text_size(rems_from_px(11_f32))
         .line_height(rems_from_px(14_f32));
@@ -2379,5 +2829,215 @@ mod tests {
         assert_eq!(suffix_text, "(&mut self)");
         assert_eq!(main_highlights, vec![(0..18, bold())]);
         assert_eq!(suffix_highlights, vec![(0..11, bold())]);
+    }
+
+    fn test_lsp_completion(
+        label: &str,
+        kind: CompletionItemKind,
+        detail: Option<&str>,
+        label_description: Option<&str>,
+        code_label_text: &str,
+        filter_end: usize,
+    ) -> Completion {
+        Completion {
+            replace_range: text::Anchor::min_max_range_for_buffer(text::BufferId::new(1).unwrap()),
+            new_text: label.to_string(),
+            label: CodeLabel::new(code_label_text.to_string(), 0..filter_end, vec![]),
+            match_start: None,
+            snippet_deduplication_key: None,
+            icon_path: None,
+            icon_color: None,
+            documentation: None,
+            confirm: None,
+            insert_text_mode: None,
+            source: CompletionSource::Lsp {
+                insert_range: None,
+                server_id: lsp::LanguageServerId(0),
+                lsp_completion: Box::new(lsp::CompletionItem {
+                    label: label.to_string(),
+                    kind: Some(kind),
+                    detail: detail.map(str::to_string),
+                    label_details: label_description.map(|description| {
+                        lsp::CompletionItemLabelDetails {
+                            detail: None,
+                            description: Some(description.to_string()),
+                        }
+                    }),
+                    ..Default::default()
+                }),
+                lsp_defaults: None,
+                resolved: false,
+            },
+            group: None,
+        }
+    }
+
+    #[test]
+    fn test_completion_detail_text_preserves_unimported_go_detail() {
+        let func_item = test_lsp_completion(
+            "After",
+            CompletionItemKind::FUNCTION,
+            Some("func (from \"time\")"),
+            None,
+            "After (from \"time\")",
+            5,
+        );
+        assert_eq!(
+            completion_detail_text(&func_item, " (from \"time\")"),
+            Some("func (from \"time\")".to_string())
+        );
+
+        let const_item = test_lsp_completion(
+            "ANSIC",
+            CompletionItemKind::CONSTANT,
+            Some("const (from \"time\")"),
+            None,
+            "ANSIC const (from \"time\")",
+            5,
+        );
+        assert_eq!(
+            completion_detail_text(&const_item, " const (from \"time\")"),
+            Some("const (from \"time\")".to_string())
+        );
+
+        let desc_item = test_lsp_completion(
+            "Duration",
+            CompletionItemKind::CLASS,
+            None,
+            Some("time"),
+            "Duration",
+            8,
+        );
+        assert_eq!(
+            completion_detail_text(&desc_item, ""),
+            Some("time".to_string())
+        );
+
+        let imported_item = test_lsp_completion(
+            "After",
+            CompletionItemKind::FUNCTION,
+            Some("func(d time.Duration) <-chan time.Time"),
+            None,
+            "After(d time.Duration) <-chan time.Time",
+            5,
+        );
+        assert_eq!(
+            completion_detail_text(&imported_item, "(d time.Duration) <-chan time.Time"),
+            Some("(d time.Duration) <-chan time.Time".to_string())
+        );
+    }
+
+    #[test]
+    fn test_sort_entries_alphabetically() {
+        let completions = vec![
+            test_lsp_completion(
+                "Duration",
+                CompletionItemKind::CLASS,
+                None,
+                None,
+                "Duration",
+                8,
+            ),
+            test_lsp_completion(
+                "after",
+                CompletionItemKind::FUNCTION,
+                None,
+                None,
+                "after",
+                5,
+            ),
+            test_lsp_completion(
+                "ANSIC",
+                CompletionItemKind::CONSTANT,
+                None,
+                None,
+                "ANSIC",
+                5,
+            ),
+        ];
+        let entries = vec![
+            CompletionMenuEntry::Match(StringMatch {
+                candidate_id: 0,
+                score: 1.0,
+                positions: vec![],
+                string: "Duration".to_string(),
+            }),
+            CompletionMenuEntry::Divider,
+            CompletionMenuEntry::Match(StringMatch {
+                candidate_id: 1,
+                score: 0.9,
+                positions: vec![],
+                string: "after".to_string(),
+            }),
+            CompletionMenuEntry::Match(StringMatch {
+                candidate_id: 2,
+                score: 0.8,
+                positions: vec![],
+                string: "ANSIC".to_string(),
+            }),
+        ];
+        let sorted = sort_entries_alphabetically(&entries, &completions);
+        let labels: Vec<&str> = sorted
+            .iter()
+            .filter_map(|entry| entry.as_match().map(|mat| mat.string.as_str()))
+            .collect();
+        assert_eq!(labels, vec!["after", "ANSIC", "Duration"]);
+    }
+
+    #[test]
+    fn test_completion_kind_icon_paths_exist() {
+        let asset_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let kinds = [
+            CompletionItemKind::CONSTANT,
+            CompletionItemKind::VALUE,
+            CompletionItemKind::UNIT,
+            CompletionItemKind::ENUM_MEMBER,
+            CompletionItemKind::FUNCTION,
+            CompletionItemKind::METHOD,
+            CompletionItemKind::CONSTRUCTOR,
+            CompletionItemKind::FIELD,
+            CompletionItemKind::EVENT,
+            CompletionItemKind::PROPERTY,
+            CompletionItemKind::VARIABLE,
+            CompletionItemKind::REFERENCE,
+            CompletionItemKind::CLASS,
+            CompletionItemKind::INTERFACE,
+            CompletionItemKind::ENUM,
+            CompletionItemKind::STRUCT,
+            CompletionItemKind::TYPE_PARAMETER,
+            CompletionItemKind::MODULE,
+            CompletionItemKind::FOLDER,
+            CompletionItemKind::SNIPPET,
+        ];
+        for kind in kinds {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let path = completion_kind_icon_path(kind, appearance)
+                    .expect("expected icon path for completion kind");
+                assert!(
+                    asset_root.join(path).exists(),
+                    "missing symbol icon asset: {path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_compact_keystrokes_label() {
+        let enter = [KeybindingKeystroke::from_keystroke(
+            gpui::Keystroke::parse("enter").unwrap(),
+        )];
+        let tab = [KeybindingKeystroke::from_keystroke(
+            gpui::Keystroke::parse("tab").unwrap(),
+        )];
+        let shift_enter = [KeybindingKeystroke::from_keystroke(
+            gpui::Keystroke::parse("shift-enter").unwrap(),
+        )];
+        assert_eq!(compact_keystrokes_label(&enter), "↵");
+        assert_eq!(compact_keystrokes_label(&tab), "⇥");
+        if cfg!(target_os = "macos") {
+            assert_eq!(compact_keystrokes_label(&shift_enter), "⇧↵");
+        } else {
+            assert_eq!(compact_keystrokes_label(&shift_enter), "Shift+↵");
+        }
     }
 }

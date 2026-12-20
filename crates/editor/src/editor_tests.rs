@@ -31408,10 +31408,12 @@ async fn test_completions_default_resolve_data_handling(cx: &mut TestAppContext)
         editor.context_menu_prev(&ContextMenuPrevious, window, cx);
     });
     cx.run_until_parked();
-    // Completions that have already been resolved are skipped.
+    // Pressing previous wraps to the end. 11 list rows are visible above the footer bar, so
+    // with extra item padding of 4 the resolved slice is `len - 15..len - 4` (items already
+    // resolved from the initial window are skipped).
     assert_eq!(
         *resolved_items.lock(),
-        items[items.len() - 17..items.len() - 4]
+        items[items.len() - 15..items.len() - 4]
             .iter()
             .cloned()
             .map(|mut item| {
