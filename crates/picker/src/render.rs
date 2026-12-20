@@ -266,7 +266,9 @@ impl<D: PickerDelegate> Picker<D> {
                     )
                 })
             })
-            .children(self.render_footer(window, cx))
+            .when(!self.footer_follows_preview(window), |this| {
+                this.children(self.render_footer(window, cx))
+            })
             .children(match &self.head {
                 Head::Editor(editor) => {
                     if editor_position == PickerEditorPosition::End {
@@ -339,6 +341,11 @@ impl<D: PickerDelegate> Picker<D> {
         }
     }
 
+    fn footer_follows_preview(&self, window: &Window) -> bool {
+        self.delegate.footer_below_preview()
+            && self.preview_layout_rendered(window) == Some(preview::Layout::Below)
+    }
+
     fn render_with_preview_below(
         &self,
         preview: &Preview,
@@ -363,7 +370,7 @@ impl<D: PickerDelegate> Picker<D> {
                             .child(self.render_results(window, cx)),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .h(self.shape.preview_height(
                                 preview::Layout::Below,
                                 &self.size_bounds,
@@ -371,7 +378,11 @@ impl<D: PickerDelegate> Picker<D> {
                             ))
                             .border_t_1()
                             .border_color(cx.theme().colors().border_variant)
-                            .child(preview.render(cx)),
+                            .children(self.delegate.render_preview_header(window, cx))
+                            .child(div().flex_1().min_h_0().child(preview.render(cx)))
+                            .when(self.footer_follows_preview(window), |this| {
+                                this.children(self.render_footer(window, cx))
+                            }),
                     ),
             )
             .when(self.is_resizable(), |this| {

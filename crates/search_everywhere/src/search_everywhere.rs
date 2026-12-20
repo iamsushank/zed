@@ -364,7 +364,12 @@ fn find_contiguous(haystack: &[(usize, char)], needle: &[char]) -> Option<usize>
     })
 }
 
-fn positions_for_range(text: &str, haystack: &[(usize, char)], start: usize, length: usize) -> Vec<usize> {
+fn positions_for_range(
+    text: &str,
+    haystack: &[(usize, char)],
+    start: usize,
+    length: usize,
+) -> Vec<usize> {
     haystack
         .iter()
         .skip(start)
@@ -390,7 +395,12 @@ fn match_substrings(text: &str, query: &str) -> Option<Vec<usize>> {
     for word in query.split_whitespace() {
         let word_characters = word.chars().collect::<Vec<_>>();
         let start = find_contiguous(&haystack, &word_characters)?;
-        positions.extend(positions_for_range(text, &haystack, start, word_characters.len()));
+        positions.extend(positions_for_range(
+            text,
+            &haystack,
+            start,
+            word_characters.len(),
+        ));
     }
     positions.sort_unstable();
     positions.dedup();
@@ -707,12 +717,9 @@ impl SearchEverywhereDelegate {
             });
         }
         for action_match in actions {
-            let tier = self
-                .actions
-                .get(action_match.index)
-                .map_or(4, |command| {
-                    match_tier(&command.name, &action_match.positions, &query)
-                });
+            let tier = self.actions.get(action_match.index).map_or(4, |command| {
+                match_tier(&command.name, &action_match.positions, &query)
+            });
             ranked.push(RankedEntry {
                 tier,
                 source: 2,
@@ -1110,7 +1117,11 @@ impl PickerDelegate for SearchEverywhereDelegate {
                                     match_substrings(&raw_name, &action_query).map(|_| 4)?,
                                 ),
                             };
-                            let length = if action_query.is_empty() { 0 } else { name.len() };
+                            let length = if action_query.is_empty() {
+                                0
+                            } else {
+                                name.len()
+                            };
                             Some((tier, length, ActionMatch { index, positions }))
                         })
                         .collect::<Vec<_>>();
@@ -1546,7 +1557,10 @@ mod tests {
 
     #[test]
     fn test_action_matching_is_contiguous() {
-        assert_eq!(match_substrings("Resume Program", "sum"), Some(vec![2, 3, 4]));
+        assert_eq!(
+            match_substrings("Resume Program", "sum"),
+            Some(vec![2, 3, 4])
+        );
         assert_eq!(match_substrings("Submit Diff Review Comment", "sum"), None);
         assert!(match_substrings("Toggle Git Panel", "git toggle").is_some());
         assert_eq!(match_tier("Resume Program", &[2, 3, 4], "sum"), 3);

@@ -29,7 +29,7 @@ use crate::{
     text_finder::delegate::PopulateProjectSearch,
 };
 
-actions!(text_finder, [ToProjectSearch, Fold, Unfold, ToggleFoldAll]);
+actions!(text_finder, [ToProjectSearch]);
 
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
@@ -260,24 +260,6 @@ impl TextFinder {
         self.open_in_split(workspace::SplitDirection::Down, window, cx);
     }
 
-    fn fold(&mut self, _: &Fold, _window: &mut Window, cx: &mut Context<Self>) {
-        self.picker.update(cx, |picker, cx| {
-            picker.delegate.set_selected_group_collapsed(true, cx);
-        });
-    }
-
-    fn unfold(&mut self, _: &Unfold, _window: &mut Window, cx: &mut Context<Self>) {
-        self.picker.update(cx, |picker, cx| {
-            picker.delegate.set_selected_group_collapsed(false, cx);
-        });
-    }
-
-    fn toggle_fold_all(&mut self, _: &ToggleFoldAll, _window: &mut Window, cx: &mut Context<Self>) {
-        self.picker.update(cx, |picker, cx| {
-            picker.delegate.toggle_all_collapsed(cx);
-        });
-    }
-
     fn open_in_split(
         &mut self,
         direction: workspace::SplitDirection,
@@ -453,6 +435,7 @@ impl TextFinder {
                 cx,
             )
             .with_default_preview_layout(picker::PreviewLayout::Below, window, cx)
+            .with_preview_viewport_size(0.9, 0.7, 0.4)
         });
         let picker_weak = picker.downgrade();
         let picker_focus_handle = picker.focus_handle(cx);
@@ -495,10 +478,16 @@ impl TextFinder {
         let mask_subscription = cx.subscribe_in(
             &include_editor,
             window,
-            |this, _, event: &editor::EditorEvent, window, cx| {
+            |this, include_editor, event: &editor::EditorEvent, window, cx| {
                 if matches!(event, editor::EditorEvent::Edited { .. }) {
-                    this.picker
-                        .update(cx, |picker, cx| picker.refresh(window, cx));
+                    this.picker.update(cx, |picker, cx| {
+                        if !picker.delegate.file_mask_enabled
+                            && !include_editor.read(cx).text(cx).is_empty()
+                        {
+                            picker.delegate.file_mask_enabled = true;
+                        }
+                        picker.refresh(window, cx);
+                    });
                 }
             },
         );

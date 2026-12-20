@@ -413,6 +413,21 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// Whether the footer is drawn under the preview pane instead of between the
+    /// results and the preview when the preview is shown below the results.
+    fn footer_below_preview(&self) -> bool {
+        false
+    }
+
+    /// Renders a header above the preview pane when it is shown below the results.
+    fn render_preview_header(
+        &self,
+        _window: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// Make this non-empty to have an `Actions` menu show up in the footer
     fn actions_menu(
         &self,
@@ -536,6 +551,20 @@ impl<D: PickerDelegate> Picker<D> {
             .is_some();
         if self.preview.is_some() && !has_saved_layout {
             self.set_preview_layout(layout, window, cx);
+        }
+        self
+    }
+
+    /// Sizes the picker as fractions of the window the first time it is used
+    /// with a preview. A size the user has chosen by resizing is kept instead.
+    pub fn with_preview_viewport_size(mut self, width: f32, height: f32, preview: f32) -> Self {
+        if self.shape_loaded_from_persistence || self.preview.is_none() {
+            return self;
+        }
+        if let shape::Shape::HorizontallyCentered(centered) = &mut self.shape {
+            centered.width = shape::RelativeWidth::viewport(width);
+            centered.height = shape::RelativeHeight::viewport(height);
+            centered.preview_size = shape::ViewportFraction::fraction(preview);
         }
         self
     }
