@@ -59,61 +59,33 @@ actions!(
     [ToggleActionsMenu, RemoveSelected, AddToWorkspace,]
 );
 
-pub fn project_initials(name: &str) -> String {
-    let text = name.trim();
-    let leading_word: Vec<char> = text
-        .chars()
-        .skip_while(|character| !character.is_alphabetic())
-        .take_while(|character| character.is_alphanumeric())
-        .collect();
+pub use workspace::welcome::{project_color, project_initials, render_project_badge};
 
-    if let Some((first, rest)) = leading_word.split_first()
-        && let Some(second) = rest.iter().find(|character| character.is_uppercase())
-    {
-        return format!("{first}{second}").to_uppercase();
+fn remote_kind_label(options: &RemoteConnectionOptions) -> &'static str {
+    match options.connection_type() {
+        "ssh" => "SSH",
+        "wsl" => "WSL",
+        "docker" => "Docker",
+        "podman" => "Podman",
+        _ => "Remote",
     }
-
-    for separator in [' ', ',', '-', '_', '.'] {
-        let words: Vec<&str> = text
-            .split(separator)
-            .filter(|word| !word.is_empty())
-            .collect();
-        if words.len() >= 2
-            && let (Some(first), Some(last)) = (
-                words.first().and_then(|word| word.chars().next()),
-                words.last().and_then(|word| word.chars().next()),
-            )
-        {
-            return format!("{first}{last}").to_uppercase();
-        }
-    }
-
-    leading_word
-        .first()
-        .map(|character| character.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string())
 }
 
-fn project_color(name: &str) -> gpui::Hsla {
-    let hash = name.bytes().fold(5381u32, |hash, byte| {
-        hash.wrapping_mul(33) ^ u32::from(byte)
-    });
-    gpui::hsla((hash % 360) as f32 / 360., 0.5, 0.42, 1.)
-}
-
-pub fn render_project_badge(name: &str, size: gpui::Pixels) -> impl IntoElement {
-    div()
-        .flex()
+fn render_remote_tag(options: &RemoteConnectionOptions, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
+    let label = format!("{}: {}", remote_kind_label(options), options.display_name());
+    h_flex()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .size(size)
-        .rounded(px(6.))
-        .bg(project_color(name))
-        .text_color(gpui::white())
-        .text_size(size * 0.45)
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(project_initials(name))
+        .px_1()
+        .rounded_sm()
+        .bg(colors.element_background)
+        .border_1()
+        .border_color(colors.border_variant)
+        .child(
+            Label::new(label)
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
 }
 
 fn path_display_name(path: &Path) -> String {
@@ -901,12 +873,14 @@ impl RecentProjectsDelegate {
         self.workspaces = workspaces;
     }
 
+    #[cfg(test)]
     fn filtered_entries_include_remote_project(&self) -> bool {
         self.filtered_entries
             .iter()
             .any(|entry| self.entry_is_remote_project(entry))
     }
 
+    #[cfg(test)]
     fn entry_is_remote_project(&self, entry: &ProjectPickerEntry) -> bool {
         match entry {
             ProjectPickerEntry::Header(_) => false,
@@ -1273,8 +1247,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                     )
                     .into_any_element();
 
-                let icon = icon_for_remote_connection(folder.connection_options.as_ref());
-                let show_icon = self.filtered_entries_include_remote_project();
+                let remote_options = folder.connection_options.as_ref();
 
                 let tooltip_path: SharedString = path.to_string_lossy().to_string().into();
                 let tooltip_branch = branch.clone();
@@ -1290,27 +1263,48 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2p5()
-                                .when(show_icon, |this| {
-                                    this.child(Icon::new(icon).color(Color::Muted))
-                                })
-                                .when(self.style == ProjectPickerStyle::Popover, |this| {
-                                    this.child(render_project_badge(&name, px(28.)))
-                                })
+                                .py_0p5()
+                                .child(render_project_badge(&name, px(28.)))
                                 .child(
                                     v_flex()
                                         .min_w_0()
+                                        .gap_0p5()
                                         .child(
                                             h_flex()
-                                                .gap_1()
-                                                .child(HighlightedLabel::new(
-                                                    name.to_string(),
-                                                    positions,
-                                                ))
+                                                .gap_1p5()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .child(
+                                                            HighlightedLabel::new(
+                                                                name.to_string(),
+                                                                positions,
+                                                            )
+                                                            .single_line()
+                                                            .truncate(),
+                                                        ),
+                                                )
+                                                .when_some(remote_options, |this, options| {
+                                                    this.child(render_remote_tag(options, cx))
+                                                })
                                                 .when_some(branch, |this, branch| {
                                                     this.child(
-                                                        Label::new(branch)
-                                                            .color(Color::Muted)
-                                                            .truncate(),
+                                                        h_flex()
+                                                            .gap_0p5()
+                                                            .items_center()
+                                                            .child(
+                                                                Icon::new(IconName::GitBranch)
+                                                                    .size(IconSize::XSmall)
+                                                                    .color(Color::Muted),
+                                                            )
+                                                            .child(
+                                                                Label::new(branch)
+                                                                    .size(LabelSize::XSmall)
+                                                                    .color(Color::Muted)
+                                                                    .truncate(),
+                                                            ),
                                                     )
                                                 })
                                                 .when(is_active, |this| {
@@ -1325,7 +1319,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                             this.child(
                                                 Label::new(path.to_string_lossy().to_string())
                                                     .size(LabelSize::Small)
-                                                    .color(Color::Muted),
+                                                    .color(Color::Muted)
+                                                    .truncate(),
                                             )
                                         }),
                                 )
@@ -1358,8 +1353,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                     .map(|p| p.compact().to_string_lossy().to_string())
                     .collect();
                 let tooltip_path: SharedString = ordered_paths.join("\n").into();
-                let icon = icon_for_project_group(key);
-                let show_icon = self.filtered_entries_include_remote_project();
+                let remote_options = key.host();
                 let path_style = self.path_style_for_project_group(key, window, cx);
 
                 let mut path_start_offset = 0;
@@ -1466,19 +1460,47 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2p5()
-                                .when(show_icon, |this| {
-                                    this.child(Icon::new(icon).color(Color::Muted))
-                                })
-                                .when(self.style == ProjectPickerStyle::Popover, |this| {
-                                    this.child(render_project_badge(&avatar_name, px(28.)))
-                                })
-                                .child({
-                                    let mut highlighted = highlighted_match;
-                                    if !self.render_paths {
-                                        highlighted.paths.clear();
-                                    }
-                                    highlighted.render(window, cx)
-                                })
+                                .py_0p5()
+                                .child(render_project_badge(&avatar_name, px(28.)))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            h_flex()
+                                                .gap_1p5()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .child(highlighted_match.match_label),
+                                                )
+                                                .when_some(remote_options, |this, options| {
+                                                    this.child(render_remote_tag(options, cx))
+                                                })
+                                                .when(is_active, |this| {
+                                                    this.child(
+                                                        Icon::new(IconName::Check)
+                                                            .size(IconSize::Small)
+                                                            .color(Color::Accent),
+                                                    )
+                                                }),
+                                        )
+                                        .when(self.render_paths, |this| {
+                                            this.children(
+                                                highlighted_match.paths.into_iter().map(|path| {
+                                                    HighlightedLabel::new(
+                                                        path.text,
+                                                        path.highlight_positions,
+                                                    )
+                                                    .single_line()
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted)
+                                                }),
+                                            )
+                                        }),
+                                )
                                 .tooltip(Tooltip::text(tooltip_path)),
                         )
                         .end_slot(secondary_actions)
@@ -1642,11 +1664,10 @@ impl PickerDelegate for RecentProjectsDelegate {
                     )
                     .into_any_element();
 
-                let icon = icon_for_remote_connection(match location {
+                let remote_options = match location {
                     SerializedWorkspaceLocation::Local => None,
                     SerializedWorkspaceLocation::Remote(options) => Some(options),
-                });
-                let show_icon = self.filtered_entries_include_remote_project();
+                };
 
                 Some(
                     ListItem::new(ix)
@@ -1659,20 +1680,41 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2p5()
+                                .py_0p5()
                                 .flex_grow_1()
-                                .when(show_icon, |this| {
-                                    this.child(Icon::new(icon).color(Color::Muted))
-                                })
-                                .when(self.style == ProjectPickerStyle::Popover, |this| {
-                                    this.child(render_project_badge(&avatar_name, px(28.)))
-                                })
-                                .child({
-                                    let mut highlighted = highlighted_match;
-                                    if !self.render_paths {
-                                        highlighted.paths.clear();
-                                    }
-                                    highlighted.render(window, cx)
-                                })
+                                .child(render_project_badge(&avatar_name, px(28.)))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            h_flex()
+                                                .gap_1p5()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .child(highlighted_match.match_label),
+                                                )
+                                                .when_some(remote_options, |this, options| {
+                                                    this.child(render_remote_tag(options, cx))
+                                                }),
+                                        )
+                                        .when(self.render_paths, |this| {
+                                            this.children(
+                                                highlighted_match.paths.into_iter().map(|path| {
+                                                    HighlightedLabel::new(
+                                                        path.text,
+                                                        path.highlight_positions,
+                                                    )
+                                                    .single_line()
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted)
+                                                }),
+                                            )
+                                        }),
+                                )
                                 .tooltip(move |_, cx| {
                                     Tooltip::with_meta(
                                         primary_confirm_tooltip,
@@ -1774,7 +1816,64 @@ impl PickerDelegate for RecentProjectsDelegate {
         };
 
         if popover_style {
-            return None;
+            let secondary_label = if self.create_new_window {
+                "This Window"
+            } else {
+                "New Window"
+            };
+            return Some(
+                h_flex()
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
+                                    .size(rems_from_px(11_f32)),
+                            )
+                            .child(
+                                Label::new("Open")
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                KeyBinding::for_action_in(
+                                    &menu::SecondaryConfirm,
+                                    &focus_handle,
+                                    cx,
+                                )
+                                .size(rems_from_px(11_f32)),
+                            )
+                            .child(
+                                Label::new(secondary_label)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                KeyBinding::for_action_in(&RemoveSelected, &focus_handle, cx)
+                                    .size(rems_from_px(11_f32)),
+                            )
+                            .child(
+                                Label::new("Remove")
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .into_any_element(),
+            );
         }
 
         let selected_entry = self.filtered_entries.get(self.selected_index);
@@ -2010,6 +2109,7 @@ impl PickerDelegate for RecentProjectsDelegate {
     }
 }
 
+#[cfg(test)]
 fn icon_for_project_group(key: &ProjectGroupKey) -> IconName {
     let host = key.host();
     icon_for_remote_connection(host)
