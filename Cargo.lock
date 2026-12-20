@@ -16260,6 +16260,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fae8ee26b0371a29a77d2b2d6b3ae13aa81def6f9bf1b1b92a32d279a5e709b7"
 
 [[package]]
+name = "run_configurations"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "fs",
+ "gpui",
+ "language",
+ "menu",
+ "paths",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "settings_json",
+ "task",
+ "theme",
+ "ui",
+ "ui_input",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "rust-embed"
 version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19227,6 +19251,7 @@ dependencies = [
  "remote",
  "remote_connection",
  "rpc",
+ "run_configurations",
  "schemars 1.0.4",
  "screen_capture",
  "search_everywhere",
@@ -23418,6 +23443,7 @@ dependencies = [
  "repl",
  "reqwest_client",
  "rope",
+ "run_configurations",
  "sandbox",
  "sandbox_linux",
  "search",

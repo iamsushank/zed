@@ -149,7 +149,7 @@ impl TitleBar {
                     }
                 }
                 for (_, scenario) in debug_scenarios {
-                    let label = scenario.label.clone();
+                    let label = scenario.label;
                     if !labels.contains(&label) {
                         display_labels.insert(label.clone(), label.clone());
                         config_types.insert(label.clone(), RunConfigurationType::Debug);
