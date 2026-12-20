@@ -464,6 +464,18 @@
   //
   // 1. Do not display code lenses.
   //      "code_lens": "off",
+  // Usage, implementation and author hints shown above declarations.
+  "code_vision": {
+    // Whether to show the hints at all.
+    "enabled": true,
+    // Whether to show the number of usages.
+    "usages": true,
+    // Whether to show implementation counts and the gutter markers that
+    // jump between interfaces and their implementations.
+    "implementations": true,
+    // Whether to show the author and date of the last change.
+    "author": true,
+  },
   // 2. Display code lenses from language servers above code elements.
   //      "code_lens": "on",
   // 3. Display code lenses in the code action menu.
