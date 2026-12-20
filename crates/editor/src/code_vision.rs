@@ -902,9 +902,13 @@ fn count_label(count: usize, singular: &str, plural: &str, empty: &str) -> Share
 
 fn build_renderer(line: VisionLine, editor: WeakEntity<Editor>) -> RenderBlock {
     Arc::new(move |cx| {
-        let text_style = &cx.editor_style.text;
-        let font = text_style.font();
-        let font_size = text_style.font_size.to_pixels(cx.window.rem_size()) * 0.9;
+        let font = theme_settings::ThemeSettings::get_global(cx.app).ui_font.clone();
+        let font_size = cx
+            .editor_style
+            .text
+            .font_size
+            .to_pixels(cx.window.rem_size())
+            * 0.85;
         let colors = cx.app.theme().colors();
         let muted = colors
             .editor_code_lens_foreground
