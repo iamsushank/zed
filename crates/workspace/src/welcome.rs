@@ -22,8 +22,8 @@ use settings::{BaseKeymap, DefaultOpenBehavior, FontSize, Settings, update_setti
 use theme::{SystemAppearance, ThemeRegistry};
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, Divider, DividerColor, DropdownMenu, DropdownStyle, HighlightedLabel,
-    KeyBinding, PopoverMenu, Tooltip, prelude::*,
+    ContextMenu, Divider, DividerColor, DropdownMenu, DropdownStyle, HighlightedLabel, KeyBinding,
+    PopoverMenu, Tooltip, prelude::*,
 };
 use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditorEvent, InputField};
 use util::{ResultExt, paths::PathExt};
@@ -107,7 +107,12 @@ pub fn project_color(name: &str) -> Hsla {
 
 pub fn render_project_badge(name: &str, size: gpui::Pixels) -> impl IntoElement {
     let start = project_color(name);
-    let end = gpui::hsla((start.h + 0.06) % 1.0, start.s, (start.l - 0.08).max(0.22), 1.);
+    let end = gpui::hsla(
+        (start.h + 0.06) % 1.0,
+        start.s,
+        (start.l - 0.08).max(0.22),
+        1.,
+    );
     div()
         .flex()
         .flex_none()
@@ -183,8 +188,7 @@ impl WelcomePage {
 
         let search_input = ERASED_EDITOR_FACTORY.get().map(|_| {
             let input = cx.new(|cx| {
-                InputField::new(window, cx, "Search projects")
-                    .start_icon(IconName::MagnifyingGlass)
+                InputField::new(window, cx, "Search projects").start_icon(IconName::MagnifyingGlass)
             });
             let editor = input.read(cx).editor().clone();
             let this = cx.weak_entity();
@@ -460,7 +464,10 @@ impl WelcomePage {
         let Some(recent_workspace) = recent_workspaces.get(workspace_index) else {
             return;
         };
-        let is_local = matches!(recent_workspace.location, SerializedWorkspaceLocation::Local);
+        let is_local = matches!(
+            recent_workspace.location,
+            SerializedWorkspaceLocation::Local
+        );
 
         if is_local {
             let paths = recent_workspace.paths.paths().to_vec();
@@ -480,10 +487,7 @@ impl WelcomePage {
         } else {
             use zed_actions::OpenRecent;
             let create_new_window = explicit_mode.map(|mode| matches!(mode, OpenMode::NewWindow));
-            window.dispatch_action(
-                OpenRecent { create_new_window }.boxed_clone(),
-                cx,
-            );
+            window.dispatch_action(OpenRecent { create_new_window }.boxed_clone(), cx);
         }
     }
 
@@ -825,16 +829,13 @@ impl WelcomePage {
                             }),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .text_size(rems_from_px(12_f32))
-                            .child(
-                                HighlightedLabel::new(
-                                    entry.display_path.clone(),
-                                    entry.path_positions.clone(),
-                                )
-                                .color(Color::Muted),
-                            ),
+                        div().min_w_0().text_size(rems_from_px(12_f32)).child(
+                            HighlightedLabel::new(
+                                entry.display_path.clone(),
+                                entry.path_positions.clone(),
+                            )
+                            .color(Color::Muted),
+                        ),
                     ),
             )
             .child(
@@ -962,9 +963,11 @@ impl WelcomePage {
             .px_6()
             .child(Headline::new("Welcome to One IDE").size(HeadlineSize::Large))
             .child(
-                Label::new("Create a project, open a folder from disk, or get one from version control.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                Label::new(
+                    "Create a project, open a folder from disk, or get one from version control.",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             )
             .child(
                 h_flex()
@@ -1069,10 +1072,7 @@ impl WelcomePage {
             .into_any_element()
     }
 
-    fn render_customize_field(
-        label: &'static str,
-        control: impl IntoElement,
-    ) -> impl IntoElement {
+    fn render_customize_field(label: &'static str, control: impl IntoElement) -> impl IntoElement {
         h_flex()
             .w_full()
             .gap_4()
@@ -1086,7 +1086,11 @@ impl WelcomePage {
             .child(control)
     }
 
-    fn render_customize_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_customize_page(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let fs: Arc<dyn Fs> = <dyn Fs>::global(cx);
 
         let current_theme = cx.theme().name.clone();
@@ -1196,13 +1200,9 @@ impl WelcomePage {
                     )
                     .child(Self::render_customize_field(
                         "Color theme",
-                        DropdownMenu::new(
-                            "welcome-theme-dropdown",
-                            current_theme,
-                            theme_menu,
-                        )
-                        .style(DropdownStyle::Outlined)
-                        .aria_label("Color theme"),
+                        DropdownMenu::new("welcome-theme-dropdown", current_theme, theme_menu)
+                            .style(DropdownStyle::Outlined)
+                            .aria_label("Color theme"),
                     ))
                     .child(Self::render_customize_field(
                         "UI font size",
@@ -1225,13 +1225,9 @@ impl WelcomePage {
                     )
                     .child(Self::render_customize_field(
                         "Keymap",
-                        DropdownMenu::new(
-                            "welcome-keymap-dropdown",
-                            keymap_label,
-                            keymap_menu,
-                        )
-                        .style(DropdownStyle::Outlined)
-                        .aria_label("Keymap"),
+                        DropdownMenu::new("welcome-keymap-dropdown", keymap_label, keymap_menu)
+                            .style(DropdownStyle::Outlined)
+                            .aria_label("Keymap"),
                     )),
             )
             .child(Divider::horizontal().color(DividerColor::BorderVariant))
@@ -1241,7 +1237,11 @@ impl WelcomePage {
                     .cursor_pointer()
                     .text_color(colors.text_accent)
                     .hover(|style| style.underline())
-                    .child(Label::new("All settings…").size(LabelSize::Small).color(Color::Accent))
+                    .child(
+                        Label::new("All settings…")
+                            .size(LabelSize::Small)
+                            .color(Color::Accent),
+                    )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(OpenSettings.boxed_clone(), cx);
                     }),
@@ -1267,13 +1267,7 @@ impl Render for WelcomePage {
             .size_full()
             .bg(cx.theme().colors().editor_background)
             .child(self.render_sidebar(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(content),
-            )
+            .child(v_flex().flex_1().min_w_0().h_full().child(content))
     }
 }
 

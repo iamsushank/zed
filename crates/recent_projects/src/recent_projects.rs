@@ -40,8 +40,8 @@ use workspace::{OpenPathPromptMode, ProjectGroupKey};
 
 use dev_container::{DevContainerContext, find_devcontainer_configs};
 use ui::{
-    ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing,
-    ListSubHeader, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
+    ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, ListSubHeader,
+    PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
 };
 use util::{
     ResultExt,
@@ -1488,8 +1488,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                 }),
                                         )
                                         .when(self.render_paths, |this| {
-                                            this.children(
-                                                highlighted_match.paths.into_iter().map(|path| {
+                                            this.children(highlighted_match.paths.into_iter().map(
+                                                |path| {
                                                     HighlightedLabel::new(
                                                         path.text,
                                                         path.highlight_positions,
@@ -1497,8 +1497,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                     .single_line()
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted)
-                                                }),
-                                            )
+                                                },
+                                            ))
                                         }),
                                 )
                                 .tooltip(Tooltip::text(tooltip_path)),
@@ -1702,8 +1702,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                 }),
                                         )
                                         .when(self.render_paths, |this| {
-                                            this.children(
-                                                highlighted_match.paths.into_iter().map(|path| {
+                                            this.children(highlighted_match.paths.into_iter().map(
+                                                |path| {
                                                     HighlightedLabel::new(
                                                         path.text,
                                                         path.highlight_positions,
@@ -1711,8 +1711,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                     .single_line()
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted)
-                                                }),
-                                            )
+                                                },
+                                            ))
                                         }),
                                 )
                                 .tooltip(move |_, cx| {
@@ -1787,8 +1787,12 @@ impl PickerDelegate for RecentProjectsDelegate {
                         .on_click(move |_, window, cx| clone_repository(window, cx)),
                 )
                 .child(
-                    action_row("remote-development", IconName::Server, "Remote Development…")
-                        .on_click(move |_, window, cx| open_remote(window, cx)),
+                    action_row(
+                        "remote-development",
+                        IconName::Server,
+                        "Remote Development…",
+                    )
+                    .on_click(move |_, window, cx| open_remote(window, cx)),
                 )
                 .child(Divider::horizontal().color(ui::DividerColor::BorderVariant))
                 .into_any_element(),
