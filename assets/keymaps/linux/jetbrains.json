@@ -63,8 +63,8 @@
       "shift-f6": "editor::Rename",
       "ctrl-alt-left": "pane::GoBack",
       "ctrl-alt-right": "pane::GoForward",
-      "alt-f7": "editor::FindAllReferences",
-      "ctrl-alt-f7": "editor::FindAllReferences",
+      "alt-f7": ["editor::FindAllReferences", { "always_open_multibuffer": true, "open_results_in": "picker" }],
+      "ctrl-alt-f7": ["editor::FindAllReferences", { "always_open_multibuffer": true, "open_results_in": "picker" }],
       "ctrl-b": "editor::GoToDefinition", // Conflicts with workspace::ToggleLeftDock
       "ctrl-alt-b": "editor::GoToImplementation", // Conflicts with workspace::ToggleRightDock
       "ctrl-shift-b": "editor::GoToTypeDefinition",

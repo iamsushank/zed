@@ -253,8 +253,11 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     editor::actions::GoToTypeDefinition::default(),
                 ),
                 MenuItem::action(
-                    "Find All References",
-                    editor::actions::FindAllReferences::default(),
+                    "Find Usages",
+                    editor::actions::FindAllReferences {
+                        always_open_multibuffer: true,
+                        open_results_in: Some(settings::OpenResultsIn::Picker),
+                    },
                 ),
                 MenuItem::action("Show Incoming Calls", call_hierarchy::ShowIncomingCalls),
                 MenuItem::action("Show Outgoing Calls", call_hierarchy::ShowOutgoingCalls),

@@ -570,7 +570,7 @@
       "f12": "editor::GoToDefinition",
       "alt-f12": "editor::GoToDefinitionSplit",
       "ctrl-f12": "editor::GoToImplementation",
-      "shift-alt-f12": "editor::FindAllReferences",
+      "shift-alt-f12": ["editor::FindAllReferences", { "always_open_multibuffer": true, "open_results_in": "picker" }],
       "ctrl-k ctrl-h": "call_hierarchy::ShowIncomingCalls",
       "ctrl-shift-\\": "editor::MoveToEnclosingBracket",
       "ctrl-shift-[": "editor::Fold",

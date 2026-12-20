@@ -127,7 +127,7 @@ fn register(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<
     editor
         .register_action(move |action: &FindAllReferences, window, cx| {
             handle_nav_action(
-                action.open_results_in,
+                action.open_results_in.or(Some(OpenResultsIn::Picker)),
                 LspPickerKind::References,
                 &handle,
                 window,
@@ -1531,6 +1531,56 @@ mod tests {
         assert!(
             active_picker(&mut cx).is_some(),
             "declaration should open the picker when lsp_results_location is picker"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_find_all_references_defaults_to_picker(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut cx = rust_cx(
+            lsp::ServerCapabilities {
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.update(|_window, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|settings, cx| {
+                settings.update_user_settings(cx, |settings| {
+                    settings.editor.lsp_results_location = Some(OpenResultsIn::MultiBuffer);
+                });
+            });
+        });
+        cx.set_state(SOURCE);
+        cx.lsp
+            .set_request_handler::<lsp::request::References, _, _>(async move |params, _| {
+                let uri = params.text_document_position.text_document.uri;
+                Ok(Some(references(uri, &[(1, 8, 11), (2, 14, 17)])))
+            });
+
+        cx.dispatch_action(FindAllReferences::default());
+        assert!(
+            active_picker(&mut cx).is_some(),
+            "FindAllReferences with no override should open the Find Usages popup"
+        );
+
+        let workspace = cx.workspace.clone();
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.hide_modal(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(active_picker(&mut cx).is_none());
+
+        cx.dispatch_action(FindAllReferences {
+            always_open_multibuffer: true,
+            open_results_in: Some(OpenResultsIn::MultiBuffer),
+        });
+        assert!(
+            active_picker(&mut cx).is_none(),
+            "explicit multi_buffer override should bypass the popup"
         );
     }
 
