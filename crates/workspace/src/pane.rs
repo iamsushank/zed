@@ -517,6 +517,19 @@ pub struct TagStackEntry {
     pub target: NavigationEntry,
 }
 
+pub struct EmptyPaneHint {
+    pub label: SharedString,
+    pub action: Option<Box<dyn Fn() -> Box<dyn Action> + Send + Sync>>,
+}
+
+struct EmptyPaneHints(Vec<EmptyPaneHint>);
+
+impl gpui::Global for EmptyPaneHints {}
+
+pub fn set_empty_pane_hints(hints: Vec<EmptyPaneHint>, cx: &mut App) {
+    cx.set_global(EmptyPaneHints(hints));
+}
+
 #[derive(Clone)]
 pub struct DraggedTab {
     pub pane: Entity<Pane>,
@@ -540,6 +553,53 @@ enum PinOperation {
 }
 
 impl Pane {
+    fn render_empty_pane_hints(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
+        let hints = cx.try_global::<EmptyPaneHints>()?;
+        if hints.0.is_empty() {
+            return None;
+        }
+        let rows: Vec<AnyElement> = hints
+            .0
+            .iter()
+            .enumerate()
+            .map(|(ix, hint)| {
+                let action = hint.action.as_ref().map(|factory| factory());
+                let keybinding = action.as_ref().and_then(|action| {
+                    let binding =
+                        ui::KeyBinding::for_action_in(action.as_ref(), &self.focus_handle, cx);
+                    binding.has_binding(window).then_some(binding)
+                });
+                let click_action = action;
+                h_flex()
+                    .id(("empty-pane-hint", ix))
+                    .gap_2()
+                    .items_center()
+                    .rounded_sm()
+                    .px_1()
+                    .py_0p5()
+                    .when_some(click_action, |this, action| {
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(action.boxed_clone(), cx);
+                            })
+                    })
+                    .child(Label::new(hint.label.clone()).color(Color::Muted))
+                    .when_some(keybinding, |this, binding| this.child(binding))
+                    .into_any_element()
+            })
+            .collect();
+
+        Some(
+            v_flex().gap_1p5().items_start().children(rows).child(
+                div()
+                    .px_1()
+                    .py_0p5()
+                    .child(Label::new("Drop files here to open them").color(Color::Muted)),
+            ),
+        )
+    }
+
     pub fn new(
         workspace: WeakEntity<Workspace>,
         project: Entity<Project>,
@@ -4647,7 +4707,11 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder
+                                if has_worktrees {
+                                    placeholder.children(self.render_empty_pane_hints(window, cx))
+                                } else {
+                                    placeholder
+                                }
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

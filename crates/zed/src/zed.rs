@@ -200,6 +200,40 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &RestoreBanner, cx| title_bar::restore_banner(cx));
 
+    workspace::set_empty_pane_hints(
+        vec![
+            workspace::EmptyPaneHint {
+                label: "Search Everywhere".into(),
+                action: Some(Box::new(|| {
+                    search_everywhere::Toggle.boxed_clone()
+                })),
+            },
+            workspace::EmptyPaneHint {
+                label: "Project".into(),
+                action: Some(Box::new(|| {
+                    zed_actions::project_panel::ToggleFocus.boxed_clone()
+                })),
+            },
+            workspace::EmptyPaneHint {
+                label: "Go to File".into(),
+                action: Some(Box::new(|| {
+                    zed_actions::file_finder::Toggle::default().boxed_clone()
+                })),
+            },
+            workspace::EmptyPaneHint {
+                label: "Recent Files".into(),
+                action: Some(Box::new(|| {
+                    zed_actions::file_finder::Toggle::default().boxed_clone()
+                })),
+            },
+            workspace::EmptyPaneHint {
+                label: "Navigation Bar".into(),
+                action: None,
+            },
+        ],
+        cx,
+    );
+
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
         move |flag, cx| {
