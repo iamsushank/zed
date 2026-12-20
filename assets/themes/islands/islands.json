@@ -211,11 +211,11 @@
           },
           "constant": {
             "color": "#871094ff",
-            "font_style": null,
+            "font_style": "italic",
             "font_weight": null
           },
           "constructor": {
-            "color": "#007083ff",
+            "color": "#000000ff",
             "font_style": null,
             "font_weight": null
           },
@@ -235,7 +235,7 @@
             "font_weight": 700
           },
           "enum": {
-            "color": "#007083ff",
+            "color": "#000000ff",
             "font_style": null,
             "font_weight": null
           },
@@ -385,7 +385,7 @@
             "font_weight": 700
           },
           "type": {
-            "color": "#007083ff",
+            "color": "#000000ff",
             "font_style": null,
             "font_weight": null
           },
@@ -416,6 +416,121 @@
           },
           "diff.minus": {
             "color": "#c54e58ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "constant.builtin": {
+            "color": "#000080ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.builtin": {
+            "color": "#000080ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.call": {
+            "color": "#080808ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.method.call": {
+            "color": "#080808ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.decorator": {
+            "color": "#9e880dff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.predefined": {
+            "color": "#b200b2ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.doc": {
+            "color": "#067d17ff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "type.builtin": {
+            "color": "#000080ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.go": {
+            "color": "#007083ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "namespace.go": {
+            "color": "#526a25ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.call.go": {
+            "color": "#7d5d26ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.rust": {
+            "color": "#a04908ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.enum.rust": {
+            "color": "#a04908ff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "type.trait.rust": {
+            "color": "#835ddaff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.parameter.rust": {
+            "color": "#007e8aff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "namespace.rust": {
+            "color": "#835ddaff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "variant.rust": {
+            "color": "#0e7fc5ff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "variable.special.rust": {
+            "color": "#1c5dfeff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.macro.rust": {
+            "color": "#c27203ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "lifetime.rust": {
+            "color": "#007e8aff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "property.static": {
+            "color": "#871094ff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "constant.python": {
+            "color": "#871094ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.fstring": {
+            "color": "#067d17ff",
             "font_style": null,
             "font_weight": null
           }
@@ -625,16 +740,16 @@
           },
           "comment.doc": {
             "color": "#5f826bff",
-            "font_style": null,
+            "font_style": "italic",
             "font_weight": null
           },
           "constant": {
             "color": "#c77dbbff",
-            "font_style": null,
+            "font_style": "italic",
             "font_weight": null
           },
           "constructor": {
-            "color": "#6bb7c8ff",
+            "color": "#bcbec4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -654,7 +769,7 @@
             "font_weight": 700
           },
           "enum": {
-            "color": "#6bb7c8ff",
+            "color": "#bcbec4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -804,7 +919,7 @@
             "font_weight": 700
           },
           "type": {
-            "color": "#6bb7c8ff",
+            "color": "#bcbec4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -835,6 +950,121 @@
           },
           "diff.minus": {
             "color": "#f57e84ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "constant.builtin": {
+            "color": "#8888c6ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.builtin": {
+            "color": "#8888c6ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.call": {
+            "color": "#bcbec4ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.method.call": {
+            "color": "#bcbec4ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.decorator": {
+            "color": "#b3ae60ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.predefined": {
+            "color": "#b200b2ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.doc": {
+            "color": "#5f826bff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "type.builtin": {
+            "color": "#8888c6ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.go": {
+            "color": "#6bb7c8ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "namespace.go": {
+            "color": "#a9bb75ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.call.go": {
+            "color": "#bda77aff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.rust": {
+            "color": "#86985dff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.enum.rust": {
+            "color": "#86985dff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "type.trait.rust": {
+            "color": "#8d91dcff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "type.parameter.rust": {
+            "color": "#20999dff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "namespace.rust": {
+            "color": "#8d91dcff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "variant.rust": {
+            "color": "#6da1abff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "variable.special.rust": {
+            "color": "#d98eb3ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "function.macro.rust": {
+            "color": "#4eade5ff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "lifetime.rust": {
+            "color": "#20999dff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "property.static": {
+            "color": "#c77dbbff",
+            "font_style": "italic",
+            "font_weight": null
+          },
+          "constant.python": {
+            "color": "#c77dbbff",
+            "font_style": null,
+            "font_weight": null
+          },
+          "string.fstring": {
+            "color": "#a5c261ff",
             "font_style": null,
             "font_weight": null
           }
