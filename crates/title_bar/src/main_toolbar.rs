@@ -213,8 +213,7 @@ impl TitleBar {
                 }))
             })
             .trigger_with_tooltip(
-                IconButton::new("main-toolbar-more", IconName::Ellipsis)
-                    .icon_size(IconSize::Small),
+                IconButton::new("main-toolbar-more", IconName::Ellipsis).icon_size(IconSize::Small),
                 Tooltip::text("More Actions"),
             )
             .anchor(gpui::Anchor::TopRight)

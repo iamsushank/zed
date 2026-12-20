@@ -3992,6 +3992,7 @@ impl SettingsWindow {
             .id("settings-category-landing")
             .size_full()
             .gap_3()
+            .px_6()
             .pt_4()
             .child(Label::new(category.title).size(LabelSize::Large))
             .child(Label::new(category_description(category.title)).color(Color::Muted))
@@ -4915,6 +4916,7 @@ impl Render for SettingsWindow {
                         .justify_end()
                         .border_t_1()
                         .border_color(cx.theme().colors().border)
+                        .bg(cx.theme().colors().panel_background)
                         .child(
                             Button::new("settings-cancel", "Cancel")
                                 .style(ButtonStyle::Outlined)
