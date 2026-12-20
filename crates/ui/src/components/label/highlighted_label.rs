@@ -11,6 +11,7 @@ pub struct HighlightedLabel {
     base: LabelLike,
     label: SharedString,
     highlight_indices: Vec<usize>,
+    boxed_highlights: bool,
 }
 
 impl HighlightedLabel {
@@ -35,6 +36,7 @@ impl HighlightedLabel {
             base: LabelLike::new(),
             label,
             highlight_indices,
+            boxed_highlights: false,
         }
     }
 
@@ -62,7 +64,15 @@ impl HighlightedLabel {
             base: LabelLike::new(),
             label,
             highlight_indices,
+            boxed_highlights: false,
         }
+    }
+
+    /// Draws a filled background behind the highlighted characters instead of
+    /// coloring them.
+    pub fn boxed_highlights(mut self) -> Self {
+        self.boxed_highlights = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -218,16 +228,19 @@ pub fn highlight_ranges(
 
 impl RenderOnce for HighlightedLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let highlight_color = cx.theme().colors().text_accent;
-
-        let highlights = highlight_ranges(
-            &self.label,
-            &self.highlight_indices,
+        let highlight_style = if self.boxed_highlights {
             HighlightStyle {
-                color: Some(highlight_color),
+                background_color: Some(cx.theme().colors().search_match_background),
                 ..Default::default()
-            },
-        );
+            }
+        } else {
+            HighlightStyle {
+                color: Some(cx.theme().colors().text_accent),
+                ..Default::default()
+            }
+        };
+
+        let highlights = highlight_ranges(&self.label, &self.highlight_indices, highlight_style);
 
         let mut text_style = window.text_style();
         text_style.color = self.base.color.color(cx);

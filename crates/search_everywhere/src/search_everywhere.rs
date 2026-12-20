@@ -51,7 +51,8 @@ actions!(
     ]
 );
 
-const ALL_TAB_GROUP_LIMIT: usize = 5;
+const ALL_TAB_GROUP_LIMIT: usize = 10;
+const ALL_TAB_TOTAL_LIMIT: usize = 40;
 const TAB_LIMIT: usize = 100;
 const RECENT_FILES_LIMIT: usize = 15;
 const POPUP_WIDTH_PX: f32 = 670.;
@@ -123,7 +124,7 @@ impl SearchTab {
     }
 
     fn includes_text(self) -> bool {
-        self == SearchTab::Text
+        matches!(self, SearchTab::All | SearchTab::Text)
     }
 }
 
@@ -246,9 +247,12 @@ impl SearchEverywhere {
             .into_iter()
             .filter(|action| !filter.is_some_and(|filter| filter.is_hidden(&**action)))
             .map(|action| ActionCommand {
-                name: SharedString::from(humanize_action_name(action.name())),
+                name: SharedString::default(),
+                category: None,
+                raw_name: SharedString::from(humanize_action_name(action.name())),
                 action,
             })
+            .map(ActionCommand::with_display_parts)
             .collect::<Vec<_>>();
         actions.sort_by(|left, right| left.name.cmp(&right.name));
 
@@ -265,6 +269,7 @@ impl SearchEverywhere {
             selected_index: 0,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             include_non_project: false,
+            query: String::new(),
         };
 
         let picker = cx.new(|cx| {
@@ -303,7 +308,115 @@ fn select_tab(
 
 struct ActionCommand {
     name: SharedString,
+    category: Option<SharedString>,
+    raw_name: SharedString,
     action: Box<dyn Action>,
+}
+
+fn title_case(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl ActionCommand {
+    fn with_display_parts(mut self) -> Self {
+        let (name, category) = match self.raw_name.split_once(": ") {
+            Some((namespace, rest)) => {
+                let namespace = title_case(namespace);
+                let name = if rest.split_whitespace().count() == 1 {
+                    format!("{} {namespace}", title_case(rest))
+                } else {
+                    title_case(rest)
+                };
+                (name, Some(SharedString::from(namespace)))
+            }
+            None => (title_case(&self.raw_name), None),
+        };
+        self.name = SharedString::from(name);
+        self.category = category;
+        self
+    }
+}
+
+fn lowercase_characters(text: &str) -> Vec<(usize, char)> {
+    text.char_indices()
+        .map(|(offset, character)| (offset, character.to_lowercase().next().unwrap_or(character)))
+        .collect()
+}
+
+fn find_contiguous(haystack: &[(usize, char)], needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    (0..=haystack.len() - needle.len()).find(|start| {
+        haystack[*start..*start + needle.len()]
+            .iter()
+            .map(|(_, character)| character)
+            .eq(needle.iter())
+    })
+}
+
+fn positions_for_range(text: &str, haystack: &[(usize, char)], start: usize, length: usize) -> Vec<usize> {
+    haystack
+        .iter()
+        .skip(start)
+        .take(length)
+        .map(|(offset, _)| *offset)
+        .filter(|offset| text.is_char_boundary(*offset))
+        .collect()
+}
+
+/// Matches whole-query substrings first, then every query word as a substring,
+/// so that "sum" does not match "submit" the way a subsequence match would.
+fn match_substrings(text: &str, query: &str) -> Option<Vec<usize>> {
+    let haystack = lowercase_characters(text);
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    let needle = query.chars().collect::<Vec<_>>();
+    if let Some(start) = find_contiguous(&haystack, &needle) {
+        return Some(positions_for_range(text, &haystack, start, needle.len()));
+    }
+    let mut positions = Vec::new();
+    for word in query.split_whitespace() {
+        let word_characters = word.chars().collect::<Vec<_>>();
+        let start = find_contiguous(&haystack, &word_characters)?;
+        positions.extend(positions_for_range(text, &haystack, start, word_characters.len()));
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    Some(positions)
+}
+
+/// Lower is better: exact, prefix, word start, other substring, anything else.
+fn match_tier(text: &str, positions: &[usize], query: &str) -> u8 {
+    let query = query.trim();
+    if query.is_empty() {
+        return 0;
+    }
+    if text.eq_ignore_ascii_case(query) {
+        return 0;
+    }
+    match positions.first() {
+        Some(0) => 1,
+        Some(first) => {
+            let preceded_by_boundary = text
+                .get(..*first)
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|character| !character.is_alphanumeric());
+            if preceded_by_boundary { 2 } else { 3 }
+        }
+        None => 4,
+    }
 }
 
 struct FileEntry {
@@ -324,6 +437,12 @@ struct SymbolEntry {
 struct ActionEntry {
     index: usize,
     positions: Vec<usize>,
+}
+
+struct RankedEntry {
+    tier: u8,
+    source: u8,
+    entry: Entry,
 }
 
 struct TextEntry {
@@ -356,6 +475,7 @@ pub struct SearchEverywhereDelegate {
     selected_index: usize,
     cancel_flag: Arc<AtomicBool>,
     include_non_project: bool,
+    query: String,
 }
 
 struct FileMatches {
@@ -427,13 +547,17 @@ impl SearchEverywhereDelegate {
         if query.is_empty() {
             let project = self.project.read(cx);
             let entries = self
-                .recent_files
+                .current_path
                 .iter()
+                .chain(
+                    self.recent_files
+                        .iter()
+                        .filter(|project_path| self.current_path.as_ref() != Some(*project_path)),
+                )
                 .filter(|project_path| {
-                    self.current_path.as_ref() != Some(*project_path)
-                        && project
-                            .worktree_for_id(project_path.worktree_id, cx)
-                            .is_some()
+                    project
+                        .worktree_for_id(project_path.worktree_id, cx)
+                        .is_some()
                 })
                 .take(limit)
                 .map(|project_path| {
@@ -554,42 +678,68 @@ impl SearchEverywhereDelegate {
         texts: Vec<TextEntry>,
         cx: &mut Context<Picker<Self>>,
     ) {
-        let with_headers = self.tab == SearchTab::All;
-        let mut entries = Vec::new();
+        let flat_ranking = self.tab == SearchTab::All;
+        let query = self.query.clone();
+        let mut ranked = Vec::new();
 
-        if !files.is_empty() {
-            if with_headers {
-                entries.push(Entry::Header("Files"));
-            }
-            entries.extend(files.into_iter().map(Entry::File));
+        let recent_files_only = flat_ranking && query.is_empty();
+        for file in files {
+            let positions = file.file_name_positions.clone();
+            ranked.push(RankedEntry {
+                tier: match_tier(&file.file_name, &positions, &query),
+                source: 1,
+                entry: Entry::File(file),
+            });
         }
-        if !symbols.is_empty() {
-            if with_headers {
-                entries.push(Entry::Header("Symbols"));
-            }
-            for symbol_match in symbols {
-                let location = self.symbol_location(&symbol_match.symbol, cx);
-                entries.push(Entry::Symbol(SymbolEntry {
-                    text: symbol_match.symbol.label.text.clone(),
+        for symbol_match in symbols {
+            let location = self.symbol_location(&symbol_match.symbol, cx);
+            let text = symbol_match.symbol.label.text.clone();
+            let tier = match_tier(&text, &symbol_match.positions, &query);
+            ranked.push(RankedEntry {
+                tier,
+                source: 0,
+                entry: Entry::Symbol(SymbolEntry {
+                    text,
                     symbol: symbol_match.symbol,
                     positions: symbol_match.positions,
                     location,
-                }));
-            }
+                }),
+            });
         }
-        if !actions.is_empty() {
-            if with_headers {
-                entries.push(Entry::Header("Actions"));
-            }
-            entries.extend(actions.into_iter().map(|action_match| {
-                Entry::Action(ActionEntry {
+        for action_match in actions {
+            let tier = self
+                .actions
+                .get(action_match.index)
+                .map_or(4, |command| {
+                    match_tier(&command.name, &action_match.positions, &query)
+                });
+            ranked.push(RankedEntry {
+                tier,
+                source: 2,
+                entry: Entry::Action(ActionEntry {
                     index: action_match.index,
                     positions: action_match.positions,
-                })
-            }));
+                }),
+            });
+        }
+        for text in texts {
+            ranked.push(RankedEntry {
+                tier: u8::MAX,
+                source: 3,
+                entry: Entry::Text(text),
+            });
         }
 
-        entries.extend(texts.into_iter().map(Entry::Text));
+        if flat_ranking {
+            ranked.sort_by_key(|ranked| (ranked.tier, ranked.source));
+            ranked.truncate(ALL_TAB_TOTAL_LIMIT);
+        }
+
+        let mut entries = Vec::with_capacity(ranked.len() + 1);
+        if recent_files_only && !ranked.is_empty() {
+            entries.push(Entry::Header("Recent Files"));
+        }
+        entries.extend(ranked.into_iter().map(|ranked| ranked.entry));
 
         self.selected_index = Self::first_selectable_index(&entries);
         self.entries = entries;
@@ -604,13 +754,24 @@ impl SearchEverywhereDelegate {
             .flex_none()
             .items_center()
             .children(SearchTab::ORDER.into_iter().map(|tab| {
-                Button::new(("search-everywhere-tab", tab.position()), tab.label())
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::Compact)
-                    .toggle_state(tab == self.tab)
-                    .on_click(cx.listener(move |picker, _, window, cx| {
-                        select_tab(picker, tab, window, cx);
-                    }))
+                let selected = tab == self.tab;
+                div()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if selected {
+                        cx.theme().colors().border_focused
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(
+                        Button::new(("search-everywhere-tab", tab.position()), tab.label())
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .toggle_state(selected)
+                            .on_click(cx.listener(move |picker, _, window, cx| {
+                                select_tab(picker, tab, window, cx);
+                            })),
+                    )
             }))
             .child(div().flex_1())
             .child(
@@ -641,6 +802,7 @@ impl SearchEverywhereDelegate {
     fn search_text(
         &self,
         query: &str,
+        limit: usize,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Task<Vec<TextEntry>>> {
         let search_query = SearchQuery::text(
@@ -671,7 +833,7 @@ impl SearchEverywhereDelegate {
         Some(cx.spawn(async move |_, cx| {
             let _search_task = results.task_handle;
             let mut entries = Vec::new();
-            while entries.len() < TAB_LIMIT {
+            while entries.len() < limit {
                 let Ok(result) = results.rx.recv().await else {
                     break;
                 };
@@ -736,7 +898,7 @@ impl SearchEverywhereDelegate {
                     entries.extend(found);
                 }
             }
-            entries.truncate(TAB_LIMIT);
+            entries.truncate(limit);
             entries
         }))
     }
@@ -808,14 +970,20 @@ impl PickerDelegate for SearchEverywhereDelegate {
     ) -> Task<()> {
         let tab = self.tab;
         let query = query.trim().to_string();
+        self.query = query.clone();
         let limit = if tab == SearchTab::All {
             ALL_TAB_GROUP_LIMIT
         } else {
             TAB_LIMIT
         };
+        let file_limit = if query.is_empty() {
+            RECENT_FILES_LIMIT
+        } else {
+            limit
+        };
 
         let files_task = if tab.includes_files() {
-            self.search_files(&query, limit, cx)
+            self.search_files(&query, file_limit, cx)
         } else {
             Task::ready(FileMatches {
                 entries: Vec::new(),
@@ -834,7 +1002,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         });
 
         let text_task = (tab.includes_text() && !query.is_empty())
-            .then(|| self.search_text(&query, cx))
+            .then(|| self.search_text(&query, limit, cx))
             .flatten();
         let include_non_project = self.include_non_project;
 
@@ -844,7 +1012,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             self.actions
                 .iter()
                 .enumerate()
-                .map(|(index, command)| StringMatchCandidate::new(index, command.name.clone()))
+                .map(|(index, command)| (index, command.name.clone(), command.raw_name.clone()))
                 .collect::<Vec<_>>()
         });
         let action_query = normalize_action_query(&query);
@@ -891,7 +1059,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     max_results: MaxResults::limit::<100>(),
                     ..Default::default()
                 },
-                executor.clone(),
+                executor,
             )
             .await;
             let mut symbol_matches = symbol_matches
@@ -928,23 +1096,31 @@ impl PickerDelegate for SearchEverywhereDelegate {
             symbol_matches.truncate(limit);
 
             let action_matches = match action_candidates {
-                Some(candidates) => match_strings_async(
-                    Arc::new(candidates),
-                    &action_query,
-                    StringMatchOptions {
-                        max_results: MaxResults::limit::<10_000>(),
-                        ..Default::default()
-                    },
-                    executor,
-                )
-                .await
-                .into_iter()
-                .take(limit)
-                .map(|string_match| ActionMatch {
-                    index: string_match.candidate_id,
-                    positions: string_match.positions,
-                })
-                .collect(),
+                Some(candidates) => {
+                    let mut matches = candidates
+                        .into_iter()
+                        .filter_map(|(index, name, raw_name)| {
+                            let (positions, tier) = match match_substrings(&name, &action_query) {
+                                Some(positions) => {
+                                    let tier = match_tier(&name, &positions, &action_query);
+                                    (positions, tier)
+                                }
+                                None => (
+                                    Vec::new(),
+                                    match_substrings(&raw_name, &action_query).map(|_| 4)?,
+                                ),
+                            };
+                            let length = if action_query.is_empty() { 0 } else { name.len() };
+                            Some((tier, length, ActionMatch { index, positions }))
+                        })
+                        .collect::<Vec<_>>();
+                    matches.sort_by_key(|(tier, length, _)| (*tier, *length));
+                    matches
+                        .into_iter()
+                        .take(limit)
+                        .map(|(_, _, action_match)| action_match)
+                        .collect()
+                }
                 None => Vec::new(),
             };
 
@@ -1054,9 +1230,20 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     h_flex()
                         .h_9()
                         .px_2p5()
+                        .gap_2()
                         .flex_none()
                         .overflow_hidden()
-                        .child(div().flex_1().child(editor.render(window, cx))),
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().child(editor.render(window, cx)))
+                        .child(
+                            Label::new("Type / to see commands")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .child(Divider::horizontal()),
         )
@@ -1118,6 +1305,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         text.line_text.clone(),
                         (text.match_range.start..text.match_range.end).collect(),
                     )
+                    .boxed_highlights()
                     .truncate(),
                     Label::new(text.location.clone())
                         .size(LabelSize::Small)
@@ -1163,6 +1351,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     selected,
                     icon,
                     HighlightedLabel::new(file.file_name.clone(), file.file_name_positions.clone())
+                        .boxed_highlights()
                         .color(file_color)
                         .truncate(),
                     HighlightedLabel::new(file.directory.clone(), file.directory_positions.clone())
@@ -1187,7 +1376,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     ix,
                     selected,
                     Icon::new(icon_name),
-                    HighlightedLabel::new(symbol.text.clone(), symbol.positions.clone()).truncate(),
+                    HighlightedLabel::new(symbol.text.clone(), symbol.positions.clone())
+                        .boxed_highlights()
+                        .truncate(),
                     Label::new(secondary)
                         .size(LabelSize::Small)
                         .color(Color::Muted)
@@ -1200,9 +1391,22 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     ix,
                     selected,
                     Icon::new(IconName::BoltOutlined),
-                    HighlightedLabel::new(command.name.clone(), action.positions.clone())
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            HighlightedLabel::new(command.name.clone(), action.positions.clone())
+                                .boxed_highlights()
+                                .truncate(),
+                        )
+                        .child(KeyBinding::for_action_in(
+                            &*command.action,
+                            &self.previous_focus_handle,
+                            cx,
+                        )),
+                    Label::new(command.category.clone().unwrap_or_default())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
                         .truncate(),
-                    KeyBinding::for_action_in(&*command.action, &self.previous_focus_handle, cx),
                 ))
             }
         }
@@ -1310,10 +1514,43 @@ mod tests {
                     .delegate
                     .actions
                     .get(action.index)
-                    .is_some_and(|command| command.name == "menu: cancel"),
+                    .is_some_and(|command| command.name == "Cancel Menu"),
                 _ => false,
             });
-            assert!(found, "expected `menu: cancel` in the actions list");
+            assert!(found, "expected `Cancel Menu` in the actions list");
         });
+    }
+
+    #[test]
+    fn test_action_names_are_humanised() {
+        let command = ActionCommand {
+            name: SharedString::default(),
+            category: None,
+            raw_name: "git panel: toggle".into(),
+            action: Box::new(Toggle),
+        }
+        .with_display_parts();
+        assert_eq!(command.name, "Toggle Git Panel");
+        assert_eq!(command.category.as_deref(), Some("Git Panel"));
+
+        let command = ActionCommand {
+            name: SharedString::default(),
+            category: None,
+            raw_name: "editor: submit diff review comment".into(),
+            action: Box::new(Toggle),
+        }
+        .with_display_parts();
+        assert_eq!(command.name, "Submit Diff Review Comment");
+        assert_eq!(command.category.as_deref(), Some("Editor"));
+    }
+
+    #[test]
+    fn test_action_matching_is_contiguous() {
+        assert_eq!(match_substrings("Resume Program", "sum"), Some(vec![2, 3, 4]));
+        assert_eq!(match_substrings("Submit Diff Review Comment", "sum"), None);
+        assert!(match_substrings("Toggle Git Panel", "git toggle").is_some());
+        assert_eq!(match_tier("Resume Program", &[2, 3, 4], "sum"), 3);
+        assert_eq!(match_tier("Sum Values", &[0, 1, 2], "sum"), 1);
+        assert_eq!(match_tier("Super Sum", &[6, 7, 8], "sum"), 2);
     }
 }
