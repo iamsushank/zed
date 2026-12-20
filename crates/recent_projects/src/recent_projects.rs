@@ -40,7 +40,7 @@ use workspace::{OpenPathPromptMode, ProjectGroupKey};
 
 use dev_container::{DevContainerContext, find_devcontainer_configs};
 use ui::{
-    ButtonLike, ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing,
+    ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing,
     ListSubHeader, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
 };
 use util::{
@@ -58,6 +58,69 @@ actions!(
     recent_projects,
     [ToggleActionsMenu, RemoveSelected, AddToWorkspace,]
 );
+
+pub fn project_initials(name: &str) -> String {
+    let text = name.trim();
+    let leading_word: Vec<char> = text
+        .chars()
+        .skip_while(|character| !character.is_alphabetic())
+        .take_while(|character| character.is_alphanumeric())
+        .collect();
+
+    if let Some((first, rest)) = leading_word.split_first()
+        && let Some(second) = rest.iter().find(|character| character.is_uppercase())
+    {
+        return format!("{first}{second}").to_uppercase();
+    }
+
+    for separator in [' ', ',', '-', '_', '.'] {
+        let words: Vec<&str> = text
+            .split(separator)
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.len() >= 2
+            && let (Some(first), Some(last)) = (
+                words.first().and_then(|word| word.chars().next()),
+                words.last().and_then(|word| word.chars().next()),
+            )
+        {
+            return format!("{first}{last}").to_uppercase();
+        }
+    }
+
+    leading_word
+        .first()
+        .map(|character| character.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn project_color(name: &str) -> gpui::Hsla {
+    let hash = name.bytes().fold(5381u32, |hash, byte| {
+        hash.wrapping_mul(33) ^ u32::from(byte)
+    });
+    gpui::hsla((hash % 360) as f32 / 360., 0.5, 0.42, 1.)
+}
+
+pub fn render_project_badge(name: &str, size: gpui::Pixels) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(size)
+        .rounded(px(6.))
+        .bg(project_color(name))
+        .text_color(gpui::white())
+        .text_size(size * 0.45)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(project_initials(name))
+}
+
+fn path_display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
 
 #[derive(Clone, Debug)]
 struct OpenFolderEntry {
@@ -817,7 +880,7 @@ impl RecentProjectsDelegate {
         window_project_groups: Vec<ProjectGroupKey>,
         style: ProjectPickerStyle,
     ) -> Self {
-        let render_paths = style == ProjectPickerStyle::Modal;
+        let render_paths = true;
         Self {
             workspace,
             open_folders,
@@ -996,7 +1059,11 @@ impl PickerDelegate for RecentProjectsDelegate {
         };
 
         if has_projects_to_show {
-            entries.push(ProjectPickerEntry::Header("This Window".into()));
+            let title = match self.style {
+                ProjectPickerStyle::Popover => "Open Projects",
+                ProjectPickerStyle::Modal => "This Window",
+            };
+            entries.push(ProjectPickerEntry::Header(title.into()));
 
             if is_empty_query {
                 for id in 0..self.window_project_groups.len() {
@@ -1177,7 +1244,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                 let is_active = folder.is_active;
                 let worktree_id = folder.worktree_id;
                 let positions = positions.clone();
-                let show_path = self.style == ProjectPickerStyle::Modal;
+                let show_path = true;
 
                 let secondary_actions = h_flex()
                     .gap_1()
@@ -1225,6 +1292,9 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .gap_2p5()
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
+                                })
+                                .when(self.style == ProjectPickerStyle::Popover, |this| {
+                                    this.child(render_project_badge(&name, px(28.)))
                                 })
                                 .child(
                                     v_flex()
@@ -1315,6 +1385,11 @@ impl PickerDelegate for RecentProjectsDelegate {
                     active: is_active,
                 };
 
+                let avatar_name = paths
+                    .ordered_paths()
+                    .next()
+                    .map(|path| path_display_name(path))
+                    .unwrap_or_default();
                 let project_group_key = key.clone();
                 let is_local = key.host().is_none();
                 let has_multiple_groups = self.window_project_groups.len() >= 2;
@@ -1394,6 +1469,9 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
                                 })
+                                .when(self.style == ProjectPickerStyle::Popover, |this| {
+                                    this.child(render_project_badge(&avatar_name, px(28.)))
+                                })
                                 .child({
                                     let mut highlighted = highlighted_match;
                                     if !self.render_paths {
@@ -1448,6 +1526,11 @@ impl PickerDelegate for RecentProjectsDelegate {
                     })
                     .unzip();
 
+                let avatar_name = identity_paths
+                    .ordered_paths()
+                    .next()
+                    .map(|path| path_display_name(path))
+                    .unwrap_or_default();
                 let tooltip_title = if paths.len() > 1 {
                     "Add Folders to this Project"
                 } else {
@@ -1580,6 +1663,9 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
                                 })
+                                .when(self.style == ProjectPickerStyle::Popover, |this| {
+                                    this.child(render_project_badge(&avatar_name, px(28.)))
+                                })
                                 .child({
                                     let mut highlighted = highlighted_match;
                                     if !self.render_paths {
@@ -1604,6 +1690,69 @@ impl PickerDelegate for RecentProjectsDelegate {
         }
     }
 
+    fn render_header(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        if self.style != ProjectPickerStyle::Popover {
+            return None;
+        }
+        let create_new_window = self.create_new_window;
+        let workspace = self.workspace.clone();
+        let workspace_focus = self.focus_handle.clone();
+
+        let dispatch_from_workspace = |action: Box<dyn Action>| {
+            let workspace_focus = workspace_focus.clone();
+            move |window: &mut Window, cx: &mut App| {
+                window.focus(&workspace_focus, cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        };
+        let new_project = dispatch_from_workspace(Box::new(workspace::NewWindow));
+        let clone_repository = dispatch_from_workspace(Box::new(git::Clone));
+        let open_remote = dispatch_from_workspace(Box::new(OpenRemote {
+            from_existing_connection: false,
+            create_new_window: Some(create_new_window),
+        }));
+
+        let action_row = |id: &'static str, icon: IconName, label: &'static str| {
+            ListItem::new(id)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .start_slot(Icon::new(icon).color(Color::Muted))
+                .child(Label::new(label))
+        };
+
+        Some(
+            v_flex()
+                .w_full()
+                .p_1()
+                .pb_0()
+                .child(
+                    action_row("new-project", IconName::Plus, "New Project…")
+                        .on_click(move |_, window, cx| new_project(window, cx)),
+                )
+                .child(
+                    action_row("open-project", IconName::FolderOpen, "Open…").on_click(
+                        move |_, window, cx| {
+                            open_local_project(workspace.clone(), create_new_window, window, cx)
+                        },
+                    ),
+                )
+                .child(
+                    action_row("clone-repository", IconName::GitBranch, "Clone Repository…")
+                        .on_click(move |_, window, cx| clone_repository(window, cx)),
+                )
+                .child(
+                    action_row("remote-development", IconName::Server, "Remote Development…")
+                        .on_click(move |_, window, cx| open_remote(window, cx)),
+                )
+                .child(Divider::horizontal().color(ui::DividerColor::BorderVariant))
+                .into_any_element(),
+        )
+    }
+
     fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
         let focus_handle = self.focus_handle.clone();
         let popover_style = matches!(self.style, ProjectPickerStyle::Popover);
@@ -1625,74 +1774,7 @@ impl PickerDelegate for RecentProjectsDelegate {
         };
 
         if popover_style {
-            return Some(
-                v_flex()
-                    .flex_1()
-                    .p_1p5()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child({
-                        ButtonLike::new("open_local_folder")
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_1()
-                                    .justify_between()
-                                    .child(Label::new("Open Local Folders"))
-                                    .child(KeyBinding::for_action_in(
-                                        &workspace::Open {
-                                            create_new_window: Some(self.create_new_window),
-                                        },
-                                        &focus_handle,
-                                        cx,
-                                    )),
-                            )
-                            .on_click({
-                                let workspace = self.workspace.clone();
-                                let create_new_window = self.create_new_window;
-                                move |_, window, cx| {
-                                    open_local_project(
-                                        workspace.clone(),
-                                        create_new_window,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                    })
-                    .child(
-                        ButtonLike::new("open_remote_folder")
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_1()
-                                    .justify_between()
-                                    .child(Label::new("Open Remote Folder"))
-                                    .child(KeyBinding::for_action(
-                                        &OpenRemote {
-                                            from_existing_connection: false,
-                                            create_new_window: Some(self.create_new_window),
-                                        },
-                                        cx,
-                                    )),
-                            )
-                            .on_click({
-                                let create_new_window = self.create_new_window;
-                                move |_, window, cx| {
-                                    window.dispatch_action(
-                                        OpenRemote {
-                                            from_existing_connection: false,
-                                            create_new_window: Some(create_new_window),
-                                        }
-                                        .boxed_clone(),
-                                        cx,
-                                    )
-                                }
-                            }),
-                    )
-                    .into_any(),
-            );
+            return None;
         }
 
         let selected_entry = self.filtered_entries.get(self.selected_index);
@@ -3301,5 +3383,19 @@ mod tests {
         assert_eq!(name_highlight.highlight_positions, vec![0]);
         assert_eq!(path_highlight.text, String::from(r"C:\éx\"));
         assert_eq!(path_highlight.highlight_positions, vec![3]);
+    }
+}
+
+#[cfg(test)]
+mod project_badge_tests {
+    use super::project_initials;
+
+    #[test]
+    fn project_initials_follow_camel_case_and_separators() {
+        assert_eq!(project_initials("MyProject"), "MP");
+        assert_eq!(project_initials("idea"), "I");
+        assert_eq!(project_initials("open-idea"), "OI");
+        assert_eq!(project_initials("one ide tools"), "OT");
+        assert_eq!(project_initials(""), "?");
     }
 }

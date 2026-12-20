@@ -1116,10 +1116,52 @@ impl Drop for SubPage {
     }
 }
 
+fn category_description(title: &str) -> &'static str {
+    match title {
+        "Appearance & Behavior" => {
+            "Customize the appearance and behavior of the IDE: themes, fonts, window layout and panels."
+        }
+        "Keymap" => "Configure keyboard shortcuts and the base keymap.",
+        "Editor" => "Configure the code editor, search and file handling.",
+        "Plugins" => "Install and manage extensions.",
+        "Version Control" => "Configure Git integration and collaboration.",
+        "Build, Execution, Deployment" => "Configure tasks, run configurations and the debugger.",
+        "Languages & Frameworks" => {
+            "Configure language servers, formatters and language-specific options."
+        }
+        "Agents" => "Configure AI agents, providers and edit prediction.",
+        "Tools" => "Configure the terminal and developer tools.",
+        _ => "Other settings.",
+    }
+}
+
+const SETTINGS_CATEGORIES: &[(&str, &[&str])] = &[
+    (
+        "Appearance & Behavior",
+        &[
+            "General",
+            "Appearance",
+            "Window & Layout",
+            "Panels",
+            "Network",
+        ],
+    ),
+    ("Keymap", &["Keymap"]),
+    ("Editor", &["Editor", "Search & Files"]),
+    ("Plugins", &["Extensions"]),
+    ("Version Control", &["Version Control", "Collaboration"]),
+    ("Build, Execution, Deployment", &["Tasks", "Debugger"]),
+    ("Languages & Frameworks", &["Languages & Tools"]),
+    ("Agents", &["AI"]),
+    ("Tools", &["Terminal", "Developer"]),
+];
+
 #[derive(Debug)]
 struct NavBarEntry {
     title: &'static str,
     is_root: bool,
+    is_category: bool,
+    category_pages: Vec<usize>,
     expanded: bool,
     page_index: usize,
     item_index: Option<usize>,
@@ -2130,7 +2172,9 @@ impl SettingsWindow {
 
     fn toggle_navbar_entry(&mut self, nav_entry_index: usize) {
         // We can only toggle root entries
-        if !self.navbar_entries[nav_entry_index].is_root {
+        if !self.navbar_entries[nav_entry_index].is_root
+            && !self.navbar_entries[nav_entry_index].is_category
+        {
             return;
         }
 
@@ -2169,31 +2213,84 @@ impl SettingsWindow {
         true
     }
 
-    fn build_navbar(&mut self, cx: &App) {
+    fn build_navbar(&mut self, group_into_categories: bool, cx: &App) {
         let mut navbar_entries = Vec::new();
+        let mut categorized_pages = HashSet::<usize>::default();
 
-        for (page_index, page) in self.pages.iter().enumerate() {
-            navbar_entries.push(NavBarEntry {
-                title: page.title,
-                is_root: true,
-                expanded: false,
-                page_index,
-                item_index: None,
-                focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
-            });
+        let mut categories: Vec<(&'static str, Vec<usize>)> = SETTINGS_CATEGORIES
+            .iter()
+            .filter(|_| group_into_categories)
+            .map(|(category_title, page_titles)| {
+                let page_indices = page_titles
+                    .iter()
+                    .filter_map(|page_title| {
+                        self.pages.iter().position(|page| page.title == *page_title)
+                    })
+                    .collect::<Vec<_>>();
+                categorized_pages.extend(page_indices.iter().copied());
+                (*category_title, page_indices)
+            })
+            .filter(|(_, page_indices)| !page_indices.is_empty())
+            .collect();
+        let uncategorized_pages = (0..self.pages.len())
+            .filter(|page_index| !categorized_pages.contains(page_index))
+            .collect::<Vec<_>>();
+        if categories.is_empty() {
+            categories.extend(
+                uncategorized_pages
+                    .into_iter()
+                    .map(|page_index| ("", vec![page_index])),
+            );
+        } else if !uncategorized_pages.is_empty() {
+            categories.push(("Other", uncategorized_pages));
+        }
 
-            for (item_index, item) in page.items.iter().enumerate() {
-                let SettingsPageItem::SectionHeader(title) = item else {
-                    continue;
-                };
+        for (category_title, page_indices) in categories {
+            let Some(first_page_index) = page_indices.first().copied() else {
+                continue;
+            };
+            let is_flat_page = category_title.is_empty();
+            if !is_flat_page {
                 navbar_entries.push(NavBarEntry {
-                    title,
+                    title: category_title,
                     is_root: false,
+                    is_category: true,
+                    category_pages: page_indices.clone(),
                     expanded: false,
-                    page_index,
-                    item_index: Some(item_index),
+                    page_index: first_page_index,
+                    item_index: None,
                     focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
                 });
+            }
+
+            for page_index in page_indices {
+                let page = &self.pages[page_index];
+                navbar_entries.push(NavBarEntry {
+                    title: page.title,
+                    is_root: true,
+                    is_category: false,
+                    category_pages: Vec::new(),
+                    expanded: false,
+                    page_index,
+                    item_index: None,
+                    focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
+                });
+
+                for (item_index, item) in page.items.iter().enumerate() {
+                    let SettingsPageItem::SectionHeader(title) = item else {
+                        continue;
+                    };
+                    navbar_entries.push(NavBarEntry {
+                        title,
+                        is_root: false,
+                        is_category: false,
+                        category_pages: Vec::new(),
+                        expanded: false,
+                        page_index,
+                        item_index: Some(item_index),
+                        focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
+                    });
+                }
             }
         }
 
@@ -2234,7 +2331,12 @@ impl SettingsWindow {
         std::iter::from_fn(move || {
             while index < entries.len() {
                 let entry = &entries[index];
-                let included_in_search = if let Some(item_index) = entry.item_index {
+                let included_in_search = if entry.is_category {
+                    entry.category_pages.iter().any(|page_index| {
+                        search_matches[*page_index].iter().any(|b| *b)
+                            || search_matches[*page_index].is_empty()
+                    })
+                } else if let Some(item_index) = entry.item_index {
                     search_matches[entry.page_index][item_index]
                 } else {
                     search_matches[entry.page_index].iter().any(|b| *b)
@@ -2252,9 +2354,16 @@ impl SettingsWindow {
             let entry_index = index;
 
             index += 1;
-            if entry.is_root && !entry.expanded && !has_query {
+            if entry.is_category && !entry.expanded && !has_query {
                 while index < entries.len() {
-                    if entries[index].is_root {
+                    if entries[index].is_category {
+                        break;
+                    }
+                    index += 1;
+                }
+            } else if entry.is_root && !entry.expanded && !has_query {
+                while index < entries.len() {
+                    if entries[index].is_root || entries[index].is_category {
                         break;
                     }
                     index += 1;
@@ -2592,7 +2701,7 @@ impl SettingsWindow {
     fn build_ui(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         if self.pages.is_empty() {
             self.pages = page_data::settings_data(cx);
-            self.build_navbar(cx);
+            self.build_navbar(true, cx);
             self.setup_navbar_focus_subscriptions(window, cx);
             self.build_content_handles(window, cx);
         }
@@ -2732,7 +2841,7 @@ impl SettingsWindow {
         let first_entry = entries.peek().map(|(index, _)| (0, *index));
         let best_match = entries
             .enumerate()
-            .filter(|(_, (_, entry))| !entry.is_root)
+            .filter(|(_, (_, entry))| !entry.is_root && !entry.is_category)
             .map(|(logical_index, (index, entry))| {
                 let title_lower = entry.title.to_lowercase();
                 let matching_words = query_words
@@ -3282,14 +3391,14 @@ impl SettingsWindow {
                                     .skip(range.start.saturating_sub(1))
                                     .take(range.len())
                                     .map(|(entry_index, entry)| {
-                                        TreeViewItem::new(
+                                        div().when(!entry.is_category, |this| this.pl_3()).child(TreeViewItem::new(
                                             ("settings-ui-navbar-entry", entry_index),
                                             entry.title,
                                         )
                                         .track_focus(&entry.focus_handle)
-                                        .root_item(entry.is_root)
+                                        .root_item(entry.is_root || entry.is_category)
                                         .toggle_state(this.is_navbar_entry_selected(entry_index))
-                                        .when(entry.is_root, |item| {
+                                        .when(entry.is_root || entry.is_category, |item| {
                                             item.expanded(entry.expanded || this.has_query)
                                                 .on_toggle(cx.listener(
                                                     move |this, _, window, cx| {
@@ -3305,8 +3414,17 @@ impl SettingsWindow {
                                             let category = this.pages[entry.page_index].title;
                                             let subcategory =
                                                 (!entry.is_root).then_some(entry.title);
+                                            let is_category = entry.is_category;
 
                                             cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                                if is_category {
+                                                    this.toggle_and_focus_navbar_entry(
+                                                        entry_index,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                    return;
+                                                }
                                                 if this.toggle_navbar_entry_on_double_click(
                                                         entry_index,
                                                         event,
@@ -3331,7 +3449,7 @@ impl SettingsWindow {
                                                     cx,
                                                 );
                                             })
-                                        })
+                                        }))
                                     })
                                     .collect()
                             }),
@@ -3864,6 +3982,50 @@ impl SettingsWindow {
         }
     }
 
+    fn render_category_landing(&self, cx: &mut Context<SettingsWindow>) -> impl IntoElement {
+        let Some(category) = self.navbar_entries.get(self.navbar_entry) else {
+            return gpui::Empty.into_any_element();
+        };
+        let category_index = self.navbar_entry;
+
+        v_flex()
+            .id("settings-category-landing")
+            .size_full()
+            .gap_3()
+            .px_6()
+            .pt_4()
+            .child(Label::new(category.title).size(LabelSize::Large))
+            .child(Label::new(category_description(category.title)).color(Color::Muted))
+            .child(
+                v_flex()
+                    .pl_4()
+                    .gap_1()
+                    .children(category.category_pages.iter().copied().map(|page_index| {
+                        Button::new(
+                            ("settings-category-link", page_index),
+                            self.pages[page_index].title,
+                        )
+                        .color(Color::Accent)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.navbar_entries[category_index].expanded = true;
+                                let Some(page_entry) =
+                                    this.navbar_entries.iter().position(|entry| {
+                                        entry.is_root && entry.page_index == page_index
+                                    })
+                                else {
+                                    return;
+                                };
+                                this.open_and_scroll_to_navbar_entry(
+                                    page_entry, None, true, window, cx,
+                                );
+                            },
+                        ))
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_page(
         &mut self,
         window: &mut Window,
@@ -3946,6 +4108,13 @@ impl SettingsWindow {
             let active_page_render_fn = &current_sub_page.link.render;
             page_content =
                 (active_page_render_fn)(self, &current_sub_page.scroll_handle, window, cx);
+        } else if self
+            .navbar_entries
+            .get(self.navbar_entry)
+            .is_some_and(|entry| entry.is_category)
+        {
+            page_header = self.render_files_header(window, cx).into_any_element();
+            page_content = self.render_category_landing(cx).into_any_element();
         } else {
             page_header = self.render_files_header(window, cx).into_any_element();
 
@@ -4648,6 +4817,7 @@ impl SettingsWindow {
         let mut index = Some(nav_entry_index);
         while let Some(prev_index) = index
             && !self.navbar_entries[prev_index].is_root
+            && !self.navbar_entries[prev_index].is_category
         {
             index = prev_index.checked_sub(1);
         }
@@ -4737,6 +4907,32 @@ impl Render for SettingsWindow {
                         })
                         .child(self.render_nav(window, cx))
                         .child(self.render_page(window, cx)),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .p_3()
+                        .gap_2()
+                        .justify_end()
+                        .border_t_1()
+                        .border_color(cx.theme().colors().border)
+                        .bg(cx.theme().colors().panel_background)
+                        .child(
+                            Button::new("settings-cancel", "Cancel")
+                                .style(ButtonStyle::Outlined)
+                                .on_click(|_, window, _| window.remove_window()),
+                        )
+                        .child(
+                            Button::new("settings-apply", "Apply")
+                                .style(ButtonStyle::Outlined)
+                                .disabled(true)
+                                .tooltip(Tooltip::text("Settings are applied as you change them")),
+                        )
+                        .child(
+                            Button::new("settings-ok", "OK")
+                                .style(ButtonStyle::Filled)
+                                .on_click(|_, window, _| window.remove_window()),
+                        ),
                 ),
             window,
             cx,
@@ -5665,7 +5861,7 @@ pub mod test {
         };
 
         settings_window.build_filter_table();
-        settings_window.build_navbar(cx);
+        settings_window.build_navbar(false, cx);
         for expanded_page_index in expanded_pages {
             for entry in &mut settings_window.navbar_entries {
                 if entry.page_index == expanded_page_index && entry.is_root {
@@ -6075,7 +6271,7 @@ pub mod test {
             ]
             .into_boxed_slice();
             settings_window.build_filter_table();
-            settings_window.build_navbar(cx);
+            settings_window.build_navbar(false, cx);
             settings_window.navbar_entries[2].expanded = true;
             settings_window.build_content_handles(window, cx);
             settings_window.build_search_index();
@@ -6131,7 +6327,7 @@ pub mod test {
             ]
             .into_boxed_slice();
             settings_window.build_filter_table();
-            settings_window.build_navbar(cx);
+            settings_window.build_navbar(false, cx);
             settings_window.navbar_entries[2].expanded = true;
             settings_window.reset_list_state();
 
@@ -7748,7 +7944,7 @@ pub mod test {
         let mut settings_window = SettingsWindow::test(window, cx);
         settings_window.pages[0].items = items.into_boxed_slice();
         settings_window.build_filter_table();
-        settings_window.build_navbar(cx);
+        settings_window.build_navbar(false, cx);
         settings_window.navbar_entries[0].expanded = true;
         settings_window.build_content_handles(window, cx);
         settings_window.list_state =

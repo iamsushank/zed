@@ -6193,6 +6193,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "external_libraries"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "gpui",
+ "log",
+ "project",
+ "serde",
+ "serde_json",
+ "smol",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "failspot"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14725,6 +14743,7 @@ dependencies = [
  "collections",
  "criterion",
  "editor",
+ "external_libraries",
  "file_icons",
  "fs",
  "futures 0.3.34",
@@ -15541,6 +15560,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "fuzzy_nucleo",
+ "git",
  "gpui",
  "gpui_http_client",
  "indoc",
@@ -19172,6 +19192,7 @@ dependencies = [
  "collections",
  "command_palette_hooks",
  "db",
+ "file_icons",
  "fs",
  "git_ui_core",
  "gpui",

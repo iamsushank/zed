@@ -144,6 +144,7 @@ pub struct ProjectPanel {
     fs: Arc<dyn Fs>,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
+    external_libraries: Entity<external_libraries::ExternalLibraries>,
     // An update loop that keeps incrementing/decrementing scroll offset while there is a dragged entry that's
     // hovered over the start/end of a list.
     hover_scroll_task: Option<Task<()>>,
@@ -911,6 +912,13 @@ impl ProjectPanel {
                 diagnostic_counts: Default::default(),
                 diagnostic_summary_update: Task::ready(()),
                 scroll_handle,
+                external_libraries: cx.new(|cx| {
+                    external_libraries::ExternalLibraries::new(
+                        project.clone(),
+                        workspace.weak_handle(),
+                        cx,
+                    )
+                }),
                 mouse_down: false,
                 hover_expand_task: None,
                 previous_drag_position: None,
@@ -7682,7 +7690,7 @@ impl Render for ProjectPanel {
                     }
                 }));
             }
-            h_flex()
+            v_flex().id("project-panel-wrapper").size_full().child(h_flex()
                 .id("project-panel")
                 .group("project-panel")
                 .when(panel_settings.drag_and_drop, |this| {
@@ -7696,7 +7704,9 @@ impl Render for ProjectPanel {
                             this.clear_drag_state(cx);
                         }))
                 })
-                .size_full()
+                .flex_1()
+                .min_h_0()
+                .w_full()
                 .relative()
                 .on_modifiers_changed(cx.listener(
                     |this, event: &ModifiersChangedEvent, window, cx| {
@@ -8196,7 +8206,8 @@ impl Render for ProjectPanel {
                             .child(context_menu.menu.clone()),
                     )
                     .with_priority(3)
-                }))
+                })))
+                .child(self.external_libraries.clone())
         } else {
             let focus_handle = self.focus_handle(cx);
             let workspace = self.workspace.clone();

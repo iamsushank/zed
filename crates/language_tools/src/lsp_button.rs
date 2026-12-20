@@ -194,6 +194,7 @@ struct ServerMetadata {
     server_version: Option<SharedString>,
     binary_display_path: Option<SharedString>,
     process_id: Option<u32>,
+    language: Option<SharedString>,
 }
 
 impl ServerInfo {
@@ -288,6 +289,10 @@ impl LanguageServerState {
                                         tooltip_for_server_binary(binary, path_style)
                                     }),
                                     process_id: status.process_id,
+                                    language: status
+                                        .language_name
+                                        .as_ref()
+                                        .map(|name| SharedString::from(name.to_string())),
                                 },
                             )
                         })
@@ -388,308 +393,264 @@ impl LanguageServerState {
                 server_version,
                 binary_display_path,
                 process_id,
+                language,
             } = server_metadata
                 .get(&server_info.id)
                 .cloned()
                 .unwrap_or_default();
 
-            let server_message = message.clone();
+            let memory_label = process_id.map(|pid| {
+                let bytes = process_memory_cache.borrow_mut().get_memory_usage(pid);
+                if bytes >= 1024 * 1024 * 1024 {
+                    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+                } else {
+                    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+                }
+            });
+            let tooltip_text: SharedString = [
+                server_version.map(|version| format!("v{version}")),
+                memory_label,
+                binary_display_path.map(|path| path.to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
 
-            let submenu_server_name = server_info.name.clone();
-            let submenu_server_info = server_info.clone();
+            let row_id = server_info.id.0;
+            let server_name = server_info.name.clone();
+            let can_stop = server_info.can_stop();
+            let state = cx.entity().downgrade();
+            let workspace = self.workspace.clone();
+            let lsp_store = self.lsp_store.clone();
+            let lsp_logs = lsp_logs.clone();
 
-            menu = menu.submenu_with_colored_icon(
-                server_info.name.0.clone(),
-                IconName::Circle,
-                status_color,
-                {
-                    let lsp_logs = lsp_logs.clone();
-                    let workspace = self.workspace.clone();
-                    let lsp_store = self.lsp_store.clone();
-                    let state = cx.entity().downgrade();
-                    let can_stop = submenu_server_info.can_stop();
-                    let process_memory_cache = process_memory_cache.clone();
+            menu = menu.custom_row(move |_window, cx| {
+                let state = state.clone();
+                let workspace = workspace.clone();
+                let lsp_store = lsp_store.clone();
+                let lsp_logs = lsp_logs.clone();
+                let server_selector = server_selector.clone();
+                let server_name = server_name.clone();
 
-                    move |menu, _window, _cx| {
-                        let mut submenu = menu;
-
-                        if let Some(ref message) = message {
-                            let workspace_for_message = workspace.clone();
-                            let message_for_handler = message.clone();
-                            let server_name_for_message = submenu_server_name.clone();
-                            submenu = submenu.entry("View Message", None, move |window, cx| {
-                                let Some(create_buffer) = workspace_for_message
-                                    .update(cx, |workspace, cx| {
-                                        workspace.project().update(cx, |project, cx| {
-                                            project.create_buffer(None, false, cx)
-                                        })
-                                    })
-                                    .ok()
-                                else {
-                                    return;
-                                };
-
-                                let window_handle = window.window_handle();
-                                let workspace = workspace_for_message.clone();
-                                let message = message_for_handler.clone();
-                                let server_name = server_name_for_message.clone();
-                                cx.spawn(async move |cx| {
-                                    let buffer = create_buffer.await?;
-                                    buffer.update(cx, |buffer, cx| {
-                                        buffer.edit(
-                                            [(
-                                                0..0,
-                                                format!(
-                                                    "Language server {server_name}:\n\n{message}"
-                                                ),
-                                            )],
-                                            None,
-                                            cx,
-                                        );
-                                        buffer.set_capability(language::Capability::ReadOnly, cx);
-                                    });
-
-                                    workspace.update(cx, |workspace, cx| {
-                                        window_handle.update(cx, |_, window, cx| {
-                                            workspace.add_item_to_active_pane(
-                                                Box::new(cx.new(|cx| {
-                                                    let mut editor = Editor::for_buffer(
-                                                        buffer, None, window, cx,
-                                                    );
-                                                    editor.set_read_only(true);
-                                                    editor
-                                                })),
-                                                None,
-                                                true,
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    })??;
-
-                                    anyhow::Ok(())
-                                })
-                                .detach();
-                            });
-                        }
-
-                        if has_logs {
-                            let lsp_logs_for_debug = lsp_logs.clone();
-                            let workspace_for_debug = workspace.clone();
-                            let server_selector_for_debug = server_selector.clone();
-                            submenu = submenu.entry("View Logs", None, move |window, cx| {
-                                lsp_log_view::open(
-                                    &lsp_logs_for_debug,
-                                    workspace_for_debug.clone(),
-                                    server_selector_for_debug.clone(),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-
-                        let state_for_restart = state.clone();
-                        let workspace_for_restart = workspace.clone();
-                        let lsp_store_for_restart = lsp_store.clone();
-                        let server_name_for_restart = submenu_server_name.clone();
-                        submenu = submenu.entry("Restart Server", None, move |_window, cx| {
-                            let Some(workspace) = workspace_for_restart.upgrade() else {
-                                return;
-                            };
-
-                            let project = workspace.read(cx).project().clone();
-                            let path_style = project.read(cx).path_style(cx);
-                            let buffer_store = project.read(cx).buffer_store().clone();
-
-                            let buffers = state_for_restart
-                                .update(cx, |state, cx| {
-                                    let server_buffers = state
-                                        .language_servers
-                                        .servers_per_buffer_abs_path
-                                        .iter()
-                                        .filter_map(|(abs_path, servers)| {
-                                            // Check if this server is associated with this path
-                                            let has_server = servers.servers.values().any(|name| {
-                                                name.as_ref() == Some(&server_name_for_restart)
-                                            });
-
-                                            if !has_server {
-                                                return None;
-                                            }
-
-                                            let worktree = servers.worktree.as_ref()?.upgrade()?;
-                                            let worktree_ref = worktree.read(cx);
-                                            let relative_path = abs_path
-                                                .strip_prefix(&worktree_ref.abs_path())
-                                                .ok()?;
-                                            let relative_path =
-                                                RelPath::new(relative_path, path_style)
-                                                    .log_err()?;
-                                            let entry =
-                                                worktree_ref.entry_for_path(&relative_path)?;
-                                            let project_path =
-                                                project.read(cx).path_for_entry(entry.id, cx)?;
-
-                                            buffer_store.read(cx).get_by_path(&project_path)
-                                        })
-                                        .collect::<Vec<_>>();
-
-                                    if server_buffers.is_empty() {
-                                        state
-                                            .language_servers
-                                            .servers_per_buffer_abs_path
-                                            .iter()
-                                            .filter_map(|(abs_path, servers)| {
-                                                let worktree =
-                                                    servers.worktree.as_ref()?.upgrade()?.read(cx);
-                                                let relative_path = abs_path
-                                                    .strip_prefix(&worktree.abs_path())
-                                                    .ok()?;
-                                                let relative_path =
-                                                    RelPath::new(relative_path, path_style)
-                                                        .log_err()?;
-                                                let entry =
-                                                    worktree.entry_for_path(&relative_path)?;
-                                                let project_path = project
-                                                    .read(cx)
-                                                    .path_for_entry(entry.id, cx)?;
-                                                buffer_store.read(cx).get_by_path(&project_path)
-                                            })
-                                            .collect()
-                                    } else {
-                                        server_buffers
-                                    }
-                                })
-                                .unwrap_or_default();
-
-                            if !buffers.is_empty() {
-                                lsp_store_for_restart
-                                    .update(cx, |lsp_store, cx| {
-                                        lsp_store.restart_language_servers_for_buffers(
-                                            buffers,
-                                            HashSet::from_iter([LanguageServerSelector::Name(
-                                                server_name_for_restart.clone(),
-                                            )]),
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                            }
-                        });
-
-                        if can_stop {
-                            let lsp_store_for_stop = lsp_store.clone();
-                            let server_selector_for_stop = server_selector.clone();
-
-                            submenu = submenu.entry("Stop Server", None, move |_window, cx| {
-                                lsp_store_for_stop
-                                    .update(cx, |lsp_store, cx| {
-                                        lsp_store
-                                            .stop_language_servers_for_buffers(
-                                                Vec::new(),
-                                                HashSet::from_iter([
-                                                    server_selector_for_stop.clone()
-                                                ]),
-                                                cx,
-                                            )
-                                            .detach_and_log_err(cx);
-                                    })
-                                    .ok();
-                            });
-                        }
-
-                        submenu = submenu.separator().custom_row({
-                            let binary_display_path = binary_display_path.clone();
-                            let server_version = server_version.clone();
-                            let server_message = server_message.clone();
-                            let process_memory_cache = process_memory_cache.clone();
-                            move |_, cx| {
-                                let memory_usage = process_id.map(|pid| {
-                                    process_memory_cache.borrow_mut().get_memory_usage(pid)
-                                });
-
-                                let memory_label = memory_usage.map(|bytes| {
-                                    if bytes >= 1024 * 1024 * 1024 {
-                                        format!(
-                                            "{:.1} GB",
-                                            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-                                        )
-                                    } else {
-                                        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-                                    }
-                                });
-
-                                let version_label =
-                                    server_version.as_ref().map(|v| format!("v{}", v.as_ref()));
-
-                                let separator_color =
-                                    cx.theme().colors().icon_disabled.opacity(0.8);
-
-                                v_flex()
-                                    .id("metadata-container")
-                                    .gap_1()
-                                    .when_some(server_message.as_ref(), |this, _| {
-                                        this.w(rems_from_px(240_f32))
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .ml_neg_1()
-                                            .gap_1()
-                                            .child(
-                                                Icon::new(IconName::Circle)
-                                                    .color(status_color)
-                                                    .size(IconSize::Small),
-                                            )
-                                            .child(
-                                                Label::new(status_label)
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted),
-                                            )
-                                            .when_some(version_label.as_ref(), |row, version| {
-                                                row.child(
-                                                    Icon::new(IconName::Dash)
-                                                        .color(Color::Custom(separator_color))
-                                                        .size(IconSize::XSmall),
-                                                )
-                                                .child(
-                                                    Label::new(version)
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted),
-                                                )
-                                            })
-                                            .when_some(memory_label.as_ref(), |row, memory| {
-                                                row.child(
-                                                    Icon::new(IconName::Dash)
-                                                        .color(Color::Custom(separator_color))
-                                                        .size(IconSize::XSmall),
-                                                )
-                                                .child(
-                                                    Label::new(memory)
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted),
-                                                )
-                                            }),
-                                    )
-                                    .when_some(server_message.clone(), |container, message| {
-                                        container.child(
-                                            Label::new(message)
-                                                .color(Color::Muted)
-                                                .size(LabelSize::Small),
-                                        )
-                                    })
-                                    .when_some(binary_display_path.clone(), |el, path| {
-                                        el.tooltip(Tooltip::text(path))
-                                    })
-                                    .into_any_element()
-                            }
-                        });
-
-                        submenu
+                let open_logs = {
+                    let workspace = workspace.clone();
+                    let server_selector = server_selector.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        lsp_log_view::open(
+                            &lsp_logs,
+                            workspace.clone(),
+                            server_selector.clone(),
+                            window,
+                            cx,
+                        );
                     }
-                },
-            );
+                };
+
+                h_flex()
+                    .id(("lsp-server-row", row_id))
+                    .w(rems_from_px(360_f32))
+                    .px_2()
+                    .py_1p5()
+                    .gap_3()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Circle)
+                                            .color(status_color)
+                                            .size(IconSize::XSmall),
+                                    )
+                                    .child(Label::new(server_name.0.clone()))
+                                    .child(
+                                        Label::new(status_label)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                            .when_some(language.clone(), |this, language| {
+                                this.child(
+                                    h_flex().pl_5().child(
+                                        Label::new(language)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                                )
+                            })
+                            .when_some(message.clone(), |this, message| {
+                                this.child(
+                                    h_flex().pl_5().child(
+                                        Label::new(message)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .truncate(),
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .when(can_stop, |this| {
+                                this.child(
+                                    IconButton::new(("lsp-stop", row_id), IconName::Stop)
+                                        .icon_size(IconSize::Small)
+                                        .icon_color(Color::Error)
+                                        .tooltip(Tooltip::text("Stop Server"))
+                                        .on_click({
+                                            let lsp_store = lsp_store.clone();
+                                            let server_selector = server_selector.clone();
+                                            move |_, _, cx| {
+                                                lsp_store
+                                                    .update(cx, |lsp_store, cx| {
+                                                        lsp_store
+                                                            .stop_language_servers_for_buffers(
+                                                                Vec::new(),
+                                                                HashSet::from_iter([
+                                                                    server_selector.clone(),
+                                                                ]),
+                                                                cx,
+                                                            )
+                                                            .detach_and_log_err(cx);
+                                                    })
+                                                    .log_err();
+                                            }
+                                        }),
+                                )
+                            })
+                            .child(
+                                IconButton::new(("lsp-restart", row_id), IconName::RotateCw)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text("Restart Server"))
+                                    .on_click(move |_, _, cx| {
+                                        restart_language_server(
+                                            &state,
+                                            &workspace,
+                                            &lsp_store,
+                                            &server_name,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                            .child(
+                                IconButton::new(("lsp-settings", row_id), IconName::Settings)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text("Settings"))
+                                    .on_click(|_, window, cx| {
+                                        window
+                                            .dispatch_action(zed_actions::OpenSettings.boxed_clone(), cx);
+                                    }),
+                            ),
+                    )
+                    .when(has_logs, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            .on_click(move |_, window, cx| open_logs(window, cx))
+                    })
+                    .when(!tooltip_text.is_empty(), |this| {
+                        this.tooltip(Tooltip::text(tooltip_text.clone()))
+                    })
+                    .into_any_element()
+            });
         }
         menu
+    }
+}
+
+fn restart_language_server(
+    state: &WeakEntity<LanguageServerState>,
+    workspace: &WeakEntity<Workspace>,
+    lsp_store: &WeakEntity<LspStore>,
+    server_name: &LanguageServerName,
+    cx: &mut App,
+) {
+    let Some(workspace) = workspace.upgrade() else {
+        return;
+    };
+
+    let project = workspace.read(cx).project().clone();
+    let path_style = project.read(cx).path_style(cx);
+    let buffer_store = project.read(cx).buffer_store().clone();
+
+    let buffers = state
+        .update(cx, |state, cx| {
+            let server_buffers = state
+                .language_servers
+                .servers_per_buffer_abs_path
+                .iter()
+                .filter_map(|(abs_path, servers)| {
+                    // Check if this server is associated with this path
+                    let has_server = servers.servers.values().any(|name| {
+                        name.as_ref() == Some(server_name)
+                    });
+
+                    if !has_server {
+                        return None;
+                    }
+
+                    let worktree = servers.worktree.as_ref()?.upgrade()?;
+                    let worktree_ref = worktree.read(cx);
+                    let relative_path = abs_path
+                        .strip_prefix(&worktree_ref.abs_path())
+                        .ok()?;
+                    let relative_path =
+                        RelPath::new(relative_path, path_style)
+                            .log_err()?;
+                    let entry =
+                        worktree_ref.entry_for_path(&relative_path)?;
+                    let project_path =
+                        project.read(cx).path_for_entry(entry.id, cx)?;
+
+                    buffer_store.read(cx).get_by_path(&project_path)
+                })
+                .collect::<Vec<_>>();
+
+            if server_buffers.is_empty() {
+                state
+                    .language_servers
+                    .servers_per_buffer_abs_path
+                    .iter()
+                    .filter_map(|(abs_path, servers)| {
+                        let worktree =
+                            servers.worktree.as_ref()?.upgrade()?.read(cx);
+                        let relative_path = abs_path
+                            .strip_prefix(&worktree.abs_path())
+                            .ok()?;
+                        let relative_path =
+                            RelPath::new(relative_path, path_style)
+                                .log_err()?;
+                        let entry =
+                            worktree.entry_for_path(&relative_path)?;
+                        let project_path = project
+                            .read(cx)
+                            .path_for_entry(entry.id, cx)?;
+                        buffer_store.read(cx).get_by_path(&project_path)
+                    })
+                    .collect()
+            } else {
+                server_buffers
+            }
+        })
+        .unwrap_or_default();
+
+    if !buffers.is_empty() {
+        lsp_store
+            .update(cx, |lsp_store, cx| {
+                lsp_store.restart_language_servers_for_buffers(
+                    buffers,
+                    HashSet::from_iter([LanguageServerSelector::Name(
+                        server_name.clone(),
+                    )]),
+                    cx,
+                );
+            })
+            .ok();
     }
 }
 
@@ -857,6 +818,14 @@ impl LspMenuItem {
 }
 
 impl ServerData<'_> {
+    fn server_id(&self) -> LanguageServerId {
+        match self {
+            Self::WithHealthCheck { server_id, .. } | Self::WithBinaryStatus { server_id, .. } => {
+                *server_id
+            }
+        }
+    }
+
     fn into_lsp_item(self) -> LspMenuItem {
         match self {
             Self::WithHealthCheck {
@@ -1218,16 +1187,53 @@ impl LspButton {
                 }
             }
 
-            let mut new_lsp_items = Vec::with_capacity(servers_per_worktree.len() + 1);
-            for (worktree_name, worktree_servers) in servers_per_worktree {
-                if worktree_servers.is_empty() {
+            let active_file_paths = state
+                .active_editor
+                .as_ref()
+                .and_then(|active_editor| active_editor.editor.upgrade())
+                .map(|editor| {
+                    editor
+                        .read(cx)
+                        .buffer()
+                        .read(cx)
+                        .all_buffers()
+                        .into_iter()
+                        .filter_map(|buffer| {
+                            buffer
+                                .read(cx)
+                                .file()
+                                .and_then(|file| file.as_local())
+                                .map(|file| file.abs_path(cx))
+                        })
+                        .collect::<HashSet<_>>()
+                })
+                .unwrap_or_default();
+            let current_file_server_ids = state
+                .language_servers
+                .servers_per_buffer_abs_path
+                .iter()
+                .filter(|(path, _)| active_file_paths.contains(*path))
+                .flat_map(|(_, servers)| servers.servers.keys().copied())
+                .collect::<HashSet<_>>();
+
+            let (current_file_servers, other_file_servers): (Vec<_>, Vec<_>) = servers_per_worktree
+                .into_values()
+                .flatten()
+                .partition(|server| current_file_server_ids.contains(&server.server_id()));
+
+            let mut new_lsp_items = Vec::new();
+            for (header, servers) in [
+                ("Running on Current File", current_file_servers),
+                ("Running on Other Files", other_file_servers),
+            ] {
+                if servers.is_empty() {
                     continue;
                 }
                 new_lsp_items.push(LspMenuItem::Header {
-                    header: Some(worktree_name),
-                    separator: false,
+                    header: Some(header.into()),
+                    separator: !new_lsp_items.is_empty(),
                 });
-                new_lsp_items.extend(worktree_servers.into_iter().map(ServerData::into_lsp_item));
+                new_lsp_items.extend(servers.into_iter().map(ServerData::into_lsp_item));
             }
             if !new_lsp_items.is_empty() {
                 if can_stop_all {

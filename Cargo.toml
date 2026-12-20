@@ -81,6 +81,7 @@ members = [
     "crates/feedback",
     "crates/file_content",
     "crates/file_finder",
+    "crates/external_libraries",
     "crates/file_icons",
     "crates/fs",
     "crates/fs_benchmarks",
@@ -346,6 +347,7 @@ feature_flags_macros = { path = "crates/feature_flags_macros" }
 feedback = { path = "crates/feedback" }
 file_content = { path = "crates/file_content" }
 file_finder = { path = "crates/file_finder" }
+external_libraries = { path = "crates/external_libraries" }
 file_icons = { path = "crates/file_icons" }
 fs = { path = "crates/fs" }
 fuzzy = { path = "crates/fuzzy" }

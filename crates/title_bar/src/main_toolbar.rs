@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, Context, Focusable, IntoElement, ParentElement, SharedString, Styled, TaskExt,
-    Window, hsla, white,
+    Window,
 };
 use platform_title_bar::TitleBarSettings;
 use settings::Settings as _;
@@ -16,63 +16,6 @@ use crate::TitleBar;
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const TASK_POLL_MINIMUM_TICKS: usize = 6;
-
-pub(crate) fn project_initials(name: &str) -> String {
-    let text = name.trim();
-    let leading_word: Vec<char> = text
-        .chars()
-        .skip_while(|character| !character.is_alphabetic())
-        .take_while(|character| character.is_alphanumeric())
-        .collect();
-
-    if let Some((first, rest)) = leading_word.split_first()
-        && let Some(second) = rest.iter().find(|character| character.is_uppercase())
-    {
-        return format!("{first}{second}").to_uppercase();
-    }
-
-    for separator in [' ', ',', '-', '_', '.'] {
-        let words: Vec<&str> = text
-            .split(separator)
-            .filter(|word| !word.is_empty())
-            .collect();
-        if words.len() >= 2
-            && let (Some(first), Some(last)) = (
-                words.first().and_then(|word| word.chars().next()),
-                words.last().and_then(|word| word.chars().next()),
-            )
-        {
-            return format!("{first}{last}").to_uppercase();
-        }
-    }
-
-    leading_word
-        .first()
-        .map(|character| character.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string())
-}
-
-fn project_color(name: &str) -> gpui::Hsla {
-    let hash = name.bytes().fold(5381u32, |hash, byte| {
-        hash.wrapping_mul(33) ^ u32::from(byte)
-    });
-    hsla((hash % 360) as f32 / 360., 0.5, 0.42, 1.)
-}
-
-pub(crate) fn render_project_badge(name: &str) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(22.))
-        .rounded(px(6.))
-        .bg(project_color(name))
-        .text_color(white())
-        .text_size(px(10.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(project_initials(name))
-}
 
 impl TitleBar {
     pub(crate) fn project_trigger(
@@ -96,7 +39,7 @@ impl TitleBar {
                 h_flex()
                     .gap_1p5()
                     .when(show_badge, |this| {
-                        this.child(render_project_badge(display_name))
+                        this.child(recent_projects::render_project_badge(display_name, px(22.)))
                     })
                     .child(
                         Label::new(display_name.to_string())
@@ -167,6 +110,18 @@ impl TitleBar {
                 if !current_is_valid {
                     this.current_run_configuration = labels.first().cloned();
                 }
+                let build_task = used
+                    .iter()
+                    .chain(current.iter())
+                    .map(|(_, task)| task.original_task())
+                    .find(|template| template.tags.iter().any(|tag| tag == "build"))
+                    .or_else(|| {
+                        used.iter()
+                            .chain(current.iter())
+                            .map(|(_, task)| task.original_task())
+                            .find(|template| template.label.to_lowercase().contains("build"))
+                    });
+                this.build_task_label = build_task.map(|template| template.label.clone().into());
                 this.run_configurations = labels;
                 this.run_configuration_display_labels = display_labels;
                 cx.notify();
@@ -203,6 +158,65 @@ impl TitleBar {
             .detach_and_log_err(cx);
         });
         self.poll_running_state(window, cx);
+    }
+
+    fn build_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(label) = self.build_task_label.clone() else {
+            let action = zed_actions::Spawn::ViaModal {
+                reveal_target: None,
+            };
+            self.dispatch_from_workspace(Box::new(action), window, cx);
+            return;
+        };
+
+        workspace.update(cx, |_, cx| {
+            tasks_ui::spawn_tasks_filtered(
+                move |(_, task)| task.label.as_str() == label.as_ref(),
+                None,
+                window,
+                cx,
+            )
+            .detach_and_log_err(cx);
+        });
+        self.poll_running_state(window, cx);
+    }
+
+    fn active_file_icon(&self, cx: &gpui::App) -> Option<SharedString> {
+        let workspace = self.workspace.upgrade()?;
+        let project_path = workspace.read(cx).active_item(cx)?.project_path(cx)?;
+        file_icons::FileIcons::get_icon(project_path.path.as_std_path(), cx)
+    }
+
+    fn render_more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_bar = cx.weak_entity();
+        let workspace = self.workspace.clone();
+        PopoverMenu::new("main-toolbar-more-menu")
+            .menu(move |window, cx| {
+                let title_bar = title_bar.clone();
+                let workspace = workspace.clone();
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    menu.entry("Edit Configurations…", None, move |window, cx| {
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                tasks_ui::toggle_modal(workspace, None, window, cx).detach();
+                            })
+                            .log_err();
+                    })
+                    .entry("Stop All", None, move |window, cx| {
+                        title_bar
+                            .update(cx, |title_bar, cx| title_bar.stop_running_tasks(window, cx))
+                            .log_err();
+                    })
+                }))
+            })
+            .trigger_with_tooltip(
+                IconButton::new("main-toolbar-more", IconName::Ellipsis).icon_size(IconSize::Small),
+                Tooltip::text("More Actions"),
+            )
+            .anchor(gpui::Anchor::TopRight)
     }
 
     fn poll_running_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,6 +333,7 @@ impl TitleBar {
         let display_labels = self.run_configuration_display_labels.clone();
         let title_bar = cx.weak_entity();
         let workspace = self.workspace.clone();
+        let file_icon = self.active_file_icon(cx);
 
         let label: SharedString = match &current {
             Some(label) => {
@@ -376,11 +391,12 @@ impl TitleBar {
                     .label_size(LabelSize::Small)
                     .color(Color::Default)
                     .tab_index(0isize)
-                    .start_icon(
-                        Icon::new(IconName::PlayOutlined)
+                    .start_icon(match file_icon {
+                        Some(path) => Icon::from_path(path).size(IconSize::Small),
+                        None => Icon::new(IconName::PlayOutlined)
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
-                    )
+                    })
                     .end_icon(
                         Icon::new(IconName::ChevronDown)
                             .size(IconSize::XSmall)
@@ -396,6 +412,12 @@ impl TitleBar {
 
         h_flex()
             .gap_0p5()
+            .child(
+                IconButton::new("main-toolbar-build", IconName::ToolHammer)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text("Build Project"))
+                    .on_click(cx.listener(|this, _, window, cx| this.build_project(window, cx))),
+            )
             .child(self.render_run_configuration_selector(cx))
             .child(
                 IconButton::new("main-toolbar-run", IconName::PlayFilled)
@@ -428,6 +450,7 @@ impl TitleBar {
                         cx.listener(|this, _, window, cx| this.stop_running_tasks(window, cx)),
                     ),
             )
+            .child(self.render_more_menu(cx))
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .icon_size(IconSize::Small)
@@ -457,19 +480,5 @@ impl TitleBar {
                     })),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::project_initials;
-
-    #[test]
-    fn project_initials_follow_camel_case_and_separators() {
-        assert_eq!(project_initials("MyProject"), "MP");
-        assert_eq!(project_initials("idea"), "I");
-        assert_eq!(project_initials("open-idea"), "OI");
-        assert_eq!(project_initials("one ide tools"), "OT");
-        assert_eq!(project_initials(""), "?");
     }
 }
