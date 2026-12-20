@@ -8,9 +8,9 @@ use dap::{
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
     Action, AnyElement, ClickEvent, ClipboardItem, Context, DismissEvent, Empty, Entity,
-    FocusHandle, Focusable, Hsla, MouseDownEvent, Point, Subscription, TaskExt, TextStyle,
-    TextStyleRefinement, UniformListScrollHandle, WeakEntity, actions, anchored, deferred,
-    uniform_list,
+    FocusHandle, Focusable, Hsla, ImageSource, MouseDownEvent, Point, Resource, Subscription,
+    TaskExt, TextStyle, TextStyleRefinement, UniformListScrollHandle, WeakEntity, actions,
+    anchored, deferred, img, uniform_list,
 };
 use itertools::Itertools;
 use menu::{SelectFirst, SelectLast, SelectNext, SelectPrevious};
@@ -1262,14 +1262,97 @@ impl VariableList {
         }
     }
 
+    fn variable_icon_path(
+        presentation_hint: Option<&VariablePresentationHint>,
+        type_hint: Option<&str>,
+        depth: usize,
+        is_dark: bool,
+    ) -> &'static str {
+        let kind = presentation_hint.and_then(|hint| hint.kind.as_ref());
+        let is_const = presentation_hint
+            .and_then(|hint| hint.attributes.as_ref())
+            .is_some_and(|attrs| {
+                attrs
+                    .iter()
+                    .any(|attr| matches!(attr, dap::VariablePresentationHintAttributes::Constant))
+            });
+        let pick = |light, dark| if is_dark { dark } else { light };
+
+        if is_const {
+            return pick(
+                "icons/symbols/constant.svg",
+                "icons/symbols/constant_dark.svg",
+            );
+        }
+
+        match kind {
+            Some(VariablePresentationHintKind::Method) => {
+                return pick("icons/symbols/method.svg", "icons/symbols/method_dark.svg");
+            }
+            Some(VariablePresentationHintKind::Property) => {
+                return pick(
+                    "icons/symbols/property.svg",
+                    "icons/symbols/property_dark.svg",
+                );
+            }
+            Some(
+                VariablePresentationHintKind::Class
+                | VariablePresentationHintKind::BaseClass
+                | VariablePresentationHintKind::InnerClass
+                | VariablePresentationHintKind::MostDerivedClass,
+            ) => {
+                return pick("icons/symbols/class.svg", "icons/symbols/class_dark.svg");
+            }
+            Some(VariablePresentationHintKind::Interface) => {
+                return pick(
+                    "icons/symbols/interface.svg",
+                    "icons/symbols/interface_dark.svg",
+                );
+            }
+            _ => {}
+        }
+
+        if let Some(hint) = type_hint {
+            let lower = hint.trim().to_ascii_lowercase();
+            if lower.starts_with("func(") || lower == "func" || lower == "function" {
+                return pick(
+                    "icons/symbols/function.svg",
+                    "icons/symbols/function_dark.svg",
+                );
+            }
+            if lower.contains("struct") || lower.starts_with("chan ") || lower.starts_with("interface")
+            {
+                return pick("icons/symbols/record.svg", "icons/symbols/record_dark.svg");
+            }
+        }
+
+        if depth <= 1 {
+            pick(
+                "icons/symbols/variable.svg",
+                "icons/symbols/variable_dark.svg",
+            )
+        } else {
+            pick("icons/symbols/field.svg", "icons/symbols/field_dark.svg")
+        }
+    }
+
     fn render_variable_value(
         &self,
         entry: &ListEntry,
         variable_color: &VariableColor,
         value: String,
+        type_hint: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !value.is_empty() {
+        let display_type = type_hint
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty() && !value.starts_with(hint));
+        if !value.is_empty() || display_type.is_some() {
+            let tooltip_text = match display_type {
+                Some(hint) if !value.is_empty() => format!("{{{hint}}} {value}"),
+                Some(hint) => format!("{{{hint}}}"),
+                None => value.clone(),
+            };
             div()
                 .w_full()
                 .id(entry.item_value_id())
@@ -1313,26 +1396,39 @@ impl VariableList {
                             .child(
                                 h_flex()
                                     .min_w_0()
+                                    .gap_1()
                                     .child(
-                                        Label::new("=  ")
+                                        Label::new("=")
                                             .single_line()
                                             .size(LabelSize::Small)
                                             .color(Color::Muted)
                                             .flex_shrink_0(),
                                     )
-                                    .child(
-                                        Label::new(value.clone())
-                                            .single_line()
-                                            .truncate()
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .when_some(variable_color.value, |this, color| {
-                                                this.color(Color::from(color))
-                                            })
-                                            .flex_1(),
-                                    ),
+                                    .when_some(display_type, |this, hint| {
+                                        this.child(
+                                            Label::new(format!("{{{hint}}}"))
+                                                .single_line()
+                                                .truncate()
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted)
+                                                .flex_shrink_0(),
+                                        )
+                                    })
+                                    .when(!value.is_empty(), |this| {
+                                        this.child(
+                                            Label::new(value.clone())
+                                                .single_line()
+                                                .truncate()
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted)
+                                                .when_some(variable_color.value, |this, color| {
+                                                    this.color(Color::from(color))
+                                                })
+                                                .flex_1(),
+                                        )
+                                    }),
                             )
-                            .tooltip(Tooltip::text(value))
+                            .tooltip(Tooltip::text(tooltip_text))
                     }
                 })
                 .into_any_element()
@@ -1425,13 +1521,13 @@ impl VariableList {
             .id(entry.item_id())
             .group("variable_list_entry")
             .pl_2()
-            .border_1()
-            .border_r_2()
-            .border_color(border_color)
+            .when(is_selected, |this| this.bg(border_color))
             .flex()
             .w_full()
             .h_full()
-            .hover(|style| style.bg(bg_hover_color))
+            .when(!is_selected, |this| {
+                this.hover(|style| style.bg(bg_hover_color))
+            })
             .on_click(cx.listener({
                 let path = path.clone();
                 move |this, _, _window, cx| {
@@ -1482,6 +1578,11 @@ impl VariableList {
                         .text_ui_sm(cx)
                         .w_full()
                         .child(
+                            Icon::new(IconName::Eye)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(
                             Label::new(&Self::center_truncate_string(
                                 watcher.expression.as_ref(),
                                 watcher_len,
@@ -1494,6 +1595,7 @@ impl VariableList {
                             entry,
                             &variable_color,
                             watcher.value.to_string(),
+                            None,
                             cx,
                         )),
                 )
@@ -1554,13 +1656,13 @@ impl VariableList {
             .id(var_ref as usize)
             .group("variable_list_entry")
             .pl_2()
-            .border_1()
-            .border_r_2()
-            .border_color(border_color)
+            .when(is_selected, |this| this.bg(border_color))
             .flex()
             .w_full()
             .h_full()
-            .hover(|style| style.bg(bg_hover_color))
+            .when(!is_selected, |this| {
+                this.hover(|style| style.bg(bg_hover_color))
+            })
             .on_click(cx.listener({
                 move |this, _, _window, cx| {
                     this.selection = Some(path.clone());
@@ -1580,14 +1682,21 @@ impl VariableList {
                         cx.listener(move |this, _, _, cx| this.toggle_entry(&var_path, cx))
                     })
                     .child(
-                        div()
-                            .text_ui(cx)
+                        h_flex()
+                            .gap_1()
+                            .text_ui_sm(cx)
                             .w_full()
                             .truncate()
-                            .when(self.disabled, |this| {
-                                this.text_color(Color::Disabled.color(cx))
-                            })
-                            .child(scope.name.clone()),
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new(scope.name.clone())
+                                    .size(LabelSize::Small)
+                                    .when(self.disabled, |this| this.color(Color::Disabled)),
+                            ),
                     ),
             )
             .into_any()
@@ -1624,22 +1733,31 @@ impl VariableList {
         } else {
             colors.default
         };
-        let border_color = if is_selected && self.focus_handle.contains_focused(window, cx) {
-            colors.marked_active
+        let is_dark = cx.theme().appearance() == theme::Appearance::Dark;
+        let icon_path = Self::variable_icon_path(
+            dap.presentation_hint.as_ref(),
+            dap.type_.as_deref(),
+            state.depth,
+            is_dark,
+        );
+        let selected_bg = if is_selected && self.focus_handle.contains_focused(window, cx) {
+            Some(colors.marked_active)
+        } else if is_selected {
+            Some(colors.hover)
         } else {
-            colors.default
+            None
         };
         let path = variable.path.clone();
         div()
             .id(variable.item_id())
             .group("variable_list_entry")
             .pl_2()
-            .border_1()
-            .border_r_2()
-            .border_color(border_color)
+            .when_some(selected_bg, |this, bg| this.bg(bg))
             .h_4()
             .size_full()
-            .hover(|style| style.bg(bg_hover_color))
+            .when(!is_selected, |this| {
+                this.hover(|style| style.bg(bg_hover_color))
+            })
             .on_click(cx.listener({
                 let path = path.clone();
                 move |this, _, _window, cx| {
@@ -1688,14 +1806,23 @@ impl VariableList {
                         .text_ui_sm(cx)
                         .w_full()
                         .child(
-                            Label::new(&dap.name).when_some(variable_color.name, |this, color| {
-                                this.color(Color::from(color))
-                            }),
+                            img(ImageSource::Resource(Resource::Embedded(icon_path.into())))
+                                .size(px(14.0))
+                                .flex_none(),
+                        )
+                        .child(
+                            Label::new(&dap.name)
+                                .size(LabelSize::Small)
+                                .flex_shrink_0()
+                                .when_some(variable_color.name, |this, color| {
+                                    this.color(Color::from(color))
+                                }),
                         )
                         .child(self.render_variable_value(
                             variable,
                             &variable_color,
                             dap.value.clone(),
+                            dap.type_.as_deref(),
                             cx,
                         )),
                 ),
@@ -1783,7 +1910,7 @@ fn get_entry_color(cx: &Context<VariableList>) -> EntryColors {
     EntryColors {
         default: colors.panel_background,
         hover: colors.ghost_element_hover,
-        marked_active: colors.ghost_element_selected,
+        marked_active: colors.element_selected,
     }
 }
 
