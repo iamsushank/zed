@@ -86,7 +86,17 @@ impl NavigationBar {
             .unwrap_or_default();
     }
 
-    fn render_segment(&self, index: usize, segment: &Segment) -> impl IntoElement {
+    fn render_segment(&self, index: usize, segment: &Segment, cx: &App) -> impl IntoElement {
+        let icon = if segment.is_file {
+            match FileIcons::get_icon(segment.path.as_std_path(), cx) {
+                Some(icon_path) => Icon::from_path(icon_path),
+                None => Icon::new(IconName::File),
+            }
+        } else {
+            Icon::new(IconName::Folder)
+        }
+        .size(IconSize::Small)
+        .color(Color::Muted);
         let project = self.project.clone();
         let workspace = self.workspace.clone();
         let worktree_id = segment.worktree_id;
@@ -96,6 +106,7 @@ impl NavigationBar {
             .anchor(Anchor::BottomLeft)
             .trigger(
                 Button::new(("navigation-bar-button", index), segment.label.clone())
+                    .start_icon(icon)
                     .label_size(LabelSize::Small)
                     .color(Color::Muted)
                     .tooltip(Tooltip::text(if is_file {
@@ -193,7 +204,7 @@ impl Render for NavigationBar {
             if index > 0 {
                 row = row.child(separator());
             }
-            row = row.child(self.render_segment(index, segment));
+            row = row.child(self.render_segment(index, segment, cx));
         }
         for symbol in &self.symbols {
             row = row.child(separator()).child(

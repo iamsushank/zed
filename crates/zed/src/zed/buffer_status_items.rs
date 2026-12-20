@@ -15,7 +15,7 @@ impl IndentationIndicator {
         self.label = editor.read(cx).active_buffer(cx).map(|buffer| {
             let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
             if settings.hard_tabs {
-                SharedString::from("Tab")
+                SharedString::from(format!("Tab ({})", settings.tab_size))
             } else {
                 SharedString::from(format!("{} spaces", settings.tab_size))
             }

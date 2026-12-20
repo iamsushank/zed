@@ -185,25 +185,17 @@ impl Render for StatusBar {
                     .border_b(px(1.0))
                     .border_color(cx.theme().colors().status_bar_background),
             })
-            .child(self.render_left_tools(&sidebar, cx))
+            .child(self.render_left_tools(cx))
             .child(self.render_right_tools(&sidebar, cx))
     }
 }
 
 impl StatusBar {
-    fn render_left_tools(
-        &self,
-        sidebar: &SidebarStatus,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_left_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .gap_1()
             .min_w_0()
             .overflow_x_hidden()
-            .when(
-                sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Left,
-                |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
-            )
             .children(self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
             }))
@@ -227,10 +219,9 @@ impl StatusBar {
                         render_hideable_item("status-bar-right", index, item.as_ref(), cx)
                     }),
             )
-            .when(
-                sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Right,
-                |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
-            )
+            .when(sidebar.show_toggle && !sidebar.open, |this| {
+                this.child(self.render_sidebar_toggle(sidebar, cx))
+            })
     }
 
     fn render_sidebar_toggle(
@@ -238,25 +229,17 @@ impl StatusBar {
         sidebar: &SidebarStatus,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let on_right = sidebar.side == SidebarSide::Right;
+        let icon_on_right = sidebar.side == SidebarSide::Right;
         let has_notifications = sidebar.has_notifications;
         let indicator_border = cx.theme().colors().status_bar_background;
 
         let toggle = sidebar_side_context_menu("sidebar-status-toggle-menu", cx)
-            .anchor(if on_right {
-                Anchor::BottomRight
-            } else {
-                Anchor::BottomLeft
-            })
-            .attach(if on_right {
-                Anchor::TopRight
-            } else {
-                Anchor::TopLeft
-            })
+            .anchor(Anchor::BottomRight)
+            .attach(Anchor::TopRight)
             .trigger(move |_is_active, _window, _cx| {
                 IconButton::new(
                     "toggle-workspace-sidebar",
-                    if on_right {
+                    if icon_on_right {
                         IconName::ThreadsSidebarRightClosed
                     } else {
                         IconName::ThreadsSidebarLeftClosed
@@ -283,13 +266,8 @@ impl StatusBar {
 
         h_flex()
             .gap_0p5()
-            .when(on_right, |this| {
-                this.child(Divider::vertical().color(ui::DividerColor::Border))
-            })
+            .child(Divider::vertical().color(ui::DividerColor::Border))
             .child(toggle)
-            .when(!on_right, |this| {
-                this.child(Divider::vertical().color(ui::DividerColor::Border))
-            })
     }
 }
 
