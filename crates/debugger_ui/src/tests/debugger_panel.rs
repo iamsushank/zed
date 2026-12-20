@@ -2993,3 +2993,85 @@ async fn test_debugger_terminal_pane_has_search_bar(
         })
         .unwrap();
 }
+
+#[gpui::test]
+async fn test_set_breakpoint_properties_preserves_breakpoint_when_cleared(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    use project::debugger::breakpoint_store::{
+        Breakpoint, BreakpointEditAction, BreakpointStore, BreakpointWithPosition,
+    };
+    let fs = FakeFs::new(executor);
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            "main.go": "package main\nfunc main() {\n\tx := 1\n\t_ = x\n}\n"
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("worktree")
+            .read(cx)
+            .id()
+    });
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("main.go")), cx)
+        })
+        .await
+        .expect("open buffer");
+    let abs_path = project.read_with(cx, |_, cx| {
+        BreakpointStore::abs_path_from_buffer(&buffer, cx).expect("abs path")
+    });
+    let breakpoint_store = project.read_with(cx, |project, _| project.breakpoint_store());
+
+    let anchor = buffer.read_with(cx, |buffer, _| {
+        buffer.anchor_before(language::Point::new(2, 0))
+    });
+    breakpoint_store.update(cx, |store, cx| {
+        store.toggle_breakpoint(
+            buffer.clone(),
+            BreakpointWithPosition {
+                position: anchor,
+                bp: Breakpoint::new_standard(),
+            },
+            BreakpointEditAction::Toggle,
+            cx,
+        );
+        store.set_breakpoint_properties(
+            &abs_path,
+            2,
+            Some("x == 1".into()),
+            Some("hit".into()),
+            Some("2".into()),
+            cx,
+        );
+    });
+
+    let bps = breakpoint_store.read_with(cx, |store, cx| {
+        store.source_breakpoints_from_path(&abs_path, cx)
+    });
+    assert_eq!(bps.len(), 1);
+    assert_eq!(bps[0].condition.as_deref(), Some("x == 1"));
+    assert_eq!(bps[0].message.as_deref(), Some("hit"));
+    assert_eq!(bps[0].hit_condition.as_deref(), Some("2"));
+
+    breakpoint_store.update(cx, |store, cx| {
+        store.set_breakpoint_properties(&abs_path, 2, None, Some("".into()), None, cx);
+    });
+
+    let bps = breakpoint_store.read_with(cx, |store, cx| {
+        store.source_breakpoints_from_path(&abs_path, cx)
+    });
+    assert_eq!(bps.len(), 1);
+    assert_eq!(bps[0].condition, None);
+    assert_eq!(bps[0].message, None);
+    assert_eq!(bps[0].hit_condition, None);
+}

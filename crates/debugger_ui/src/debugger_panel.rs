@@ -640,11 +640,8 @@ impl DebugPanel {
         let new_session_button = IconButton::new("debug-new-session", IconName::Plus)
             .icon_size(IconSize::Small)
             .on_click(|_, window, cx| window.dispatch_action(crate::Start.boxed_clone(), cx))
-            .tooltip({
-                let focus_handle = focus_handle.clone();
-                move |_window, cx| {
-                    Tooltip::for_action_in("Start Debug Session", &crate::Start, &focus_handle, cx)
-                }
+            .tooltip(move |_window, cx| {
+                Tooltip::for_action_in("Start Debug Session", &crate::Start, &focus_handle, cx)
             });
 
         let edit_debug_json_button = IconButton::new("debug-edit-debug-json", IconName::Code)
