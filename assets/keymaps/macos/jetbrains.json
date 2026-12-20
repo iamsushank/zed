@@ -272,4 +272,15 @@
       "cmd-k": null,
     },
   },
+  {
+    "context": "TextFinder || (TextFinder > Picker > Editor) || (TextFinder > Editor)",
+    "bindings": {
+      "alt-p": "text_finder::ScopeInProject",
+      "alt-m": "text_finder::ScopeModule",
+      "alt-d": "text_finder::ScopeDirectory",
+      "alt-s": "text_finder::ScopeNamed",
+      "tab": "text_finder::FocusNextField",
+      "shift-tab": "text_finder::FocusPreviousField",
+    },
+  },
 ]
