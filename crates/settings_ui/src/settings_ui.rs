@@ -5735,6 +5735,12 @@ pub mod test {
 
     pub fn register_settings(cx: &mut App) {
         settings::init(cx);
+        // Layout assertions below were measured at the upstream 16px UI font; One IDE defaults to 13px.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        });
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         menu::init();
