@@ -155,3 +155,25 @@ Coloured file-type and folder icons for the bundled "Islands" and "Islands Light
 ### Derived
 
 - projectRoot.svg (blue variant derived from expui/nodes/folder.svg; only the fill and stroke colours differ)
+
+## Completion symbol icons (assets/icons/symbols/)
+
+Coloured completion item kind icons copied unmodified from the OpenIDEA source tree (`src/ui/expui/nodes/`, originally JetBrains IntelliJ Platform "expui" icons from intellij-community, Apache-2.0). Each icon has a light file (`name.svg`) and a dark file (`name_dark.svg`), keeping their copyright comments.
+
+- annotation.svg / annotation_dark.svg (from expui/nodes/annotation.svg)
+- class.svg / class_dark.svg (from expui/nodes/class.svg)
+- constant.svg / constant_dark.svg (from expui/nodes/constant.svg)
+- constructor.svg / constructor_dark.svg (from expui/nodes/constructor.svg)
+- enum.svg / enum_dark.svg (from expui/nodes/enum.svg)
+- field.svg / field_dark.svg (from expui/nodes/field.svg)
+- function.svg / function_dark.svg (from expui/nodes/function.svg)
+- interface.svg / interface_dark.svg (from expui/nodes/interface.svg)
+- method.svg / method_dark.svg (from expui/nodes/method.svg)
+- module.svg / module_dark.svg (from expui/nodes/module.svg)
+- package.svg / package_dark.svg (from expui/nodes/package.svg)
+- parameter.svg / parameter_dark.svg (from expui/nodes/parameter.svg)
+- property.svg / property_dark.svg (from expui/nodes/property.svg)
+- record.svg / record_dark.svg (from expui/nodes/record.svg)
+- template.svg / template_dark.svg (from expui/nodes/template.svg)
+- type.svg / type_dark.svg (from expui/nodes/type.svg)
+- variable.svg / variable_dark.svg (from expui/nodes/variable.svg)
