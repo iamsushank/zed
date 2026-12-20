@@ -164,7 +164,7 @@
       "cmd-o": "project_symbols::Toggle", // JetBrains: Go to Class
       "cmd-1": "project_panel::ToggleFocus",
       "cmd-5": "debug_panel::ToggleFocus",
-      "cmd-6": "diagnostics::Deploy",
+      "cmd-6": "diagnostics::ToggleFocus",
       "cmd-7": "outline_panel::ToggleFocus",
       "cmd-9": "git_tool_window::ToggleFocus",
     },
@@ -177,7 +177,7 @@
       "cmd-3": null, // Find Panel (bottom dock)
       "cmd-4": null, // Run Panel (bottom dock)
       "cmd-5": "debug_panel::ToggleFocus",
-      "cmd-6": "diagnostics::Deploy",
+      "cmd-6": "diagnostics::ToggleFocus",
       "cmd-7": "outline_panel::ToggleFocus",
       "cmd-8": null, // Services (bottom dock)
       "cmd-9": "git_tool_window::ToggleFocus",

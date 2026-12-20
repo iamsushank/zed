@@ -12,7 +12,10 @@ use ui::{Button, ButtonLike, Color, Icon, IconName, Label, Tooltip, h_flex, prel
 use util::ResultExt;
 use workspace::{HideStatusItem, StatusItemView, ToolbarItemEvent, Workspace, item::ItemHandle};
 
-use crate::{Deploy, IncludeWarnings, ProjectDiagnosticsEditor};
+use crate::{
+    IncludeWarnings,
+    problems_panel::{ProblemsPanel, ToggleFocus},
+};
 
 /// The status bar item that displays diagnostic counts.
 pub struct DiagnosticIndicator {
@@ -117,9 +120,7 @@ impl Render for DiagnosticIndicator {
                     .child(diagnostic_indicator)
                     .tab_index(0isize)
                     .aria_label(diagnostics_label)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action("Project Diagnostics", &Deploy, cx)
-                    })
+                    .tooltip(move |_window, cx| Tooltip::for_action("Problems", &ToggleFocus, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {
                             if this.summary.error_count == 0 && this.summary.warning_count > 0 {
@@ -128,12 +129,7 @@ impl Render for DiagnosticIndicator {
                                 );
                             }
                             workspace.update(cx, |workspace, cx| {
-                                ProjectDiagnosticsEditor::deploy(
-                                    workspace,
-                                    &Default::default(),
-                                    window,
-                                    cx,
-                                )
+                                workspace.toggle_panel_focus::<ProblemsPanel>(window, cx);
                             })
                         }
                     })),

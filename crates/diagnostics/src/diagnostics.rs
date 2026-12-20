@@ -1,4 +1,5 @@
 pub mod items;
+pub mod problems_panel;
 mod toolbar_controls;
 
 mod buffer_diagnostics;
@@ -70,6 +71,12 @@ pub fn init(cx: &mut App) {
     editor::set_diagnostic_renderer(diagnostic_renderer::DiagnosticRenderer {}, cx);
     cx.observe_new(ProjectDiagnosticsEditor::register).detach();
     cx.observe_new(BufferDiagnosticsEditor::register).detach();
+    cx.observe_new(
+        |workspace: &mut Workspace, _: Option<&mut Window>, _: &mut Context<Workspace>| {
+            problems_panel::register(workspace);
+        },
+    )
+    .detach();
 }
 
 pub(crate) struct ProjectDiagnosticsEditor {

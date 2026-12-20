@@ -84,6 +84,11 @@ const TOOL_WINDOWS: &[ToolWindow] = &[
         icon: IconName::ListTree,
         action_name: "outline_panel::ToggleFocus",
     },
+    ToolWindow {
+        title: "Problems",
+        icon: IconName::Warning,
+        action_name: "diagnostics::ToggleFocus",
+    },
 ];
 
 pub struct RecentFiles {
