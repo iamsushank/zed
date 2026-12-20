@@ -1,5 +1,23 @@
 [
   {
+    "token_type": "method",
+    "token_modifiers": [
+      "trait"
+    ],
+    "style": [
+      "function.trait.rust"
+    ]
+  },
+  {
+    "token_type": "function",
+    "token_modifiers": [
+      "trait"
+    ],
+    "style": [
+      "function.trait.rust"
+    ]
+  },
+  {
     "token_type": "interface",
     "token_modifiers": [
       "defaultLibrary"
