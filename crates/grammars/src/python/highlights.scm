@@ -2,15 +2,15 @@
 (identifier) @variable
 
 (attribute
-  attribute: (identifier) @property)
+  attribute: (identifier) @variable)
 
 ; CamelCase for classes
 ((identifier) @type.class
   (#match? @type.class "^_*[A-Z][A-Za-z0-9_]*$"))
 
 ; ALL_CAPS for constants:
-((identifier) @constant
-  (#match? @constant "^_*[A-Z][A-Z0-9_]*$"))
+((identifier) @constant.python
+  (#match? @constant.python "^_*[A-Z][A-Z0-9_]*$"))
 
 (type
   (identifier) @type)
@@ -78,6 +78,29 @@
     (identifier) @type))
   (#eq? @_issubclass "issubclass"))
 
+((function_definition
+  name: (identifier) @function.predefined)
+  (#match? @function.predefined "^__[a-z0-9_]+__$"))
+
+; Class-level attributes: lowercase ones are shown as static members
+(class_definition
+  body: (block
+    (expression_statement
+      (assignment
+        left: (identifier) @property.static))))
+
+(class_definition
+  body: (block
+    (expression_statement
+      (assignment
+        left: (identifier) @constant.python
+        (#match? @constant.python "^_*[A-Z][A-Z0-9_]*$")))))
+
+((string
+  (string_start) @_start
+  (string_content) @string.fstring)
+  (#match? @_start "^[rRbBuU]*[fF]"))
+
 ; Function arguments
 (function_definition
   parameters: (parameters
@@ -137,10 +160,9 @@
   (false)
 ] @boolean
 
-[
-  (none)
-  (ellipsis)
-] @constant.builtin
+(none) @boolean
+
+(ellipsis) @constant.builtin
 
 [
   (integer)
@@ -232,8 +254,8 @@
 (class_definition
   body: (block
     (function_definition
-      name: (identifier) @function.method.constructor
-      (#eq? @function.method.constructor "__init__")
+      name: (identifier) @function.predefined
+      (#eq? @function.predefined "__init__")
       body: (block
         (expression_statement
           (assignment))

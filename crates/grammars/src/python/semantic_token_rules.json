@@ -1,5 +1,55 @@
 [
   {
+    "token_type": "function",
+    "token_modifiers": ["declaration"],
+    "style": []
+  },
+  {
+    "token_type": "function",
+    "token_modifiers": ["definition"],
+    "style": []
+  },
+  {
+    "token_type": "method",
+    "token_modifiers": ["declaration"],
+    "style": []
+  },
+  {
+    "token_type": "method",
+    "token_modifiers": ["definition"],
+    "style": []
+  },
+  {
+    "token_type": "class",
+    "token_modifiers": ["defaultLibrary"],
+    "style": ["type.builtin"]
+  },
+  {
+    "token_type": "function",
+    "token_modifiers": ["defaultLibrary"],
+    "style": ["function.builtin"]
+  },
+  {
+    "token_type": "function",
+    "style": ["function.call"]
+  },
+  {
+    "token_type": "method",
+    "style": ["function.method.call"]
+  },
+  {
+    "token_type": "decorator",
+    "style": ["function.decorator"]
+  },
+  {
+    "token_type": "property",
+    "style": []
+  },
+  {
+    "token_type": "variable",
+    "style": []
+  },
+  {
     "token_type": "selfParameter",
     "style": ["variable.special"]
   },
@@ -12,9 +62,4 @@
     "token_type": "builtinConstant",
     "style": ["constant.builtin"]
   },
-  {
-    "token_type": "variable",
-    "token_modifiers": ["readonly"],
-    "style": ["constant"]
-  }
 ]
