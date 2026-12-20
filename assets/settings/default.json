@@ -45,7 +45,7 @@
     // "calt": false
   },
   // The default font size for text in the editor
-  "buffer_font_size": 11.25,
+  "buffer_font_size": 13,
   // The weight of the editor font in standard CSS units from 100 to 900.
   "buffer_font_weight": 400,
   // Set the buffer's line height.
@@ -1495,7 +1495,7 @@
   // - "full": Use LSP semantic tokens exclusively to highlight the text, tree-sitter syntax highlighting is off.
   //
   // May require language server restart to properly apply.
-  "semantic_tokens": "off",
+  "semantic_tokens": "combined",
 
   // Controls whether folding ranges from language servers are used instead of
   // tree-sitter and indent-based folding.
