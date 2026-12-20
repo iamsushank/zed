@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, Context, Focusable, IntoElement, ParentElement, SharedString, Styled, TaskExt,
-    Window, hsla, white,
+    Window,
 };
 use platform_title_bar::TitleBarSettings;
 use settings::Settings as _;
@@ -16,63 +16,6 @@ use crate::TitleBar;
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const TASK_POLL_MINIMUM_TICKS: usize = 6;
-
-pub(crate) fn project_initials(name: &str) -> String {
-    let text = name.trim();
-    let leading_word: Vec<char> = text
-        .chars()
-        .skip_while(|character| !character.is_alphabetic())
-        .take_while(|character| character.is_alphanumeric())
-        .collect();
-
-    if let Some((first, rest)) = leading_word.split_first()
-        && let Some(second) = rest.iter().find(|character| character.is_uppercase())
-    {
-        return format!("{first}{second}").to_uppercase();
-    }
-
-    for separator in [' ', ',', '-', '_', '.'] {
-        let words: Vec<&str> = text
-            .split(separator)
-            .filter(|word| !word.is_empty())
-            .collect();
-        if words.len() >= 2
-            && let (Some(first), Some(last)) = (
-                words.first().and_then(|word| word.chars().next()),
-                words.last().and_then(|word| word.chars().next()),
-            )
-        {
-            return format!("{first}{last}").to_uppercase();
-        }
-    }
-
-    leading_word
-        .first()
-        .map(|character| character.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string())
-}
-
-fn project_color(name: &str) -> gpui::Hsla {
-    let hash = name.bytes().fold(5381u32, |hash, byte| {
-        hash.wrapping_mul(33) ^ u32::from(byte)
-    });
-    hsla((hash % 360) as f32 / 360., 0.5, 0.42, 1.)
-}
-
-pub(crate) fn render_project_badge(name: &str) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(22.))
-        .rounded(px(6.))
-        .bg(project_color(name))
-        .text_color(white())
-        .text_size(px(10.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(project_initials(name))
-}
 
 impl TitleBar {
     pub(crate) fn project_trigger(
@@ -96,7 +39,7 @@ impl TitleBar {
                 h_flex()
                     .gap_1p5()
                     .when(show_badge, |this| {
-                        this.child(render_project_badge(display_name))
+                        this.child(recent_projects::render_project_badge(display_name, px(22.)))
                     })
                     .child(
                         Label::new(display_name.to_string())
@@ -538,19 +481,5 @@ impl TitleBar {
                     })),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::project_initials;
-
-    #[test]
-    fn project_initials_follow_camel_case_and_separators() {
-        assert_eq!(project_initials("MyProject"), "MP");
-        assert_eq!(project_initials("idea"), "I");
-        assert_eq!(project_initials("open-idea"), "OI");
-        assert_eq!(project_initials("one ide tools"), "OT");
-        assert_eq!(project_initials(""), "?");
     }
 }

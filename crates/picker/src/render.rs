@@ -254,7 +254,7 @@ impl<D: PickerDelegate> Picker<D> {
                 )
             })
             .when(self.delegate.match_count() == 0, |el| {
-                el.when_some(self.delegate.no_matches_text(window, cx), |el, text| {
+                el.children(self.delegate.render_header(window, cx)).when_some(self.delegate.no_matches_text(window, cx), |el, text| {
                     el.child(
                         v_flex().flex_grow_1().py_2().child(
                             ListItem::new("empty_state")
