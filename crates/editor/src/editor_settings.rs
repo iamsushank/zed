@@ -63,6 +63,7 @@ pub struct EditorSettings {
     pub inline_code_actions: bool,
     pub drag_and_drop_selection: DragAndDropSelection,
     pub code_lens: CodeLens,
+    pub code_vision: CodeVision,
     pub lsp_document_colors: DocumentColorsRenderMode,
     pub lsp_document_links: bool,
     pub minimum_contrast_for_highlights: f32,
@@ -131,6 +132,14 @@ pub struct Scrollbar {
     pub diagnostics: ScrollbarDiagnostics,
     pub cursors: bool,
     pub axes: ScrollbarAxes,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CodeVision {
+    pub enabled: bool,
+    pub usages: bool,
+    pub implementations: bool,
+    pub author: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -343,6 +352,15 @@ impl Settings for EditorSettings {
                 delay: drag_and_drop_selection.delay.unwrap(),
             },
             code_lens: editor.code_lens.unwrap(),
+            code_vision: {
+                let code_vision = editor.code_vision.unwrap();
+                CodeVision {
+                    enabled: code_vision.enabled.unwrap(),
+                    usages: code_vision.usages.unwrap(),
+                    implementations: code_vision.implementations.unwrap(),
+                    author: code_vision.author.unwrap(),
+                }
+            },
             lsp_document_colors: editor.lsp_document_colors.unwrap(),
             lsp_document_links: editor.lsp_document_links.unwrap(),
             minimum_contrast_for_highlights: editor.minimum_contrast_for_highlights.unwrap().0,

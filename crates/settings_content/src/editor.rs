@@ -238,6 +238,9 @@ pub struct EditorSettingsContent {
     /// Default: "off"
     pub code_lens: Option<CodeLens>,
 
+    /// Usage, implementation and author hints shown above declarations.
+    pub code_vision: Option<CodeVisionContent>,
+
     /// How to render LSP `textDocument/documentColor` colors in the editor.
     ///
     /// Default: [`DocumentColorsRenderMode::Inlay`]
@@ -519,6 +522,29 @@ pub enum GitGutterWidth {
     Default,
     /// A fixed pixel width for the git diff indicators.
     Custom(crate::PixelSetting),
+}
+
+/// Code vision related settings
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct CodeVisionContent {
+    /// Whether to show usage, implementation and author hints above declarations.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether to show the number of usages of a declaration.
+    ///
+    /// Default: true
+    pub usages: Option<bool>,
+    /// Whether to show the number of implementations of an interface or interface method,
+    /// and the gutter markers that jump between interfaces and implementations.
+    ///
+    /// Default: true
+    pub implementations: Option<bool>,
+    /// Whether to show the author and date of the last change to a declaration.
+    ///
+    /// Default: true
+    pub author: Option<bool>,
 }
 
 /// Gutter related settings

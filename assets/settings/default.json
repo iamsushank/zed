@@ -469,6 +469,18 @@
   // 3. Display code lenses in the code action menu.
   //      "code_lens": "menu",
   "code_lens": "off",
+  // Usage, implementation and author hints shown above declarations.
+  "code_vision": {
+    // Whether to show the hints at all.
+    "enabled": true,
+    // Whether to show the number of usages.
+    "usages": true,
+    // Whether to show implementation counts and the gutter markers that
+    // jump between interfaces and their implementations.
+    "implementations": true,
+    // Whether to show the author and date of the last change.
+    "author": true,
+  },
   // What to do when go to definition yields no results.
   //
   // 1. Do nothing: `none`

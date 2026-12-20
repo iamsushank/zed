@@ -2644,6 +2644,36 @@ impl EditorElement {
         })
     }
 
+    fn layout_implementation_markers(
+        &self,
+        gutter: &Gutter<'_>,
+        markers: HashMap<DisplayRow, crate::code_vision::ImplementationMarker>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        if self.split_side == Some(SplitSide::Left) {
+            return Vec::new();
+        }
+
+        self.editor.update(cx, |editor, cx| {
+            markers
+                .into_iter()
+                .filter_map(|(row, marker)| {
+                    gutter.layout_item_skipping_folds(
+                        row,
+                        |cx, _| {
+                            editor
+                                .render_implementation_marker(row, marker, cx)
+                                .into_any_element()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .collect_vec()
+        })
+    }
+
     fn layout_gutter_hover_button(
         &self,
         gutter: &Gutter,
@@ -5686,6 +5716,10 @@ impl EditorElement {
 
         for bookmark in layout.bookmarks.iter_mut() {
             bookmark.paint(window, cx);
+        }
+
+        for marker in layout.implementation_markers.iter_mut() {
+            marker.paint(window, cx);
         }
 
         for breakpoint in layout.breakpoints.iter_mut() {
@@ -9912,6 +9946,22 @@ impl Element for EditorElement {
                         .unwrap_or(gutter_settings.breakpoints);
 
                     breakpoint_rows.retain(|k, _| !run_indicator_rows.contains(k));
+
+                    let mut implementation_marker_rows = self
+                        .editor
+                        .read(cx)
+                        .implementation_markers(start_row..end_row, &snapshot);
+                    implementation_marker_rows.retain(|row, _| {
+                        !run_indicator_rows.contains(row)
+                            && !breakpoint_rows.contains_key(row)
+                            && !bookmark_rows.contains(row)
+                    });
+                    let implementation_markers = self.layout_implementation_markers(
+                        &gutter,
+                        implementation_marker_rows,
+                        window,
+                        cx,
+                    );
                     let mut breakpoints = if show_breakpoints {
                         self.layout_breakpoints(&gutter, &breakpoint_rows, window, cx)
                     } else {
@@ -10239,6 +10289,7 @@ impl Element for EditorElement {
                         mouse_context_menu,
                         test_indicators,
                         bookmarks,
+                        implementation_markers,
                         breakpoints,
                         diff_review_button,
                         crease_toggles,
@@ -10447,6 +10498,7 @@ pub struct EditorLayout {
     selections: Vec<(PlayerColor, Vec<SelectionLayout>)>,
     test_indicators: Vec<AnyElement>,
     bookmarks: Vec<AnyElement>,
+    implementation_markers: Vec<AnyElement>,
     breakpoints: Vec<AnyElement>,
     diff_review_button: Option<AnyElement>,
     crease_toggles: Vec<Option<AnyElement>>,

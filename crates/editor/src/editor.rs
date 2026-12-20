@@ -17,6 +17,7 @@ mod bracket_colorization;
 mod clangd_ext;
 pub mod code_context_menus;
 mod code_lens;
+mod code_vision;
 mod debugger_hover;
 pub mod display_map;
 mod document_colors;
@@ -147,6 +148,7 @@ use code_context_menus::{
     CompletionsMenu, ContextMenuOrigin,
 };
 use code_lens::CodeLensState;
+use code_vision::CodeVisionState;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use convert_case::{Case, Casing};
 use cursor_animation::CursorAnimationStates;
@@ -1188,6 +1190,7 @@ pub struct Editor {
     selection_drag_state: SelectionDragState,
     colors: Option<LspColorData>,
     code_lens: Option<CodeLensState>,
+    code_vision: CodeVisionState,
     post_scroll_update: Task<()>,
     use_document_folding_ranges: bool,
     inlay_hints: Option<LspInlayHintData>,
@@ -2548,6 +2551,7 @@ impl Editor {
             offscreen_lsp_data_tasks: HashMap::default(),
             colors: None,
             code_lens: None,
+            code_vision: CodeVisionState::default(),
             use_document_folding_ranges: false,
             inlay_hints: None,
             next_color_inlay_id: 0,
@@ -10466,6 +10470,8 @@ impl Editor {
                 self.refresh_document_colors(None, window, cx);
             }
 
+            self.refresh_code_vision(cx);
+
             let code_lens_inline =
                 self.enable_code_lens && EditorSettings::get_global(cx).code_lens.inline();
             let was_inline = self.code_lens.is_some();
@@ -11433,6 +11439,7 @@ impl Editor {
         self.refresh_document_links(for_buffer, cx);
         self.refresh_folding_ranges(for_buffer, window, cx);
         self.refresh_code_lenses(for_buffer, window, cx);
+        self.refresh_code_vision(cx);
         self.refresh_document_symbols(for_buffer, cx);
     }
 
@@ -11536,6 +11543,7 @@ impl Editor {
             }
         }
         self.remove_invalid_code_lenses(buffer_ids, buffers_removed, &snapshot, cx);
+        self.remove_invalid_code_vision(buffer_ids, buffers_removed, &snapshot, cx);
         self.remove_invalid_inline_diagnostics(buffer_ids, buffers_removed, &snapshot, cx);
         self.remove_invalid_document_colors(buffer_ids, buffers_removed, &snapshot, cx);
     }
@@ -11761,6 +11769,7 @@ impl Editor {
         self.colorize_brackets(false, cx);
         self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
         self.resolve_visible_code_lenses(cx);
+        self.refresh_code_vision(cx);
 
         if !self.buffer().read(cx).is_singleton() || self.needs_initial_data_update {
             self.needs_initial_data_update = false;
