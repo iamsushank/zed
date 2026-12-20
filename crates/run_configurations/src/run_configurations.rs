@@ -1,6 +1,10 @@
+pub mod dialog;
+pub mod icons;
 pub mod model;
 pub mod persistence;
 
+pub use dialog::{EditConfigurations, EditConfigurationsDialog, init, open_edit_configurations};
+pub use icons::config_type_icon;
 pub use model::{
     CargoCommand, CargoConfig, ConfigurationScope, DebugConfig, GenericConfig, GoBuildConfig,
     GoRunKind, GoTestConfig, GoTestKind, NpmConfig, RunConfiguration, RunConfigurationKind,
