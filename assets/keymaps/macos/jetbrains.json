@@ -1,5 +1,12 @@
 [
   {
+    "context": "Editor && showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "editor::ConfirmCompletionReplace",
+    },
+  },
+  {
     "context": "Workspace",
     "use_key_equivalents": true,
     "bindings": {
