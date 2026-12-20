@@ -146,7 +146,7 @@
       "alt-5": "debug_panel::ToggleFocus",
       "alt-6": "diagnostics::Deploy",
       "alt-7": "outline_panel::ToggleFocus",
-      "alt-9": "git_panel::ToggleFocus",
+      "alt-9": "git_tool_window::ToggleFocus",
     },
   },
   {
@@ -160,7 +160,7 @@
       "alt-6": "diagnostics::Deploy",
       "alt-7": "outline_panel::ToggleFocus",
       "alt-8": null, // Services (bottom dock)
-      "alt-9": "git_panel::ToggleFocus",
+      "alt-9": "git_tool_window::ToggleFocus",
       "alt-0": "git_panel::ToggleFocus",
     },
   },

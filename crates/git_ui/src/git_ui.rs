@@ -53,6 +53,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+pub mod git_tool_window;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -118,6 +119,7 @@ pub fn init(cx: &mut App) {
         branch_diff::BranchDiff::register(workspace, cx);
         CommitModal::register(workspace);
         git_panel::register(workspace);
+        git_tool_window::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
 
