@@ -4031,6 +4031,15 @@ mod tests {
     ) {
         let app_state = init_test(cx);
         set_on_new_window(Some(settings::OnNewWindow::Readme), cx);
+        // The main toolbar resolves run configurations against the real filesystem, which
+        // the deterministic test scheduler rejects.
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.title_bar.get_or_insert_default().main_toolbar = Some(false);
+                });
+            });
+        });
         server_cx.update(|cx| {
             release_channel::init(Version::new(0, 0, 0), cx);
             HeadlessProject::init(cx);
