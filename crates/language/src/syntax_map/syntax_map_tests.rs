@@ -720,7 +720,7 @@ fn test_pasting_new_injection_line_between_others(cx: &mut App) {
     assert_capture_ranges(
         &syntax_map,
         &buffer,
-        &["type"],
+        &["type.rust"],
         "
         fn a() {
             b!(«B» {});

@@ -2,32 +2,63 @@
 
 (metavariable) @variable
 
-(type_identifier) @type
+(type_identifier) @type.rust
 
-(fragment_specifier) @type
+(fragment_specifier) @type.rust
 
 (primitive_type) @type.builtin
 
-(self) @variable.special
+(self) @variable.special.rust
 
 (field_identifier) @property
 
 (shorthand_field_identifier) @property
 
+; Reading a field is plain text; declaring or initializing one is not
+(field_expression
+  field: (field_identifier) @variable)
+
+(scoped_identifier
+  path: (identifier) @namespace.rust)
+
+(scoped_identifier
+  path: (scoped_identifier
+    name: (identifier) @namespace.rust))
+
+(scoped_type_identifier
+  path: (identifier) @namespace.rust)
+
+(scoped_type_identifier
+  path: (scoped_identifier
+    name: (identifier) @namespace.rust))
+
+(use_declaration
+  argument: (scoped_identifier
+    path: (identifier) @namespace.rust))
+
+(mod_item
+  name: (identifier) @namespace.rust)
+
+(use_declaration
+  argument: (identifier) @namespace.rust)
+
+(extern_crate_declaration
+  name: (identifier) @namespace.rust)
+
 (trait_item
-  name: (type_identifier) @type.interface)
+  name: (type_identifier) @type.trait.rust)
 
 (impl_item
-  trait: (type_identifier) @type.interface)
+  trait: (type_identifier) @type.trait.rust)
 
 (abstract_type
-  trait: (type_identifier) @type.interface)
+  trait: (type_identifier) @type.trait.rust)
 
 (dynamic_type
-  trait: (type_identifier) @type.interface)
+  trait: (type_identifier) @type.trait.rust)
 
 (trait_bounds
-  (type_identifier) @type.interface)
+  (type_identifier) @type.trait.rust)
 
 (call_expression
   function: [
@@ -35,7 +66,7 @@
     (scoped_identifier
       name: (identifier) @function)
     (field_expression
-      field: (field_identifier) @function.method)
+      field: (field_identifier) @function)
   ])
 
 (generic_function
@@ -55,29 +86,43 @@
 
 (macro_invocation
   macro: [
-    (identifier) @function.special
+    (identifier) @function.macro.rust
     (scoped_identifier
-      name: (identifier) @function.special)
+      name: (identifier) @function.macro.rust)
   ])
 
 (macro_invocation
-  "!" @function.special)
+  "!" @function.macro.rust)
 
 (macro_definition
-  name: (identifier) @function.special.definition)
+  name: (identifier) @function.macro.rust)
 
 ; Identifier conventions
 ; Assume uppercase names are types/enum-constructors
-((identifier) @type
-  (#match? @type "^[A-Z]"))
+((identifier) @type.rust
+  (#match? @type.rust "^[A-Z]"))
 
-; Assume all-caps names are constants
-((identifier) @constant
-  (#match? @constant "^_*[A-Z][A-Z\\d_]*$"))
+; Single capital letters are almost always generic type parameters
+((type_identifier) @type.parameter.rust
+  (#match? @type.parameter.rust "^[A-Z]$"))
+
+(enum_item
+  name: (type_identifier) @type.enum.rust)
+
+; Variants named through their enum: `Kind::Square`
+(scoped_identifier
+  path: (identifier) @type.rust
+  name: (identifier) @variant.rust
+  (#match? @variant.rust "^[A-Z]"))
+
+(scoped_type_identifier
+  path: (identifier) @type.rust
+  name: (type_identifier) @variant.rust
+  (#match? @type.rust "^[A-Z]"))
 
 ; Ensure enum variants are highlighted correctly regardless of naming convention
 (enum_variant
-  name: (identifier) @type)
+  name: (identifier) @variant.rust)
 
 [
   "("
@@ -223,8 +268,8 @@
 operator: "/" @operator
 
 (lifetime
-  "'" @lifetime
-  (identifier) @lifetime)
+  "'" @lifetime.rust
+  (identifier) @lifetime.rust)
 
 (parameter
   (identifier) @variable.parameter)

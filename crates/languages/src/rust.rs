@@ -1538,7 +1538,7 @@ mod tests {
         language.set_theme(&theme);
 
         let highlight_function = grammar.highlight_id_for_name("function").unwrap();
-        let highlight_type = grammar.highlight_id_for_name("type").unwrap();
+        let highlight_type = grammar.highlight_id_for_name("type.rust").unwrap();
         let highlight_keyword = grammar.highlight_id_for_name("keyword").unwrap();
         let highlight_field = grammar.highlight_id_for_name("property").unwrap();
 
@@ -2066,7 +2066,7 @@ mod tests {
         language.set_theme(&theme);
 
         let highlight_function = grammar.highlight_id_for_name("function").unwrap();
-        let highlight_type = grammar.highlight_id_for_name("type").unwrap();
+        let highlight_type = grammar.highlight_id_for_name("type.rust").unwrap();
         let highlight_keyword = grammar.highlight_id_for_name("keyword").unwrap();
 
         assert_eq!(

@@ -1,150 +1,320 @@
 [
   {
-    "token_type": "angle",
-    "style": ["punctuation.bracket"]
+    "token_type": "interface",
+    "token_modifiers": [
+      "defaultLibrary"
+    ],
+    "style": [
+      "type.rust"
+    ]
   },
   {
-    "token_type": "arithmetic",
-    "style": ["punctuation"]
+    "token_type": "function",
+    "token_modifiers": [
+      "defaultLibrary"
+    ],
+    "style": [
+      "function"
+    ]
   },
   {
-    "token_type": "attribute",
-    "style": ["attribute", "decorator"]
+    "token_type": "method",
+    "token_modifiers": [
+      "defaultLibrary"
+    ],
+    "style": [
+      "function"
+    ]
   },
   {
-    "token_type": "attributeBracket",
-    "style": ["punctuation.bracket"]
+    "token_type": "selfParameter",
+    "style": [
+      "variable.special.rust"
+    ]
   },
   {
-    "token_type": "bitwise",
-    "style": ["operator"]
+    "token_type": "namespace",
+    "style": [
+      "namespace.rust"
+    ]
   },
   {
-    "token_type": "boolean",
-    "style": ["boolean"]
+    "token_type": "struct",
+    "style": [
+      "type.rust"
+    ]
   },
   {
-    "token_type": "brace",
-    "style": ["punctuation.bracket"]
+    "token_type": "class",
+    "style": [
+      "type.rust"
+    ]
   },
   {
-    "token_type": "bracket",
-    "style": ["punctuation.bracket"]
+    "token_type": "type",
+    "style": [
+      "type.rust"
+    ]
   },
   {
-    "token_type": "builtinAttribute",
-    "style": ["attribute", "decorator"]
+    "token_type": "enum",
+    "style": [
+      "type.enum.rust"
+    ]
   },
   {
-    "token_type": "builtinType",
-    "style": ["type"]
+    "token_type": "interface",
+    "style": [
+      "type.trait.rust"
+    ]
   },
   {
-    "token_type": "character",
-    "style": ["text.literal"]
+    "token_type": "typeParameter",
+    "style": [
+      "type.parameter.rust"
+    ]
   },
   {
-    "token_type": "colon",
-    "style": ["punctuation"]
+    "token_type": "enumMember",
+    "style": [
+      "variant.rust"
+    ]
   },
   {
-    "token_type": "comma",
-    "style": ["punctuation"]
+    "token_type": "property",
+    "style": []
   },
   {
-    "token_type": "comparison",
-    "style": ["operator"]
-  },
-  {
-    "token_type": "constParameter",
-    "style": ["constant"]
-  },
-  {
-    "token_type": "const",
-    "style": ["constant"]
+    "token_type": "macro",
+    "style": [
+      "function.macro.rust"
+    ]
   },
   {
     "token_type": "derive",
-    "style": ["attribute", "decorator"]
+    "style": [
+      "attribute",
+      "decorator"
+    ]
+  },
+  {
+    "token_type": "angle",
+    "style": [
+      "punctuation.bracket"
+    ]
+  },
+  {
+    "token_type": "arithmetic",
+    "style": [
+      "punctuation"
+    ]
+  },
+  {
+    "token_type": "attribute",
+    "style": [
+      "attribute",
+      "decorator"
+    ]
+  },
+  {
+    "token_type": "attributeBracket",
+    "style": [
+      "punctuation.bracket"
+    ]
+  },
+  {
+    "token_type": "bitwise",
+    "style": [
+      "operator"
+    ]
+  },
+  {
+    "token_type": "boolean",
+    "style": [
+      "boolean"
+    ]
+  },
+  {
+    "token_type": "brace",
+    "style": [
+      "punctuation.bracket"
+    ]
+  },
+  {
+    "token_type": "bracket",
+    "style": [
+      "punctuation.bracket"
+    ]
+  },
+  {
+    "token_type": "builtinAttribute",
+    "style": [
+      "attribute",
+      "decorator"
+    ]
+  },
+  {
+    "token_type": "builtinType",
+    "style": [
+      "type.builtin"
+    ]
+  },
+  {
+    "token_type": "character",
+    "style": [
+      "text.literal"
+    ]
+  },
+  {
+    "token_type": "colon",
+    "style": [
+      "punctuation"
+    ]
+  },
+  {
+    "token_type": "comma",
+    "style": [
+      "punctuation"
+    ]
+  },
+  {
+    "token_type": "comparison",
+    "style": [
+      "operator"
+    ]
+  },
+  {
+    "token_type": "constParameter",
+    "style": [
+      "variable"
+    ]
+  },
+  {
+    "token_type": "const",
+    "style": [
+      "variable"
+    ]
   },
   {
     "token_type": "deriveHelper",
-    "style": ["attribute", "decorator"]
+    "style": [
+      "attribute",
+      "decorator"
+    ]
   },
   {
     "token_type": "dot",
-    "style": ["punctuation"]
+    "style": [
+      "punctuation"
+    ]
   },
   {
     "token_type": "escapeSequence",
-    "style": ["string.escape"]
+    "style": [
+      "string.escape"
+    ]
   },
   {
     "token_type": "formatSpecifier",
-    "style": ["string.special"]
+    "style": [
+      "string.special"
+    ]
   },
   {
     "token_type": "invalidEscapeSequence",
-    "style": ["string.escape"]
+    "style": [
+      "string.escape"
+    ]
   },
   {
     "token_type": "label",
-    "style": ["lifetime"]
+    "style": [
+      "lifetime.rust"
+    ]
   },
   {
     "token_type": "lifetime",
-    "style": ["lifetime"]
+    "style": [
+      "lifetime.rust"
+    ]
   },
   {
     "token_type": "logical",
-    "style": ["operator"]
+    "style": [
+      "operator"
+    ]
   },
   {
     "token_type": "macroBang",
-    "style": ["punctuation"]
+    "style": [
+      "punctuation"
+    ]
   },
   {
     "token_type": "parenthesis",
-    "style": ["punctuation.bracket"]
+    "style": [
+      "punctuation.bracket"
+    ]
   },
   {
     "token_type": "procMacro",
-    "style": ["function"]
+    "style": [
+      "function"
+    ]
   },
   {
     "token_type": "punctuation",
-    "style": ["punctuation"]
+    "style": [
+      "punctuation"
+    ]
   },
   {
     "token_type": "operator",
-    "style": ["operator"]
+    "style": [
+      "operator"
+    ]
   },
   {
     "token_type": "selfKeyword",
-    "style": ["variable.special"]
+    "style": [
+      "variable.special.rust"
+    ]
   },
   {
     "token_type": "selfTypeKeyword",
-    "style": ["type"]
+    "style": [
+      "type.rust"
+    ]
   },
   {
     "token_type": "semicolon",
-    "style": ["punctuation"]
+    "style": [
+      "punctuation"
+    ]
   },
   {
     "token_type": "static",
-    "style": ["constant"]
+    "style": [
+      "variable"
+    ]
   },
   {
     "token_type": "toolModule",
-    "style": ["attribute", "decorator"]
+    "style": [
+      "attribute",
+      "decorator"
+    ]
   },
   {
     "token_type": "typeAlias",
-    "style": ["type"]
+    "style": [
+      "type.rust"
+    ]
   },
   {
     "token_type": "union",
-    "style": ["type"]
+    "style": [
+      "type.rust"
+    ]
   }
 ]
