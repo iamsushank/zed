@@ -20,9 +20,6 @@
 
 (label_name) @label
 
-(package_clause
-  (package_identifier) @keyword)
-
 (field_declaration
   !name
   type: (type_identifier) @variable)

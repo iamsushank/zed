@@ -2224,8 +2224,8 @@ mod tests {
     fn test_go_package_test_detection(cx: &mut TestAppContext) {
         let language = language("go", tree_sitter_go::LANGUAGE.into());
 
-        let source = r#"
-        package main
+        let package_source = r#"
+        package foo
 
         import "testing"
 
@@ -2234,13 +2234,13 @@ mod tests {
         }
         "#;
 
-        let buffer =
-            cx.new(|cx| crate::Buffer::local(source, cx).with_language(language.clone(), cx));
+        let buffer = cx
+            .new(|cx| crate::Buffer::local(package_source, cx).with_language(language.clone(), cx));
         cx.executor().run_until_parked();
 
         let runnables: Vec<_> = buffer.update(cx, |buffer, _| {
             let snapshot = buffer.snapshot();
-            snapshot.runnable_ranges(0..source.len()).collect()
+            snapshot.runnable_ranges(0..package_source.len()).collect()
         });
 
         let tag_strings: Vec<_> = runnables
@@ -2251,7 +2251,7 @@ mod tests {
 
         assert!(
             tag_strings.contains(&"go-package-test".to_string()),
-            "Should find go-package-test tag, found: {:?}",
+            "Should find go-package-test tag for non-main package, found: {:?}",
             tag_strings
         );
         assert!(
@@ -2259,5 +2259,42 @@ mod tests {
             "Should find go-test tag, found: {:?}",
             tag_strings
         );
+
+        let main_source = r#"
+        package main
+
+        func main() {}
+
+        func TestExample(t *testing.T) {}
+
+        func BenchmarkWork(b *testing.B) {}
+
+        func ExampleWork() {}
+        "#;
+
+        let main_buffer =
+            cx.new(|cx| crate::Buffer::local(main_source, cx).with_language(language, cx));
+        cx.executor().run_until_parked();
+
+        let main_runnables: Vec<_> = main_buffer.update(cx, |buffer, _| {
+            let snapshot = buffer.snapshot();
+            snapshot.runnable_ranges(0..main_source.len()).collect()
+        });
+
+        let main_tags: Vec<_> = main_runnables
+            .iter()
+            .flat_map(|r| &r.runnable.tags)
+            .map(|tag| tag.0.to_string())
+            .collect();
+
+        assert!(
+            !main_tags.contains(&"go-package-test".to_string()),
+            "Should not find go-package-test tag for package main, found: {:?}",
+            main_tags
+        );
+        assert!(main_tags.contains(&"go-main".to_string()));
+        assert!(main_tags.contains(&"go-test".to_string()));
+        assert!(main_tags.contains(&"go-benchmark".to_string()));
+        assert!(main_tags.contains(&"go-example".to_string()));
     }
 }

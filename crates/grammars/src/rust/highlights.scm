@@ -84,6 +84,22 @@
 (function_signature_item
   name: (identifier) @function.definition)
 
+(trait_item
+  body: (declaration_list
+    (function_signature_item
+      name: (identifier) @function.trait.rust)))
+
+(trait_item
+  body: (declaration_list
+    (function_item
+      name: (identifier) @function.trait.rust)))
+
+(impl_item
+  trait: (_)
+  body: (declaration_list
+    (function_item
+      name: (identifier) @function.trait.rust)))
+
 (macro_invocation
   macro: [
     (identifier) @function.macro.rust

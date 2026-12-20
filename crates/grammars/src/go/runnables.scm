@@ -1,6 +1,7 @@
-; Package-level test runner
+; Package-level test runner (skip executable main packages)
 ((package_clause
-  (package_identifier) @run) @_
+  (package_identifier) @run
+  (#not-eq? @run "main")) @_
   (#set! tag go-package-test))
 
 ; Functions names start with `Test`

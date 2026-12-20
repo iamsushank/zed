@@ -176,7 +176,9 @@
       "readonly",
       "defaultLibrary"
     ],
-    "style": []
+    "style": [
+      "constant"
+    ]
   },
   {
     "token_type": "variable",

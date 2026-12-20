@@ -516,6 +516,11 @@
             "font_style": null,
             "font_weight": null
           },
+          "function.trait.rust": {
+            "color": "#00627aff",
+            "font_style": "italic",
+            "font_weight": null
+          },
           "lifetime.rust": {
             "color": "#007e8aff",
             "font_style": "italic",
@@ -1050,6 +1055,11 @@
           "function.macro.rust": {
             "color": "#4eade5ff",
             "font_style": null,
+            "font_weight": null
+          },
+          "function.trait.rust": {
+            "color": "#56a8f5ff",
+            "font_style": "italic",
             "font_weight": null
           },
           "lifetime.rust": {
