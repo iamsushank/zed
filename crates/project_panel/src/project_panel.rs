@@ -6185,6 +6185,15 @@ impl ProjectPanel {
             }
         }
 
+        if details.path.is_empty()
+            && details.kind.is_dir()
+            && details.sticky.is_none()
+            && settings.folder_indicator.shows_icon()
+            && let Some(root_icon) = FileIcons::get(cx).get_icon_for_type("project_root", cx)
+        {
+            icon = Some(root_icon);
+        }
+
         let filename_text_color = details.filename_text_color;
         let diagnostic_severity = details.diagnostic_severity;
         let diagnostic_mark = details.diagnostic_mark;
@@ -6336,7 +6345,7 @@ impl ProjectPanel {
                 },
             )
             .cursor_pointer()
-            .rounded_none()
+            .rounded_md()
             .bg(bg_color)
             .border_1()
             .border_r_2()

@@ -57,6 +57,11 @@ enum Row {
         depth: usize,
         is_directory: bool,
         expanded: bool,
+        is_library: bool,
+    },
+    Placeholder {
+        title: SharedString,
+        icon_key: &'static str,
     },
 }
 
@@ -68,6 +73,7 @@ pub struct ExternalLibraries {
     directory_cache: HashMap<PathBuf, Vec<DirectoryEntry>>,
     loading: HashSet<PathBuf>,
     root_expanded: bool,
+    has_project_root: bool,
     resolve_task: Task<()>,
     refresh_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -103,6 +109,7 @@ impl ExternalLibraries {
             directory_cache: HashMap::default(),
             loading: HashSet::default(),
             root_expanded: true,
+            has_project_root: false,
             resolve_task: Task::ready(()),
             refresh_task: Task::ready(()),
             _subscriptions: vec![subscription],
@@ -128,12 +135,17 @@ impl ExternalLibraries {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.project_root(cx) else {
-            if !self.sections.is_empty() {
+            if !self.sections.is_empty() || self.has_project_root {
                 self.sections.clear();
+                self.has_project_root = false;
                 cx.notify();
             }
             return;
         };
+        if !self.has_project_root {
+            self.has_project_root = true;
+            cx.notify();
+        }
 
         self.resolve_task = cx.spawn(async move |this, cx| {
             let sections = cx
@@ -152,35 +164,42 @@ impl ExternalLibraries {
 
     fn visible_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if self.sections.is_empty() {
+        if !self.has_project_root || self.sections.is_empty() {
             return rows;
         }
         rows.push(Row::Root {
             expanded: self.root_expanded,
         });
-        if !self.root_expanded {
-            return rows;
-        }
-        for section in &self.sections {
-            let mut depth = 1;
-            if section.grouped {
-                let key = PathBuf::from(format!("section:{}", section.title));
-                let expanded = self.expanded.contains(&key);
-                rows.push(Row::Section {
-                    key,
-                    title: section.title.clone(),
-                    expanded,
-                    depth,
-                });
-                if !expanded {
-                    continue;
+        if self.root_expanded {
+            for section in &self.sections {
+                let mut depth = 1;
+                if section.grouped {
+                    let key = PathBuf::from(format!("section:{}", section.title));
+                    let expanded = self.expanded.contains(&key);
+                    rows.push(Row::Section {
+                        key,
+                        title: section.title.clone(),
+                        expanded,
+                        depth,
+                    });
+                    if !expanded {
+                        continue;
+                    }
+                    depth = 2;
                 }
-                depth = 2;
-            }
-            for library in &section.libraries {
-                self.push_entry(&mut rows, &library.path, &library.label, depth, true);
+                for library in &section.libraries {
+                    self.push_entry(&mut rows, &library.path, &library.label, depth, true, true);
+                }
             }
         }
+        rows.push(Row::Placeholder {
+            title: "Scratches".into(),
+            icon_key: "scratches",
+        });
+        rows.push(Row::Placeholder {
+            title: "Database Consoles".into(),
+            icon_key: "console",
+        });
         rows
     }
 
@@ -191,6 +210,7 @@ impl ExternalLibraries {
         name: &SharedString,
         depth: usize,
         is_directory: bool,
+        is_library: bool,
     ) {
         let expanded = is_directory && self.expanded.contains(path);
         rows.push(Row::Entry {
@@ -199,6 +219,7 @@ impl ExternalLibraries {
             depth,
             is_directory,
             expanded,
+            is_library,
         });
         if !expanded {
             return;
@@ -211,6 +232,7 @@ impl ExternalLibraries {
                     &SharedString::from(child.name.clone()),
                     depth + 1,
                     child.is_directory,
+                    false,
                 );
             }
         }
@@ -286,6 +308,7 @@ impl ExternalLibraries {
             .map(|row| match row {
                 Row::Root { .. } => 0,
                 Row::Section { depth, .. } | Row::Entry { depth, .. } => *depth,
+                Row::Placeholder { .. } => 0,
             })
             .collect()
     }
@@ -332,10 +355,31 @@ impl ExternalLibraries {
                 depth,
                 is_directory,
                 expanded,
+                ..
             } => (*depth, name.clone(), *is_directory, *expanded, path.clone()),
+            Row::Placeholder { title, .. } => {
+                (0, title.clone(), true, true, PathBuf::from(title.as_ref()))
+            }
         };
 
-        let indicators = if is_directory {
+        let typed_icon_key = match row {
+            Row::Root { .. } | Row::Section { .. } => Some("library"),
+            Row::Entry {
+                is_library: true,
+                name,
+                ..
+            } => Some(if name.starts_with("< Go SDK") {
+                "go"
+            } else {
+                "library"
+            }),
+            Row::Placeholder { icon_key, .. } => Some(*icon_key),
+            Row::Entry { .. } => None,
+        };
+        let typed_icon =
+            typed_icon_key.and_then(|key| FileIcons::get(cx).get_icon_for_type(key, cx));
+
+        let mut indicators = if is_directory {
             FileIcons::get_folder_indicators(style.folder_indicator, expanded, &path, cx)
         } else {
             file_icons::FolderIndicators {
@@ -343,6 +387,11 @@ impl ExternalLibraries {
                 icon: FileIcons::get_icon(&path, cx),
             }
         };
+        if let Some(typed_icon) = typed_icon {
+            if style.folder_indicator.shows_icon() {
+                indicators.icon = Some(typed_icon);
+            }
+        }
         let reserves_chevron_slot = !is_directory
             && style.folder_indicator.shows_chevron()
             && style.folder_indicator.shows_icon();
@@ -377,13 +426,13 @@ impl ExternalLibraries {
             Row::Root { .. } => None,
             Row::Section { key, .. } => Some((key.clone(), false, true)),
             Row::Entry { path, .. } => Some((path.clone(), true, is_directory)),
+            Row::Placeholder { .. } => Some((PathBuf::new(), false, true)),
         };
-        let is_root = matches!(row, Row::Root { .. });
 
         div()
             .id(("external-library-row", index))
-            .w_full()
             .cursor_pointer()
+            .rounded_md()
             .border_1()
             .border_r_2()
             .border_color(transparent_black())
@@ -394,13 +443,7 @@ impl ExternalLibraries {
                     .spacing(style.spacing)
                     .selectable(false)
                     .when_some(leading, |this, leading| this.child(leading))
-                    .child(
-                        h_flex().h_6().child(
-                            Label::new(label)
-                                .single_line()
-                                .when(is_root, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
-                        ),
-                    )
+                    .child(h_flex().h_6().child(Label::new(label).single_line()))
                     .on_click(cx.listener(move |this, _, window, cx| match &click_row {
                         None => {
                             this.root_expanded = !this.root_expanded;

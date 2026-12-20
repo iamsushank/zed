@@ -55,7 +55,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 
 ## Islands icon theme (assets/icon_themes/islands/)
 
-Coloured file-type and folder icons for the bundled "Islands" and "Islands Light" icon themes, copied without modification from the OpenIDEA source tree (https://github.com/l0ng-ai/openidea, Apache-2.0). The expui icons originate from JetBrains intellij-community (Apache-2.0) and keep their copyright comments. Each icon has a light file (`name.svg`) and a dark file (`name_dark.svg`); where the source has no dark variant the light file is duplicated.
+Coloured file-type and folder icons for the bundled "Islands" and "Islands Light" icon themes, copied from the OpenIDEA source tree (https://github.com/l0ng-ai/openidea, Apache-2.0) without modification unless noted. The expui icons originate from JetBrains intellij-community (Apache-2.0) and keep their copyright comments. Each icon has a light file (`name.svg`) and a dark file (`name_dark.svg`); where the source has no dark variant the light file is duplicated.
 
 ### From expui (JetBrains intellij-community, Apache-2.0)
 
@@ -85,6 +85,7 @@ Coloured file-type and folder icons for the bundled "Islands" and "Islands Light
 - json.svg (from expui/fileTypes/json.svg)
 - jupyter.svg (from expui/fileTypes/jupyter.svg)
 - kotlin.svg (from expui/fileTypes/kotlin.svg)
+- library.svg (from expui/nodes/library.svg)
 - makefile.svg (from expui/fileTypes/makefile.svg)
 - patch.svg (from expui/fileTypes/patch.svg)
 - properties.svg (from expui/fileTypes/properties.svg)
@@ -93,6 +94,7 @@ Coloured file-type and folder icons for the bundled "Islands" and "Islands Light
 - python.svg (from expui/fileTypes/python.svg)
 - requirements.svg (from expui/fileTypes/requirements.svg)
 - rust.svg (from expui/fileTypes/rust.svg)
+- scratches.svg (from expui/fileTypes/scratches.svg)
 - shell.svg (from expui/fileTypes/shell.svg)
 - sql.svg (from expui/fileTypes/sql.svg)
 - swiftLang.svg (from expui/fileTypes/swiftLang.svg)
@@ -111,6 +113,7 @@ Coloured file-type and folder icons for the bundled "Islands" and "Islands Light
 - bun.svg (from openidea/fileTypes/bun.svg)
 - clojure.svg (from openidea/fileTypes/clojure.svg)
 - cmake.svg (from openidea/fileTypes/cmake.svg)
+- consoles.svg (from openidea/database/consoles.svg)
 - dotenv.svg (from openidea/fileTypes/dotenv.svg)
 - elixir.svg (from openidea/fileTypes/elixir.svg)
 - erlang.svg (from openidea/fileTypes/erlang.svg)
@@ -148,3 +151,7 @@ Coloured file-type and folder icons for the bundled "Islands" and "Islands Light
 - tsx.svg (from openidea/fileTypes/tsx.svg)
 - wgsl.svg (from openidea/fileTypes/wgsl.svg)
 - zig.svg (from openidea/fileTypes/zig.svg)
+
+### Derived
+
+- projectRoot.svg (blue variant derived from expui/nodes/folder.svg; only the fill and stroke colours differ)
