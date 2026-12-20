@@ -61,8 +61,9 @@ use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
-    IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, ProjectEmptyState,
-    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
+    IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, PopoverMenu,
+    ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
+    WithScrollbar, prelude::*,
 };
 use util::{
     ResultExt, TryFutureExt,
@@ -6292,6 +6293,24 @@ impl ProjectPanel {
                     .into_owned()
             });
 
+        let root_path_hint: Option<SharedString> = (path.is_empty() && kind.is_dir() && !is_sticky)
+            .then(|| {
+                self.project
+                    .read(cx)
+                    .worktree_for_id(worktree_id, cx)
+                    .map(|worktree| {
+                        SharedString::from(
+                            worktree
+                                .read(cx)
+                                .abs_path()
+                                .compact()
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    })
+            })
+            .flatten();
+
         div()
             .id(id.clone())
             .relative()
@@ -6849,16 +6868,27 @@ impl ProjectPanel {
                                     ))
                                 }
 
-                                None => this.child(
-                                    Label::new(file_name)
-                                        .single_line()
-                                        .color(filename_text_color)
-                                        .when(
-                                            settings.bold_folder_labels && kind.is_dir(),
-                                            |this| this.weight(FontWeight::SEMIBOLD),
+                                None => this
+                                    .child(
+                                        Label::new(file_name)
+                                            .single_line()
+                                            .color(filename_text_color)
+                                            .when(
+                                                (settings.bold_folder_labels && kind.is_dir())
+                                                    || root_path_hint.is_some(),
+                                                |this| this.weight(FontWeight::SEMIBOLD),
+                                            )
+                                            .into_any_element(),
+                                    )
+                                    .when_some(root_path_hint, |this, root_path| {
+                                        this.gap_1().child(
+                                            Label::new(root_path)
+                                                .single_line()
+                                                .truncate()
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
                                         )
-                                        .into_any_element(),
-                                ),
+                                    }),
                             })
                     })
                     .on_secondary_mouse_down(cx.listener(
@@ -7428,6 +7458,57 @@ impl ProjectPanel {
         None
     }
 
+    fn render_header(&self) -> impl IntoElement {
+        let focus_handle = self.focus_handle.clone();
+        h_flex()
+            .id("project-panel-header")
+            .flex_none()
+            .w_full()
+            .h(px(32.))
+            .px_2()
+            .child(
+                PopoverMenu::new("project-panel-view-menu")
+                    .trigger(
+                        Button::new("project-panel-view-trigger", "Project")
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Default)
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .anchor(Anchor::TopLeft)
+                    .menu(move |window, cx| {
+                        let focus_handle = focus_handle.clone();
+                        Some(ContextMenu::build(window, cx, |menu, _, _| {
+                            menu.context(focus_handle.clone())
+                                .toggleable_entry(
+                                    "Project Files",
+                                    true,
+                                    IconPosition::Start,
+                                    None,
+                                    |_, _| {},
+                                )
+                                .toggleable_entry(
+                                    "Open Files",
+                                    false,
+                                    IconPosition::Start,
+                                    None,
+                                    |window, cx| {
+                                        if let Ok(action) =
+                                            cx.build_action("tab_switcher::ToggleAll", None)
+                                        {
+                                            window.dispatch_action(action, cx);
+                                        }
+                                    },
+                                )
+                        }))
+                    }),
+            )
+    }
+
     fn render_sticky_entries(
         &self,
         child: StickyProjectPanelCandidate,
@@ -7690,7 +7771,7 @@ impl Render for ProjectPanel {
                     }
                 }));
             }
-            v_flex().id("project-panel-wrapper").size_full().child(h_flex()
+            v_flex().id("project-panel-wrapper").size_full().child(self.render_header()).child(h_flex()
                 .id("project-panel")
                 .group("project-panel")
                 .when(panel_settings.drag_and_drop, |this| {
