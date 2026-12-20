@@ -129,6 +129,13 @@ impl ThemeRegistry {
             .write()
             .icon_themes
             .insert(default_icon_theme.name.clone(), default_icon_theme);
+        for icon_theme in crate::islands_icon_themes() {
+            registry
+                .state
+                .write()
+                .icon_themes
+                .insert(icon_theme.name.clone(), icon_theme);
+        }
 
         registry
     }

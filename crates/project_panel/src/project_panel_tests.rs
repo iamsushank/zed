@@ -11879,6 +11879,9 @@ fn set_folder_indicator(indicator: FolderIndicator, cx: &mut VisualTestContext) 
                     .project_panel
                     .get_or_insert_default()
                     .folder_indicator = Some(indicator);
+                settings.theme.icon_theme = Some(settings::IconThemeSelection::Static(
+                    settings::IconThemeName(theme::DEFAULT_ICON_THEME_NAME.into()),
+                ));
             });
         });
     });

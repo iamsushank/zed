@@ -442,3 +442,250 @@ static DEFAULT_ICON_THEME: LazyLock<Arc<IconTheme>> = LazyLock::new(|| {
 pub fn default_icon_theme() -> Arc<IconTheme> {
     DEFAULT_ICON_THEME.clone()
 }
+
+/// The name of the bundled coloured icon theme for dark appearances.
+pub const ISLANDS_ICON_THEME_NAME: &str = "Islands";
+/// The name of the bundled coloured icon theme for light appearances.
+pub const ISLANDS_LIGHT_ICON_THEME_NAME: &str = "Islands Light";
+
+const ISLANDS_FILE_ICONS: &[(&str, &str)] = &[
+    ("archive", "archive"),
+    ("astro", "astro"),
+    ("audio", "anyType"),
+    ("backup", "unknown"),
+    ("ballerina", "anyType"),
+    ("bicep", "anyType"),
+    ("bun", "bun"),
+    ("c", "c"),
+    ("cairo", "anyType"),
+    ("code", "anyType"),
+    ("coffeescript", "anyType"),
+    ("cpp", "cpp"),
+    ("crystal", "anyType"),
+    ("csharp", "Csharp"),
+    ("csproj", "xml"),
+    ("css", "css"),
+    ("cue", "anyType"),
+    ("dart", "dart"),
+    ("default", "unknown"),
+    ("diff", "patch"),
+    ("docker", "docker"),
+    ("document", "text"),
+    ("editorconfig", "config"),
+    ("elixir", "elixir"),
+    ("elm", "anyType"),
+    ("erlang", "erlang"),
+    ("eslint", "config"),
+    ("font", "font"),
+    ("fsharp", "fsharp"),
+    ("fsproj", "xml"),
+    ("gitlab", "anyType"),
+    ("gleam", "anyType"),
+    ("go", "go"),
+    ("graphql", "graphql"),
+    ("haskell", "haskell"),
+    ("hcl", "hashiCorp"),
+    ("helm", "anyType"),
+    ("heroku", "anyType"),
+    ("html", "html"),
+    ("image", "image"),
+    ("ipynb", "jupyter"),
+    ("java", "java"),
+    ("javascript", "javaScript"),
+    ("json", "json"),
+    ("julia", "julia"),
+    ("kdl", "anyType"),
+    ("kotlin", "kotlin"),
+    ("lock", "lock"),
+    ("log", "log"),
+    ("lua", "lua"),
+    ("luau", "lua"),
+    ("markdown", "markdown"),
+    ("metal", "shader"),
+    ("nim", "anyType"),
+    ("nix", "nix"),
+    ("ocaml", "ocaml"),
+    ("odin", "odin"),
+    ("phoenix", "elixir"),
+    ("php", "anyType"),
+    ("prettier", "config"),
+    ("prisma", "prisma"),
+    ("puppet", "anyType"),
+    ("python", "python"),
+    ("r", "r"),
+    ("react", "jsx"),
+    ("roc", "anyType"),
+    ("ruby", "ruby"),
+    ("rust", "rust"),
+    ("sass", "sass"),
+    ("scala", "anyType"),
+    ("settings", "config"),
+    ("solidity", "anyType"),
+    ("storage", "sql"),
+    ("stylelint", "config"),
+    ("surrealql", "sql"),
+    ("svelte", "svelte"),
+    ("swift", "swiftLang"),
+    ("tcl", "anyType"),
+    ("template", "html"),
+    ("terminal", "shell"),
+    ("terraform", "terraform"),
+    ("toml", "toml"),
+    ("typescript", "typeScript"),
+    ("v", "anyType"),
+    ("vbproj", "xml"),
+    ("vcs", "gitignore"),
+    ("video", "anyType"),
+    ("vs_sln", "config"),
+    ("vs_suo", "config"),
+    ("vue", "vue"),
+    ("vyper", "python"),
+    ("wgsl", "wgsl"),
+    ("yaml", "yaml"),
+    ("zig", "zig"),
+    ("asm", "asm"),
+    ("cargo", "cargo"),
+    ("cargolock", "cargoLock"),
+    ("clojure", "clojure"),
+    ("cmake", "cmake"),
+    ("csv", "csv"),
+    ("dockerfile", "docker"),
+    ("dotenv", "dotenv"),
+    ("gdscript", "gdscript"),
+    ("gomod", "goMod"),
+    ("gosum", "lock"),
+    ("gowork", "goWork"),
+    ("gradle", "gradle"),
+    ("jsx", "jsx"),
+    ("latex", "latex"),
+    ("less", "less"),
+    ("license", "license"),
+    ("makefile", "makefile"),
+    ("npm", "npm"),
+    ("objc", "objectiveC"),
+    ("pdf", "pdf"),
+    ("powershell", "powershell"),
+    ("properties", "properties"),
+    ("proto", "protoFile"),
+    ("pyproject", "pyprojectToml"),
+    ("razor", "razor"),
+    ("readme", "readme"),
+    ("requirements", "requirements"),
+    ("scss", "scss"),
+    ("shell", "shell"),
+    ("sql", "sql"),
+    ("text", "text"),
+    ("tsx", "tsx"),
+    ("xml", "xml"),
+];
+
+const ISLANDS_FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
+    ("asm", &["asm", "s"]),
+    ("clojure", &["clj", "cljs"]),
+    ("cmake", &["cmake"]),
+    ("csv", &["csv", "tsv"]),
+    ("dotenv", &["env"]),
+    ("gdscript", &["gd"]),
+    ("gradle", &["gradle"]),
+    ("jsx", &["jsx"]),
+    ("latex", &["tex"]),
+    ("less", &["less"]),
+    ("makefile", &["mk"]),
+    ("objc", &["m"]),
+    ("pdf", &["pdf"]),
+    ("powershell", &["ps1"]),
+    ("properties", &["properties"]),
+    ("proto", &["proto"]),
+    ("razor", &["razor", "cshtml"]),
+    ("scss", &["scss"]),
+    ("shell", &["sh", "bash", "zsh", "fish"]),
+    ("sql", &["sql"]),
+    ("text", &["txt"]),
+    ("tsx", &["tsx"]),
+    ("xml", &["xml", "xsl", "xslt", "plist"]),
+];
+
+const ISLANDS_FILE_STEMS_BY_ICON_KEY: &[(&str, &[&str])] = &[
+    ("cargo", &["Cargo.toml"]),
+    ("cargolock", &["Cargo.lock"]),
+    ("cmake", &["CMakeLists.txt"]),
+    (
+        "dockerfile",
+        &["Dockerfile", "Containerfile", ".dockerignore"],
+    ),
+    ("dotenv", &[".env"]),
+    ("gomod", &["go.mod"]),
+    ("gosum", &["go.sum", "go.work.sum"]),
+    ("gowork", &["go.work"]),
+    (
+        "license",
+        &[
+            "LICENSE",
+            "LICENSE.md",
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "LICENSE-GPL",
+        ],
+    ),
+    ("makefile", &["Makefile", "makefile", "GNUmakefile"]),
+    ("npm", &["package.json"]),
+    ("pyproject", &["pyproject.toml"]),
+    ("readme", &["README.md", "README", "readme.md"]),
+    ("requirements", &["requirements.txt"]),
+];
+
+fn islands_icon_theme(name: &str, id: &str, appearance: Appearance) -> Arc<IconTheme> {
+    let variant_suffix = match appearance {
+        Appearance::Dark => "_dark",
+        Appearance::Light => "",
+    };
+    let asset_path = |base: &str| -> SharedString {
+        format!("icon_themes/islands/{base}{variant_suffix}.svg").into()
+    };
+
+    let mut file_stems = icon_keys_by_association(FILE_STEMS_BY_ICON_KEY);
+    file_stems.extend(icon_keys_by_association(ISLANDS_FILE_STEMS_BY_ICON_KEY));
+    let mut file_suffixes = icon_keys_by_association(FILE_SUFFIXES_BY_ICON_KEY);
+    file_suffixes.extend(icon_keys_by_association(ISLANDS_FILE_SUFFIXES_BY_ICON_KEY));
+
+    Arc::new(IconTheme {
+        id: id.into(),
+        name: name.to_string().into(),
+        appearance,
+        directory_icons: DirectoryIcons {
+            collapsed: Some(asset_path("folder")),
+            expanded: Some(asset_path("folder")),
+        },
+        named_directory_icons: HashMap::default(),
+        chevron_icons: ChevronIcons {
+            collapsed: Some("icons/file_icons/chevron_right.svg".into()),
+            expanded: Some("icons/file_icons/chevron_down.svg".into()),
+        },
+        file_stems,
+        file_suffixes,
+        file_icons: HashMap::from_iter(ISLANDS_FILE_ICONS.iter().map(|(key, base)| {
+            (
+                key.to_string(),
+                IconDefinition {
+                    path: asset_path(base),
+                },
+            )
+        })),
+    })
+}
+
+static ISLANDS_ICON_THEMES: LazyLock<[Arc<IconTheme>; 2]> = LazyLock::new(|| {
+    [
+        islands_icon_theme(ISLANDS_ICON_THEME_NAME, "islands", Appearance::Dark),
+        islands_icon_theme(
+            ISLANDS_LIGHT_ICON_THEME_NAME,
+            "islands-light",
+            Appearance::Light,
+        ),
+    ]
+});
+
+/// Returns the bundled coloured icon themes: the dark one first, then the light one.
+pub fn islands_icon_themes() -> [Arc<IconTheme>; 2] {
+    ISLANDS_ICON_THEMES.clone()
+}

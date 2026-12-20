@@ -7,8 +7,8 @@ use std::time::Duration;
 
 pub use decorated_icon::*;
 use gpui::{
-    AnimationElement, AnyElement, Hsla, ImgResourceLoader, IntoElement, Rems, Resource,
-    TimedTransformation, Transformation, img, svg,
+    AnimationElement, AnyElement, Hsla, ImageSource, ImgResourceLoader, IntoElement, Rems,
+    Resource, TimedTransformation, Transformation, img, svg,
 };
 pub use icon_decoration::*;
 pub use icons::*;
@@ -143,6 +143,8 @@ enum IconSource {
     External(Arc<Path>),
     /// An SVG not embedded in the Zed binary.
     ExternalSvg(SharedString),
+    /// A multi-colour image bundled with the app, such as the file icons of a bundled icon theme.
+    EmbeddedImage(SharedString),
 }
 
 #[derive(Clone, IntoElement, RegisterComponent)]
@@ -169,11 +171,14 @@ impl Icon {
 
     /// Create an icon from a path. Uses a heuristic to determine if it's embedded or external:
     /// - Paths starting with "icons/" are treated as embedded SVGs
+    /// - Paths starting with "icon_themes/" are treated as embedded multi-colour images
     /// - Other paths are treated as external raster images (from icon themes)
     pub fn from_path(path: impl Into<SharedString>) -> Self {
         let path = path.into();
         let source = if path.starts_with("icons/") {
             IconSource::Embedded(path)
+        } else if path.starts_with("icon_themes/") {
+            IconSource::EmbeddedImage(path)
         } else {
             IconSource::External(Arc::from(PathBuf::from(path.as_ref())))
         };
@@ -251,6 +256,12 @@ impl RenderOnce for Icon {
         let svg = match self.source {
             IconSource::Embedded(path) => svg().path(path),
             IconSource::ExternalSvg(path) => svg().external_path(path),
+            IconSource::EmbeddedImage(path) => {
+                return img(ImageSource::Resource(Resource::Embedded(path)))
+                    .size(self.size)
+                    .flex_none()
+                    .into_any_element();
+            }
             IconSource::External(path) => {
                 return img(path)
                     .size(self.size)

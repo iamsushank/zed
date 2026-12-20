@@ -13,6 +13,7 @@ util::fs_embed! {
     root_relative = "assets",
     include = [
         "fonts/**/*",
+        "icon_themes/**/*",
         "icons/**/*",
         "images/**/*",
         "themes/**/*",
