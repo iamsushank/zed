@@ -1,0 +1,2251 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use collections::{HashMap, HashSet};
+use fs::Fs;
+use gpui::{
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
+    WeakEntity, Window, actions, div, px,
+};
+use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
+use project::Project;
+use theme::ActiveTheme;
+use ui::{
+    Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Color, ElevationIndex,
+    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleState, Tooltip,
+    h_flex, prelude::*, v_flex,
+};
+use ui_input::{ErasedEditorEvent, InputField};
+use util::ResultExt;
+use workspace::{ModalView, OpenOptions, Workspace};
+
+use crate::icons::config_type_icon;
+use crate::model::{
+    CargoCommand, ConfigurationScope, DebugConfig, GoRunKind, GoTestKind, RunConfiguration,
+    RunConfigurationKind, RunConfigurationType, ShellScriptMode, ValidationError, ValidationField,
+    join_args, split_args, validate_configurations,
+};
+use crate::persistence::{
+    load_from_inventory, load_npm_scripts, project_debug_file_path, project_root_dir,
+    project_tasks_file_path, save_configurations,
+};
+
+actions!(
+    run_configurations,
+    [
+        /// Opens the Run/Debug Configurations editor dialog.
+        EditConfigurations,
+    ]
+);
+
+const DIALOG_WIDTH: f32 = 900.;
+const DIALOG_HEIGHT: f32 = 600.;
+const SIDEBAR_WIDTH: f32 = 250.;
+const FORM_LABEL_WIDTH: f32 = 152.;
+const ADD_POPUP_WIDTH: f32 = 240.;
+
+pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+        workspace.register_action(|workspace, _: &EditConfigurations, window, cx| {
+            open_edit_configurations(workspace, None, window, cx);
+        });
+    })
+    .detach();
+}
+
+pub fn open_edit_configurations(
+    workspace: &mut Workspace,
+    selected_label: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let workspace_handle = cx.weak_entity();
+    workspace.toggle_modal(window, cx, move |window, cx| {
+        EditConfigurationsDialog::new(workspace_handle, project, selected_label, window, cx)
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TreeRow {
+    Group(RunConfigurationType),
+    Config(usize),
+}
+
+struct EnvRowEditors {
+    key: Entity<InputField>,
+    value: Entity<InputField>,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct FormEditors {
+    config_id: usize,
+    name: Entity<InputField>,
+    cwd: Entity<InputField>,
+    // Go Build
+    go_target: Entity<InputField>,
+    go_program_args: Entity<InputField>,
+    go_tool_args: Entity<InputField>,
+    // Go Test
+    go_test_target: Entity<InputField>,
+    go_test_pattern: Entity<InputField>,
+    go_test_extra_args: Entity<InputField>,
+    // Cargo
+    cargo_custom_subcommand: Entity<InputField>,
+    cargo_args: Entity<InputField>,
+    // Shell Script
+    shell_script: Entity<InputField>,
+    shell_interpreter: Entity<InputField>,
+    shell_args: Entity<InputField>,
+    // npm
+    npm_script: Entity<InputField>,
+    npm_args: Entity<InputField>,
+    // Generic
+    generic_command: Entity<InputField>,
+    generic_args: Entity<InputField>,
+    // Shared env table
+    env_rows: Vec<EnvRowEditors>,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct AddPopupState {
+    search_input: Entity<InputField>,
+    query: String,
+    selected_index: usize,
+    _subscription: Subscription,
+}
+
+impl AddPopupState {
+    fn filtered_types(&self) -> Vec<RunConfigurationType> {
+        let query = self.query.trim().to_lowercase();
+        RunConfigurationType::CREATABLE
+            .iter()
+            .copied()
+            .filter(|config_type| {
+                query.is_empty() || config_type.label().to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+}
+
+pub struct EditConfigurationsDialog {
+    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
+    fs: Arc<dyn Fs>,
+    project_root: Option<PathBuf>,
+    project_tasks_path: Option<PathBuf>,
+    global_tasks_path: PathBuf,
+    original: Vec<RunConfiguration>,
+    draft: Vec<RunConfiguration>,
+    next_id: usize,
+    selected_id: Option<usize>,
+    collapsed_groups: HashSet<RunConfigurationType>,
+    validation_errors: HashMap<usize, Vec<ValidationError>>,
+    save_error: Option<SharedString>,
+    saving: bool,
+    save_task: Option<Task<()>>,
+    npm_scripts: Option<Vec<String>>,
+    npm_load_task: Option<Task<()>>,
+    add_popup: Option<AddPopupState>,
+    form_editors: Option<FormEditors>,
+    tree_focus_handle: FocusHandle,
+    tree_scroll_handle: ScrollHandle,
+    on_saved_selection: Option<Box<dyn FnOnce(Option<SharedString>, &mut App) + 'static>>,
+}
+
+impl EventEmitter<DismissEvent> for EditConfigurationsDialog {}
+
+impl ModalView for EditConfigurationsDialog {}
+
+impl Focusable for EditConfigurationsDialog {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.tree_focus_handle.clone()
+    }
+}
+
+impl EditConfigurationsDialog {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        selected_label: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let project_root = project_root_dir(project.read(cx), cx);
+        let project_tasks_path = project_tasks_file_path(project.read(cx), cx);
+        let global_tasks_path = paths::tasks_file().clone();
+        let fs = project.read(cx).fs().clone();
+
+        let configs = project
+            .read(cx)
+            .task_store()
+            .read(cx)
+            .task_inventory()
+            .map(|inventory| load_from_inventory(inventory.read(cx), project.read(cx), cx))
+            .unwrap_or_default();
+
+        let next_id = configs.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let selected_id = selected_label
+            .as_deref()
+            .and_then(|label| configs.iter().find(|c| c.name == label).map(|c| c.id))
+            .or_else(|| configs.first().map(|c| c.id));
+
+        let mut dialog = Self {
+            workspace,
+            project,
+            fs,
+            project_root,
+            project_tasks_path,
+            global_tasks_path,
+            original: configs.clone(),
+            draft: configs,
+            next_id,
+            selected_id,
+            collapsed_groups: HashSet::default(),
+            validation_errors: HashMap::default(),
+            save_error: None,
+            saving: false,
+            save_task: None,
+            npm_scripts: None,
+            npm_load_task: None,
+            add_popup: None,
+            form_editors: None,
+            tree_focus_handle: cx.focus_handle(),
+            tree_scroll_handle: ScrollHandle::new(),
+            on_saved_selection: None,
+        };
+        dialog.recompute_validation();
+        dialog.sync_form_editors(window, cx);
+        dialog
+    }
+
+    pub fn set_on_saved_selection(
+        &mut self,
+        callback: impl FnOnce(Option<SharedString>, &mut App) + 'static,
+    ) {
+        self.on_saved_selection = Some(Box::new(callback));
+    }
+
+    fn selected_config(&self) -> Option<&RunConfiguration> {
+        let id = self.selected_id?;
+        self.draft.iter().find(|c| c.id == id)
+    }
+
+    fn selected_config_mut(&mut self) -> Option<&mut RunConfiguration> {
+        let id = self.selected_id?;
+        self.draft.iter_mut().find(|c| c.id == id)
+    }
+
+    fn is_config_dirty(&self, config: &RunConfiguration) -> bool {
+        if config.config_type().is_debug() {
+            return false;
+        }
+        match self.original.iter().find(|orig| orig.id == config.id) {
+            Some(orig) => orig.scope != config.scope || orig.to_template() != config.to_template(),
+            None => true,
+        }
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        let orig_tasks: Vec<&RunConfiguration> = self
+            .original
+            .iter()
+            .filter(|c| !c.config_type().is_debug())
+            .collect();
+        let draft_tasks: Vec<&RunConfiguration> = self
+            .draft
+            .iter()
+            .filter(|c| !c.config_type().is_debug())
+            .collect();
+        if orig_tasks.len() != draft_tasks.len() {
+            return true;
+        }
+        orig_tasks
+            .iter()
+            .zip(draft_tasks.iter())
+            .any(|(a, b)| a.id != b.id || a.scope != b.scope || a.to_template() != b.to_template())
+    }
+
+    fn recompute_validation(&mut self) {
+        self.validation_errors = validate_configurations(&self.draft);
+    }
+
+    fn error_for(&self, config_id: usize, field: &ValidationField) -> Option<SharedString> {
+        self.validation_errors
+            .get(&config_id)?
+            .iter()
+            .find(|error| &error.field == field)
+            .map(|error| SharedString::from(error.message.clone()))
+    }
+
+    fn build_tree_rows(&self) -> Vec<TreeRow> {
+        let mut present_types: Vec<RunConfigurationType> = Vec::new();
+        for config in &self.draft {
+            let config_type = config.config_type();
+            if !present_types.contains(&config_type) {
+                present_types.push(config_type);
+            }
+        }
+        present_types.sort_by_key(|config_type| config_type.sort_order());
+
+        let mut rows = Vec::new();
+        for config_type in present_types {
+            rows.push(TreeRow::Group(config_type));
+            if self.collapsed_groups.contains(&config_type) {
+                continue;
+            }
+            for config in &self.draft {
+                if config.config_type() == config_type {
+                    rows.push(TreeRow::Config(config.id));
+                }
+            }
+        }
+        rows
+    }
+
+    fn ensure_npm_scripts_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.npm_scripts.is_some() || self.npm_load_task.is_some() {
+            return;
+        }
+        let Some(root) = self.project_root.clone() else {
+            self.npm_scripts = Some(Vec::new());
+            return;
+        };
+        let fs = self.fs.clone();
+        self.npm_load_task = Some(cx.spawn(async move |this, cx| {
+            let scripts = cx
+                .background_executor()
+                .spawn(async move { load_npm_scripts(fs.as_ref(), &root).await })
+                .await;
+            this.update(cx, |this, cx| {
+                this.npm_scripts = Some(scripts);
+                this.npm_load_task = None;
+                cx.notify();
+            })
+            .log_err();
+        }));
+    }
+
+    fn make_env_row_editors(
+        index: usize,
+        key_text: &str,
+        value_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EnvRowEditors {
+        let key = cx.new(|cx| {
+            let field = InputField::new(window, cx, "NAME");
+            field.set_text(key_text, window, cx);
+            field
+        });
+        let value = cx.new(|cx| {
+            let field = InputField::new(window, cx, "value");
+            field.set_text(value_text, window, cx);
+            field
+        });
+        let subscriptions = vec![
+            subscribe_input(&key, window, cx, move |this, text, cx| {
+                if let Some(cfg) = this.selected_config_mut() {
+                    if let Some((k, _)) = cfg.env.get_mut(index) {
+                        *k = text;
+                    }
+                }
+                this.recompute_validation();
+                if let Some(id) = this.selected_id {
+                    this.apply_errors_to_editors(id, cx);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&value, window, cx, move |this, text, cx| {
+                if let Some(cfg) = this.selected_config_mut() {
+                    if let Some((_, v)) = cfg.env.get_mut(index) {
+                        *v = text;
+                    }
+                }
+                cx.notify();
+            }),
+        ];
+        EnvRowEditors {
+            key,
+            value,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn rebuild_env_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(env) = self.selected_config().map(|c| c.env.clone()) else {
+            return;
+        };
+        let rows = env
+            .iter()
+            .enumerate()
+            .map(|(index, (key, value))| Self::make_env_row_editors(index, key, value, window, cx))
+            .collect();
+        if let Some(editors) = &mut self.form_editors {
+            editors.env_rows = rows;
+        }
+        if let Some(id) = self.selected_id {
+            self.apply_errors_to_editors(id, cx);
+        }
+    }
+
+    fn sync_form_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.selected_config().cloned() else {
+            self.form_editors = None;
+            return;
+        };
+
+        if matches!(config.kind, RunConfigurationKind::Npm(_)) {
+            self.ensure_npm_scripts_loaded(cx);
+        }
+
+        if self
+            .form_editors
+            .as_ref()
+            .is_some_and(|editors| editors.config_id == config.id)
+        {
+            self.apply_errors_to_editors(config.id, cx);
+            return;
+        }
+
+        let name = cx.new(|cx| {
+            let field = InputField::new(window, cx, "Configuration name").tab_index(1);
+            field.set_text(&config.name, window, cx);
+            field
+        });
+        let cwd = cx.new(|cx| {
+            let field = InputField::new(window, cx, "Project root").tab_index(10);
+            field.set_text(config.cwd.as_deref().unwrap_or(""), window, cx);
+            field
+        });
+
+        let (go_target_val, go_prog_args_val, go_tool_args_val) = match &config.kind {
+            RunConfigurationKind::GoBuild(go) => (
+                go.target.clone(),
+                join_args(&go.program_args),
+                join_args(&go.go_tool_args),
+            ),
+            _ => (String::new(), String::new(), String::new()),
+        };
+        let go_target = new_input(window, cx, "e.g. ./cmd/server or main.go", 3, &go_target_val);
+        let go_program_args = new_input(window, cx, "Arguments passed to program", 4, &go_prog_args_val);
+        let go_tool_args = new_input(window, cx, "e.g. -race -tags dev", 5, &go_tool_args_val);
+
+        let (go_test_target_val, go_test_pattern_val, go_test_extra_val) = match &config.kind {
+            RunConfigurationKind::GoTest(go_test) => (
+                go_test.target.clone(),
+                go_test.pattern.clone(),
+                join_args(&go_test.extra_args),
+            ),
+            _ => (String::new(), String::new(), String::new()),
+        };
+        let go_test_target = new_input(window, cx, "e.g. ./... or ./pkg", 3, &go_test_target_val);
+        let go_test_pattern = new_input(window, cx, "e.g. ^TestMyFunc$", 4, &go_test_pattern_val);
+        let go_test_extra_args = new_input(window, cx, "e.g. -v -count=1", 5, &go_test_extra_val);
+
+        let (cargo_custom_val, cargo_args_val) = match &config.kind {
+            RunConfigurationKind::Cargo(cargo) => (
+                match &cargo.subcommand {
+                    CargoCommand::Custom(custom) => custom.clone(),
+                    _ => String::new(),
+                },
+                join_args(&cargo.arguments),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let cargo_custom_subcommand =
+            new_input(window, cx, "e.g. clippy or doc", 3, &cargo_custom_val);
+        let cargo_args = new_input(window, cx, "e.g. --release --all-targets", 4, &cargo_args_val);
+
+        let (shell_script_val, shell_interp_val, shell_args_val) = match &config.kind {
+            RunConfigurationKind::ShellScript(shell) => (
+                shell.script.clone(),
+                shell.interpreter.clone(),
+                join_args(&shell.arguments),
+            ),
+            _ => (String::new(), String::new(), String::new()),
+        };
+        let shell_script = new_input(window, cx, "echo hello or ./script.sh", 3, &shell_script_val);
+        let shell_interpreter = new_input(window, cx, "/bin/sh", 4, &shell_interp_val);
+        let shell_args = new_input(window, cx, "Script arguments", 5, &shell_args_val);
+
+        let (npm_script_val, npm_args_val) = match &config.kind {
+            RunConfigurationKind::Npm(npm) => (npm.script.clone(), join_args(&npm.arguments)),
+            _ => (String::new(), String::new()),
+        };
+        let npm_script = new_input(window, cx, "e.g. dev, build, test", 3, &npm_script_val);
+        let npm_args = new_input(window, cx, "e.g. --port 3000", 4, &npm_args_val);
+
+        let (cmd_text, args_text) = match &config.kind {
+            RunConfigurationKind::Generic(generic) => {
+                (generic.command.clone(), join_args(&generic.arguments))
+            }
+            _ => (String::new(), String::new()),
+        };
+        let generic_command = new_input(window, cx, "e.g. make", 3, &cmd_text);
+        let generic_args = new_input(window, cx, "e.g. -j4 all", 4, &args_text);
+
+        let env_rows = config
+            .env
+            .iter()
+            .enumerate()
+            .map(|(index, (key, value))| Self::make_env_row_editors(index, key, value, window, cx))
+            .collect();
+
+        let subscriptions = vec![
+            subscribe_input(&name, window, cx, |this, text, cx| {
+                if let Some(cfg) = this.selected_config_mut() {
+                    cfg.name = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&cwd, window, cx, |this, text, cx| {
+                if let Some(cfg) = this.selected_config_mut() {
+                    cfg.cwd = if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text)
+                    };
+                }
+                cx.notify();
+            }),
+            subscribe_input(&go_target, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoBuild(go)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go.target = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&go_program_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoBuild(go)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go.program_args = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&go_tool_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoBuild(go)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go.go_tool_args = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&go_test_target, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoTest(go_test)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go_test.target = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&go_test_pattern, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoTest(go_test)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go_test.pattern = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&go_test_extra_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::GoTest(go_test)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    go_test.extra_args = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&cargo_custom_subcommand, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Cargo(cargo)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    cargo.subcommand = CargoCommand::Custom(text);
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&cargo_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Cargo(cargo)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    cargo.arguments = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&shell_script, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::ShellScript(shell)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    shell.script = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&shell_interpreter, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::ShellScript(shell)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    shell.interpreter = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&shell_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::ShellScript(shell)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    shell.arguments = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&npm_script, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Npm(npm)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    npm.script = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&npm_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Npm(npm)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    npm.arguments = split_args(&text);
+                }
+                cx.notify();
+            }),
+            subscribe_input(&generic_command, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Generic(generic)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    generic.command = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            }),
+            subscribe_input(&generic_args, window, cx, |this, text, cx| {
+                if let Some(RunConfigurationKind::Generic(generic)) =
+                    this.selected_config_mut().map(|c| &mut c.kind)
+                {
+                    generic.arguments = split_args(&text);
+                }
+                cx.notify();
+            }),
+        ];
+
+        self.form_editors = Some(FormEditors {
+            config_id: config.id,
+            name,
+            cwd,
+            go_target,
+            go_program_args,
+            go_tool_args,
+            go_test_target,
+            go_test_pattern,
+            go_test_extra_args,
+            cargo_custom_subcommand,
+            cargo_args,
+            shell_script,
+            shell_interpreter,
+            shell_args,
+            npm_script,
+            npm_args,
+            generic_command,
+            generic_args,
+            env_rows,
+            _subscriptions: subscriptions,
+        });
+        self.apply_errors_to_editors(config.id, cx);
+    }
+
+    fn refresh_validation_and_notify(&mut self, cx: &mut Context<Self>) {
+        self.recompute_validation();
+        if let Some(id) = self.selected_id {
+            self.apply_errors_to_editors(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_errors_to_editors(&self, config_id: usize, cx: &mut Context<Self>) {
+        let Some(editors) = &self.form_editors else {
+            return;
+        };
+        if editors.config_id != config_id {
+            return;
+        }
+        let name_err = self.error_for(config_id, &ValidationField::Name);
+        let cmd_err = self.error_for(config_id, &ValidationField::Command);
+        let target_err = self.error_for(config_id, &ValidationField::Target);
+        let script_err = self.error_for(config_id, &ValidationField::Script);
+        let subcmd_err = self.error_for(config_id, &ValidationField::Subcommand);
+
+        editors
+            .name
+            .update(cx, |field, cx| field.set_error(name_err, cx));
+        editors
+            .go_target
+            .update(cx, |field, cx| field.set_error(target_err.clone(), cx));
+        editors
+            .go_test_target
+            .update(cx, |field, cx| field.set_error(target_err, cx));
+        editors
+            .cargo_custom_subcommand
+            .update(cx, |field, cx| field.set_error(subcmd_err, cx));
+        editors
+            .shell_interpreter
+            .update(cx, |field, cx| field.set_error(cmd_err.clone(), cx));
+        editors
+            .shell_script
+            .update(cx, |field, cx| field.set_error(script_err.clone(), cx));
+        editors
+            .npm_script
+            .update(cx, |field, cx| field.set_error(script_err, cx));
+        editors
+            .generic_command
+            .update(cx, |field, cx| field.set_error(cmd_err, cx));
+
+        for (index, row) in editors.env_rows.iter().enumerate() {
+            let err = self.error_for(config_id, &ValidationField::EnvKey(index));
+            row.key.update(cx, |field, cx| field.set_error(err, cx));
+        }
+    }
+
+    fn select_config(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_id == Some(id) {
+            return;
+        }
+        self.selected_id = Some(id);
+        self.sync_form_editors(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_add_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_popup.is_some() {
+            self.add_popup = None;
+            self.tree_focus_handle.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let search_input = cx.new(|cx| InputField::new(window, cx, "Search types…"));
+        let focus_handle = search_input.focus_handle(cx);
+        let subscription = subscribe_input(&search_input, window, cx, |this, text, cx| {
+            if let Some(popup) = &mut this.add_popup {
+                popup.query = text;
+                popup.selected_index = 0;
+            }
+            cx.notify();
+        });
+        self.add_popup = Some(AddPopupState {
+            search_input,
+            query: String::new(),
+            selected_index: 0,
+            _subscription: subscription,
+        });
+        window.focus(&focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_add_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_popup = None;
+        self.tree_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn add_configuration(
+        &mut self,
+        config_type: RunConfigurationType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_popup = None;
+        let id = self.next_id;
+        self.next_id += 1;
+        let name = self.unique_name(config_type.default_name());
+        let mut config = RunConfiguration::new(id, config_type, name);
+        config.scope = if self.project_tasks_path.is_some() {
+            ConfigurationScope::Project
+        } else {
+            ConfigurationScope::Global
+        };
+        self.collapsed_groups.remove(&config_type);
+        self.draft.push(config);
+        self.selected_id = Some(id);
+        self.recompute_validation();
+        self.sync_form_editors(window, cx);
+        if let Some(editors) = &self.form_editors {
+            let focus_handle = editors.name.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn unique_name(&self, base: &str) -> String {
+        if !self.draft.iter().any(|c| c.name == base) {
+            return base.to_string();
+        }
+        for suffix in 2.. {
+            let candidate = format!("{base} ({suffix})");
+            if !self.draft.iter().any(|c| c.name == candidate) {
+                return candidate;
+            }
+        }
+        base.to_string()
+    }
+
+    fn remove_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        let Some(index) = self.draft.iter().position(|c| c.id == id) else {
+            return;
+        };
+        if self.draft[index].config_type().is_debug() {
+            return;
+        }
+        self.draft.remove(index);
+        self.selected_id = self
+            .draft
+            .get(index)
+            .or_else(|| index.checked_sub(1).and_then(|i| self.draft.get(i)))
+            .map(|c| c.id);
+        self.recompute_validation();
+        self.sync_form_editors(window, cx);
+        cx.notify();
+    }
+
+    fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.selected_config().cloned() else {
+            return;
+        };
+        if source.config_type().is_debug() {
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut copy = source;
+        copy.id = id;
+        copy.name = self.unique_name(&copy.name);
+        copy.original_index = None;
+        copy.source_path = None;
+        if let Some(pos) = self
+            .draft
+            .iter()
+            .position(|c| c.id == self.selected_id.unwrap_or(0))
+        {
+            self.draft.insert(pos + 1, copy);
+        } else {
+            self.draft.push(copy);
+        }
+        self.selected_id = Some(id);
+        self.recompute_validation();
+        self.sync_form_editors(window, cx);
+        cx.notify();
+    }
+
+    fn move_selected(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        let Some(current) = self.draft.iter().find(|c| c.id == id) else {
+            return;
+        };
+        if current.config_type().is_debug() {
+            return;
+        }
+        let config_type = current.config_type();
+        let siblings: Vec<usize> = self
+            .draft
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.config_type() == config_type)
+            .map(|(i, _)| i)
+            .collect();
+        let Some(pos_in_siblings) = siblings.iter().position(|&i| self.draft[i].id == id) else {
+            return;
+        };
+        let target_in_siblings = pos_in_siblings as isize + delta;
+        if target_in_siblings < 0 || target_in_siblings >= siblings.len() as isize {
+            return;
+        }
+        let a = siblings[pos_in_siblings];
+        let b = siblings[target_in_siblings as usize];
+        self.draft.swap(a, b);
+        cx.notify();
+    }
+
+    fn select_adjacent(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let config_ids: Vec<usize> = self
+            .build_tree_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                TreeRow::Config(id) => Some(id),
+                TreeRow::Group(_) => None,
+            })
+            .collect();
+        if config_ids.is_empty() {
+            return;
+        }
+        let next_index = match self
+            .selected_id
+            .and_then(|id| config_ids.iter().position(|&cid| cid == id))
+        {
+            Some(index) => {
+                (index as isize + delta).clamp(0, config_ids.len() as isize - 1) as usize
+            }
+            None => 0,
+        };
+        self.select_config(config_ids[next_index], window, cx);
+    }
+
+    fn open_debug_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .selected_config()
+            .and_then(|c| c.source_path.clone())
+            .or_else(|| project_debug_file_path(self.project.read(cx), cx))
+            .unwrap_or_else(|| paths::debug_scenarios_file().clone());
+
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace
+                    .open_abs_path(path, OpenOptions::default(), window, cx)
+                    .detach_and_log_err(cx);
+            })
+            .log_err();
+        cx.emit(DismissEvent);
+    }
+
+    fn add_env_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cfg) = self.selected_config_mut() else {
+            return;
+        };
+        cfg.env.push((String::new(), String::new()));
+        self.recompute_validation();
+        self.rebuild_env_editors(window, cx);
+        if let Some(editors) = &self.form_editors {
+            if let Some(last) = editors.env_rows.last() {
+                let focus_handle = last.key.focus_handle(cx);
+                window.focus(&focus_handle, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn remove_env_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cfg) = self.selected_config_mut() else {
+            return;
+        };
+        if index < cfg.env.len() {
+            cfg.env.remove(index);
+        }
+        self.recompute_validation();
+        self.rebuild_env_editors(window, cx);
+        cx.notify();
+    }
+
+    fn apply(&mut self, close_on_success: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.recompute_validation();
+        if !self.validation_errors.is_empty() {
+            if let Some(first_invalid_id) = self
+                .draft
+                .iter()
+                .find(|c| self.validation_errors.contains_key(&c.id))
+                .map(|c| c.id)
+            {
+                self.selected_id = Some(first_invalid_id);
+                self.sync_form_editors(window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if !self.has_unsaved_changes() {
+            if close_on_success {
+                self.finish_with_selection(cx);
+                cx.emit(DismissEvent);
+            }
+            return;
+        }
+
+        let fs = self.fs.clone();
+        let project_tasks_path = self.project_tasks_path.clone();
+        let global_tasks_path = self.global_tasks_path.clone();
+        let original = self.original.clone();
+        let updated = self.draft.clone();
+
+        self.saving = true;
+        self.save_error = None;
+        cx.notify();
+
+        self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    save_configurations(
+                        fs.as_ref(),
+                        project_tasks_path.as_deref(),
+                        &global_tasks_path,
+                        &original,
+                        &updated,
+                    )
+                    .await
+                })
+                .await;
+
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(()) => {
+                        this.original = this
+                            .draft
+                            .iter()
+                            .cloned()
+                            .map(|mut config| {
+                                if !config.config_type().is_debug() {
+                                    config.source_path = match config.scope {
+                                        ConfigurationScope::Project => {
+                                            this.project_tasks_path.clone()
+                                        }
+                                        ConfigurationScope::Global => {
+                                            Some(this.global_tasks_path.clone())
+                                        }
+                                    };
+                                    config.original_template = config.to_template();
+                                }
+                                config
+                            })
+                            .collect();
+                        if close_on_success {
+                            this.finish_with_selection(cx);
+                            cx.emit(DismissEvent);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        this.save_error = Some(SharedString::from(format!("{error:#}")));
+                        cx.notify();
+                    }
+                }
+            })
+            .log_err();
+        }));
+    }
+
+    fn finish_with_selection(&mut self, cx: &mut App) {
+        let selected_name = self
+            .selected_config()
+            .map(|c| SharedString::from(c.name.clone()));
+        if let Some(callback) = self.on_saved_selection.take() {
+            callback(selected_name, cx);
+        }
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_popup.is_some() {
+            self.close_add_popup(window, cx);
+            return;
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = &mut self.add_popup {
+            let count = popup.filtered_types().len();
+            if count > 0 {
+                popup.selected_index = (popup.selected_index + 1).min(count - 1);
+                cx.notify();
+            }
+            return;
+        }
+        if self.tree_focus_handle.is_focused(window) {
+            self.select_adjacent(1, window, cx);
+        }
+    }
+
+    fn select_previous(
+        &mut self,
+        _: &SelectPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(popup) = &mut self.add_popup {
+            popup.selected_index = popup.selected_index.saturating_sub(1);
+            cx.notify();
+            return;
+        }
+        if self.tree_focus_handle.is_focused(window) {
+            self.select_adjacent(-1, window, cx);
+        }
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = &self.add_popup {
+            let types = popup.filtered_types();
+            if let Some(&picked) = types.get(popup.selected_index) {
+                self.add_configuration(picked, window, cx);
+            }
+            return;
+        }
+        if self.tree_focus_handle.is_focused(window) {
+            if let Some(editors) = &self.form_editors {
+                let focus_handle = editors.name.focus_handle(cx);
+                window.focus(&focus_handle, cx);
+            }
+        }
+    }
+
+    fn render_sidebar_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_editable_selection = self
+            .selected_config()
+            .is_some_and(|c| !c.config_type().is_debug());
+        let popup_open = self.add_popup.is_some();
+
+        h_flex()
+            .w_full()
+            .px_1p5()
+            .py_1()
+            .gap_0p5()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                IconButton::new("run-config-add", IconName::Plus)
+                    .icon_size(IconSize::Small)
+                    .toggle_state(popup_open)
+                    .tooltip(Tooltip::text("Add New Configuration"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_add_popup(window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("run-config-remove", IconName::SquareMinus)
+                    .icon_size(IconSize::Small)
+                    .disabled(!has_editable_selection)
+                    .tooltip(Tooltip::text("Remove Configuration"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.remove_selected(window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("run-config-copy", IconName::Copy)
+                    .icon_size(IconSize::Small)
+                    .disabled(!has_editable_selection)
+                    .tooltip(Tooltip::text("Copy Configuration"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.duplicate_selected(window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("run-config-move-up", IconName::ArrowUp)
+                    .icon_size(IconSize::Small)
+                    .disabled(!has_editable_selection)
+                    .tooltip(Tooltip::text("Move Up"))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.move_selected(-1, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("run-config-move-down", IconName::ArrowDown)
+                    .icon_size(IconSize::Small)
+                    .disabled(!has_editable_selection)
+                    .tooltip(Tooltip::text("Move Down"))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.move_selected(1, cx);
+                    })),
+            )
+    }
+
+    fn render_add_popup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let popup = self.add_popup.as_ref()?;
+        let filtered = popup.filtered_types();
+        let selected_index = popup.selected_index.min(filtered.len().saturating_sub(1));
+        let selected_bg = cx.theme().colors().element_selected;
+        let hover_bg = cx.theme().colors().ghost_element_hover;
+
+        Some(
+            v_flex()
+                .id("add-configuration-popup")
+                .occlude()
+                .absolute()
+                .top(px(34.))
+                .left(px(6.))
+                .w(px(ADD_POPUP_WIDTH))
+                .bg(cx.theme().colors().elevated_surface_background)
+                .border_1()
+                .border_color(cx.theme().colors().border)
+                .rounded_md()
+                .shadow(ElevationIndex::ModalSurface.shadow(cx))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_b_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .child(
+                            Label::new("Add New Configuration")
+                                .size(LabelSize::Small)
+                                .weight(FontWeight::SEMIBOLD),
+                        ),
+                )
+                .child(div().p_1p5().child(popup.search_input.clone()))
+                .child(
+                    v_flex()
+                        .py_1()
+                        .when(filtered.is_empty(), |this| {
+                            this.child(
+                                div().px_2p5().py_1p5().child(
+                                    Label::new("No matching configuration types")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                        })
+                        .children(filtered.into_iter().enumerate().map(|(idx, config_type)| {
+                            let is_selected = idx == selected_index;
+                            h_flex()
+                                .id(SharedString::from(format!(
+                                    "add-type-{}",
+                                    config_type.label()
+                                )))
+                                .w_full()
+                                .h(px(26.))
+                                .px_2p5()
+                                .gap_2()
+                                .cursor_pointer()
+                                .when(is_selected, |this| this.bg(selected_bg))
+                                .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.add_configuration(config_type, window, cx);
+                                }))
+                                .child(config_type_icon(config_type, IconSize::Small))
+                                .child(Label::new(config_type.label()).size(LabelSize::Small))
+                        })),
+                ),
+        )
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.build_tree_rows();
+        let selected_bg = cx.theme().colors().element_selected;
+        let hover_bg = cx.theme().colors().ghost_element_hover;
+
+        v_flex()
+            .id("run-config-tree")
+            .track_focus(&self.tree_focus_handle)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.tree_scroll_handle)
+            .py_1()
+            .when(rows.is_empty(), |this| {
+                this.child(
+                    div().px_3().py_2().child(
+                        Label::new("No configurations yet. Click + to add one.")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
+            .children(rows.into_iter().map(|row| match row {
+                TreeRow::Group(config_type) => {
+                    let collapsed = self.collapsed_groups.contains(&config_type);
+                    let chevron = if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    };
+                    h_flex()
+                        .id(SharedString::from(format!("group-{}", config_type.label())))
+                        .w_full()
+                        .h(px(24.))
+                        .px_2()
+                        .gap_1()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            if this.collapsed_groups.contains(&config_type) {
+                                this.collapsed_groups.remove(&config_type);
+                            } else {
+                                this.collapsed_groups.insert(config_type);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(chevron)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(config_type_icon(config_type, IconSize::Small))
+                        .child(
+                            Label::new(config_type.label())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element()
+                }
+                TreeRow::Config(id) => {
+                    let Some(config) = self.draft.iter().find(|c| c.id == id) else {
+                        return div().into_any_element();
+                    };
+                    let is_selected = self.selected_id == Some(id);
+                    let is_dirty = self.is_config_dirty(config);
+                    let has_error = self.validation_errors.contains_key(&id);
+                    let display_name = if is_dirty {
+                        format!("{} *", config.name)
+                    } else {
+                        config.name.clone()
+                    };
+                    let mut label =
+                        Label::new(display_name)
+                            .size(LabelSize::Small)
+                            .color(if has_error {
+                                Color::Error
+                            } else if is_selected {
+                                Color::Selected
+                            } else {
+                                Color::Default
+                            });
+                    if is_dirty {
+                        label = label.weight(FontWeight::BOLD);
+                    }
+
+                    h_flex()
+                        .id(SharedString::from(format!("config-{id}")))
+                        .w_full()
+                        .h(px(24.))
+                        .pl_6()
+                        .pr_2()
+                        .gap_1p5()
+                        .cursor_pointer()
+                        .when(is_selected, |this| this.bg(selected_bg))
+                        .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_config(id, window, cx);
+                            this.tree_focus_handle.focus(window, cx);
+                        }))
+                        .child(config_type_icon(config.config_type(), IconSize::Small))
+                        .child(div().min_w_0().flex_1().child(label))
+                        .when(config.scope == ConfigurationScope::Global, |this| {
+                            this.child(
+                                Label::new("Global")
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }))
+    }
+
+    fn render_form_row(
+        &self,
+        label: impl Into<SharedString>,
+        content: impl IntoElement,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(FORM_LABEL_WIDTH))
+                    .flex_none()
+                    .pt_1p5()
+                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+            )
+            .child(div().flex_1().min_w_0().child(content))
+    }
+
+    fn render_env_editor(&self, editors: &FormEditors, cx: &mut Context<Self>) -> impl IntoElement {
+        let border_color = cx.theme().colors().border_variant;
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .children(editors.env_rows.iter().enumerate().map(|(index, row)| {
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(row.key.clone()))
+                    .child(
+                        div()
+                            .pt_1p5()
+                            .child(Label::new("=").size(LabelSize::Small).color(Color::Muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(row.value.clone()))
+                    .child(
+                        div().pt_1().child(
+                            IconButton::new(
+                                SharedString::from(format!("env-remove-{index}")),
+                                IconName::SquareMinus,
+                            )
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Remove variable"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_env_row(index, window, cx);
+                            })),
+                        ),
+                    )
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .pt_0p5()
+                    .when(editors.env_rows.is_empty(), |this| {
+                        this.border_t_1().border_color(border_color)
+                    })
+                    .child(
+                        Button::new("env-add-row", "Add variable")
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Subtle)
+                            .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_env_row(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn render_kind_fields(
+        &self,
+        config: &RunConfiguration,
+        editors: &FormEditors,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut container = v_flex().w_full().gap_2p5();
+        match &config.kind {
+            RunConfigurationKind::GoBuild(go) => {
+                let current_kind = go.run_kind;
+                container = container
+                    .child(
+                        self.render_form_row(
+                            "Run kind:",
+                            h_flex().gap_1p5().children(GoRunKind::ALL.iter().map(
+                                |&run_kind| {
+                                    let selected = current_kind == run_kind;
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "go-run-kind-{}",
+                                            run_kind.label()
+                                        )),
+                                        run_kind.label(),
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(if selected {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        if let Some(RunConfigurationKind::GoBuild(go)) =
+                                            this.selected_config_mut().map(|c| &mut c.kind)
+                                        {
+                                            go.run_kind = run_kind;
+                                        }
+                                        cx.notify();
+                                    }))
+                                },
+                            )),
+                        ),
+                    )
+                    .child(self.render_form_row("Package path / file:", editors.go_target.clone()))
+                    .child(
+                        self.render_form_row("Program arguments:", editors.go_program_args.clone()),
+                    )
+                    .child(self.render_form_row("Go tool arguments:", editors.go_tool_args.clone()));
+            }
+            RunConfigurationKind::GoTest(go_test) => {
+                let current_kind = go_test.test_kind;
+                container = container
+                    .child(
+                        self.render_form_row(
+                            "Test kind:",
+                            h_flex().gap_1p5().children(GoTestKind::ALL.iter().map(
+                                |&test_kind| {
+                                    let selected = current_kind == test_kind;
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "go-test-kind-{}",
+                                            test_kind.label()
+                                        )),
+                                        test_kind.label(),
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(if selected {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        if let Some(RunConfigurationKind::GoTest(go_test)) =
+                                            this.selected_config_mut().map(|c| &mut c.kind)
+                                        {
+                                            go_test.test_kind = test_kind;
+                                        }
+                                        cx.notify();
+                                    }))
+                                },
+                            )),
+                        ),
+                    )
+                    .child(self.render_form_row("Target:", editors.go_test_target.clone()))
+                    .child(self.render_form_row("Pattern (-run):", editors.go_test_pattern.clone()))
+                    .child(
+                        self.render_form_row("Extra arguments:", editors.go_test_extra_args.clone()),
+                    );
+            }
+            RunConfigurationKind::Cargo(cargo) => {
+                let is_custom = matches!(cargo.subcommand, CargoCommand::Custom(_));
+                let active_label = cargo.subcommand.label().to_string();
+                let options: Vec<(&'static str, CargoCommand)> = vec![
+                    ("run", CargoCommand::Run),
+                    ("test", CargoCommand::Test),
+                    ("build", CargoCommand::Build),
+                    ("check", CargoCommand::Check),
+                    ("custom", CargoCommand::Custom(String::new())),
+                ];
+                container = container
+                    .child(
+                        self.render_form_row(
+                            "Command:",
+                            h_flex().gap_1p5().flex_wrap().children(options.into_iter().map(
+                                |(label, cmd)| {
+                                    let selected = active_label == label;
+                                    Button::new(
+                                        SharedString::from(format!("cargo-cmd-{label}")),
+                                        label,
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(if selected {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(RunConfigurationKind::Cargo(cargo)) =
+                                            this.selected_config_mut().map(|c| &mut c.kind)
+                                        {
+                                            cargo.subcommand = cmd.clone();
+                                        }
+                                        if let CargoCommand::Custom(val) = &cmd {
+                                            if let Some(editors) = &this.form_editors {
+                                                editors.cargo_custom_subcommand.update(
+                                                    cx,
+                                                    |field, cx| {
+                                                        field.set_text(val, window, cx);
+                                                    },
+                                                );
+                                            }
+                                        }
+                                        this.refresh_validation_and_notify(cx);
+                                    }))
+                                },
+                            )),
+                        ),
+                    )
+                    .when(is_custom, |this| {
+                        this.child(self.render_form_row(
+                            "Custom subcommand:",
+                            editors.cargo_custom_subcommand.clone(),
+                        ))
+                    })
+                    .child(self.render_form_row("Arguments:", editors.cargo_args.clone()));
+            }
+            RunConfigurationKind::ShellScript(shell) => {
+                let current_mode = shell.mode;
+                let script_label = match current_mode {
+                    ShellScriptMode::Text => "Script text:",
+                    ShellScriptMode::File => "Script path:",
+                };
+                container = container
+                    .child(
+                        self.render_form_row(
+                            "Execute:",
+                            h_flex().gap_1p5().children(ShellScriptMode::ALL.iter().map(
+                                |&mode| {
+                                    let selected = current_mode == mode;
+                                    Button::new(
+                                        SharedString::from(format!("shell-mode-{}", mode.label())),
+                                        mode.label(),
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(if selected {
+                                        ButtonStyle::Filled
+                                    } else {
+                                        ButtonStyle::Outlined
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        if let Some(RunConfigurationKind::ShellScript(shell)) =
+                                            this.selected_config_mut().map(|c| &mut c.kind)
+                                        {
+                                            shell.mode = mode;
+                                        }
+                                        this.refresh_validation_and_notify(cx);
+                                    }))
+                                },
+                            )),
+                        ),
+                    )
+                    .child(self.render_form_row(script_label, editors.shell_script.clone()))
+                    .child(self.render_form_row("Interpreter:", editors.shell_interpreter.clone()))
+                    .child(self.render_form_row("Arguments:", editors.shell_args.clone()));
+            }
+            RunConfigurationKind::Npm(_) => {
+                let scripts = self.npm_scripts.clone().unwrap_or_default();
+                container = container
+                    .child(self.render_form_row("Script:", editors.npm_script.clone()))
+                    .when(!scripts.is_empty(), |this| {
+                        this.child(
+                            self.render_form_row(
+                                "From package.json:",
+                                h_flex().gap_1p5().flex_wrap().children(scripts.into_iter().map(
+                                    |script| {
+                                        let script_for_click = script.clone();
+                                        Button::new(
+                                            SharedString::from(format!("npm-script-{script}")),
+                                            script,
+                                        )
+                                        .size(ButtonSize::Compact)
+                                        .style(ButtonStyle::Outlined)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(RunConfigurationKind::Npm(npm)) =
+                                                this.selected_config_mut().map(|c| &mut c.kind)
+                                            {
+                                                npm.script = script_for_click.clone();
+                                            }
+                                            if let Some(editors) = &this.form_editors {
+                                                editors.npm_script.update(cx, |field, cx| {
+                                                    field.set_text(&script_for_click, window, cx);
+                                                });
+                                            }
+                                            this.refresh_validation_and_notify(cx);
+                                        }))
+                                    },
+                                )),
+                            ),
+                        )
+                    })
+                    .child(self.render_form_row("Arguments:", editors.npm_args.clone()));
+            }
+            RunConfigurationKind::Generic(_) => {
+                container = container
+                    .child(self.render_form_row("Command:", editors.generic_command.clone()))
+                    .child(self.render_form_row("Arguments:", editors.generic_args.clone()));
+            }
+            RunConfigurationKind::Debug(_) => {}
+        }
+        container
+    }
+
+    fn render_debug_summary(&self, config: &RunConfiguration, debug: &DebugConfig, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("run-config-debug-form")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(config_type_icon(RunConfigurationType::Debug, IconSize::Medium))
+                    .child(
+                        Label::new(config.name.clone())
+                            .size(LabelSize::Default)
+                            .weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(self.render_form_row("Adapter:", Label::new(debug.adapter.clone()).size(LabelSize::Small)))
+            .child(self.render_form_row(
+                "Request:",
+                Label::new(debug.request_summary.clone()).size(LabelSize::Small),
+            ))
+            .when_some(config.cwd.clone(), |this, cwd| {
+                this.child(self.render_form_row(
+                    "Working directory:",
+                    Label::new(cwd).size(LabelSize::Small),
+                ))
+            })
+            .child(
+                self.render_form_row(
+                    "",
+                    Label::new("Debug scenarios are configured in debug.json.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .child(
+                self.render_form_row(
+                    "",
+                    Button::new("open-debug-json", "Open debug.json")
+                        .style(ButtonStyle::Outlined)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_debug_json(window, cx);
+                        })),
+                ),
+            )
+    }
+
+    fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(config) = self.selected_config() else {
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(
+                    Label::new("Select a configuration or click + to create one.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        };
+
+        if let RunConfigurationKind::Debug(debug) = &config.kind {
+            return self.render_debug_summary(config, debug, cx).into_any_element();
+        }
+
+        let Some(editors) = &self.form_editors else {
+            return div().into_any_element();
+        };
+
+        let store_as_project = config.scope == ConfigurationScope::Project;
+        let allow_multiple = config.allow_concurrent_runs;
+        let has_project_dir = self.project_tasks_path.is_some();
+
+        v_flex()
+            .id("run-config-form")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(config_type_icon(config.config_type(), IconSize::Medium))
+                    .child(
+                        Label::new(config.config_type().label())
+                            .size(LabelSize::Default)
+                            .weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(self.render_form_row("Name:", editors.name.clone()))
+            .child(
+                self.render_form_row(
+                    "",
+                    h_flex()
+                        .gap_4()
+                        .child(
+                            Checkbox::new(
+                                "store-as-project-file",
+                                if store_as_project {
+                                    ToggleState::Selected
+                                } else {
+                                    ToggleState::Unselected
+                                },
+                            )
+                            .label("Store as project file")
+                            .disabled(!has_project_dir && !store_as_project)
+                            .on_click(cx.listener(|this, state, _window, cx| {
+                                if let Some(cfg) = this.selected_config_mut() {
+                                    cfg.scope = if matches!(state, ToggleState::Selected) {
+                                        ConfigurationScope::Project
+                                    } else {
+                                        ConfigurationScope::Global
+                                    };
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            Checkbox::new(
+                                "allow-multiple-instances",
+                                if allow_multiple {
+                                    ToggleState::Selected
+                                } else {
+                                    ToggleState::Unselected
+                                },
+                            )
+                            .label("Allow multiple instances")
+                            .on_click(cx.listener(|this, state, _window, cx| {
+                                if let Some(cfg) = this.selected_config_mut() {
+                                    cfg.allow_concurrent_runs =
+                                        matches!(state, ToggleState::Selected);
+                                }
+                                cx.notify();
+                            })),
+                        ),
+                ),
+            )
+            .child(self.render_kind_fields(config, editors, cx))
+            .child(self.render_form_row("Working directory:", editors.cwd.clone()))
+            .child(self.render_form_row("Environment variables:", self.render_env_editor(editors, cx)))
+            .into_any_element()
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dirty = self.has_unsaved_changes();
+        let has_errors = !self.validation_errors.is_empty();
+        let can_apply = dirty && !has_errors && !self.saving;
+        let can_ok = (!dirty || !has_errors) && !self.saving;
+
+        h_flex()
+            .w_full()
+            .px_4()
+            .py_2p5()
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .justify_between()
+            .items_center()
+            .child(div().min_w_0().flex_1().when_some(
+                self.save_error.clone(),
+                |this, error| {
+                    this.child(
+                        Label::new(error)
+                            .size(LabelSize::Small)
+                            .color(Color::Error),
+                    )
+                },
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("run-config-cancel", "Cancel")
+                            .style(ButtonStyle::Outlined)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.save_task = None;
+                                cx.emit(DismissEvent);
+                            })),
+                    )
+                    .child(
+                        Button::new("run-config-apply", "Apply")
+                            .style(ButtonStyle::Outlined)
+                            .disabled(!can_apply)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply(false, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("run-config-ok", "OK")
+                            .style(ButtonStyle::Filled)
+                            .disabled(!can_ok)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply(true, window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+impl Render for EditConfigurationsDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border_color = cx.theme().colors().border;
+        let bg_color = cx.theme().colors().elevated_surface_background;
+        let sidebar_bg = cx.theme().colors().panel_background;
+        let add_popup = self.render_add_popup(cx);
+
+        v_flex()
+            .id("edit-configurations-dialog")
+            .key_context("EditConfigurationsDialog")
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::confirm))
+            .w(px(DIALOG_WIDTH))
+            .h(px(DIALOG_HEIGHT))
+            .max_w_full()
+            .max_h_full()
+            .bg(bg_color)
+            .border_1()
+            .border_color(border_color)
+            .rounded_lg()
+            .shadow(ElevationIndex::ModalSurface.shadow(cx))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_4()
+                    .py_2p5()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .justify_between()
+                    .child(
+                        Label::new("Run/Debug Configurations")
+                            .size(LabelSize::Default)
+                            .weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        IconButton::new("run-config-close", IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Close"))
+                            .on_click(cx.listener(|_, _, _window, cx| {
+                                cx.emit(DismissEvent);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .relative()
+                            .w(px(SIDEBAR_WIDTH))
+                            .h_full()
+                            .flex_none()
+                            .bg(sidebar_bg)
+                            .border_r_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .child(self.render_sidebar_toolbar(cx))
+                            .child(self.render_tree(cx)),
+                    )
+                    .child(div().flex_1().h_full().min_w_0().child(self.render_form(cx)))
+                    .when_some(add_popup, |this, popup| this.child(popup)),
+            )
+            .child(self.render_footer(cx))
+    }
+}
+
+fn new_input(
+    window: &mut Window,
+    cx: &mut Context<EditConfigurationsDialog>,
+    placeholder: &'static str,
+    tab_index: isize,
+    value: &str,
+) -> Entity<InputField> {
+    cx.new(|cx| {
+        let field = InputField::new(window, cx, placeholder).tab_index(tab_index);
+        field.set_text(value, window, cx);
+        field
+    })
+}
+
+fn subscribe_input(
+    input: &Entity<InputField>,
+    window: &mut Window,
+    cx: &mut Context<EditConfigurationsDialog>,
+    mut on_change: impl FnMut(
+        &mut EditConfigurationsDialog,
+        String,
+        &mut Context<EditConfigurationsDialog>,
+    ) + 'static,
+) -> Subscription {
+    let entity = cx.weak_entity();
+    let input_weak = input.downgrade();
+    let editor = input.read(cx).editor().clone();
+    editor.subscribe(
+        Box::new(move |event, _window, cx| {
+            if !matches!(event, ErasedEditorEvent::BufferEdited) {
+                return;
+            }
+            let Some(text) = input_weak.read_with(cx, |field, cx| field.text(cx)).ok() else {
+                return;
+            };
+            entity
+                .update(cx, |this, cx| on_change(this, text, cx))
+                .log_err();
+        }),
+        window,
+        cx,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use workspace::{AppState, MultiWorkspace};
+
+    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
+        cx.update(|cx| {
+            let state = AppState::test(cx);
+            AppState::set_global(state.clone(), cx);
+            theme::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            super::init(cx);
+            state
+        })
+    }
+
+    #[gpui::test]
+    async fn open_dialog_edit_name_and_apply_writes_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let initial = r#"[
+  // Keep me
+  {
+    "label": "Run App",
+    "command": "make",
+    "args": ["run"]
+  }
+]
+"#;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                json!({
+                    ".zed": {
+                        "tasks.json": initial
+                    }
+                }),
+            )
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .expect("dialog should be open")
+        });
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert_eq!(dialog.draft.len(), 1);
+            assert_eq!(dialog.draft[0].name, "Run App");
+            assert!(!dialog.has_unsaved_changes());
+
+            let editors = dialog.form_editors.as_ref().expect("form editors");
+            editors
+                .name
+                .update(cx, |field, cx| field.set_text("Start Server", window, cx));
+        });
+        cx.run_until_parked();
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert_eq!(dialog.draft[0].name, "Start Server");
+            assert!(dialog.has_unsaved_changes());
+            dialog.apply(false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let saved = app_state
+            .fs
+            .load(std::path::Path::new("/root/.zed/tasks.json"))
+            .await
+            .expect("tasks.json readable");
+        assert!(saved.contains("// Keep me"));
+        assert!(saved.contains("\"Start Server\""));
+        dialog.read_with(cx, |dialog, _| {
+            assert!(!dialog.has_unsaved_changes());
+        });
+    }
+
+    #[gpui::test]
+    async fn add_popup_filters_and_creates_go_build_configuration(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/root", json!({}))
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .expect("dialog should be open")
+        });
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.toggle_add_popup(window, cx);
+            let popup = dialog.add_popup.as_ref().expect("popup should be open");
+            popup
+                .search_input
+                .update(cx, |field, cx| field.set_text("go", window, cx));
+        });
+        cx.run_until_parked();
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            let popup = dialog.add_popup.as_ref().expect("popup still open");
+            assert_eq!(
+                popup.filtered_types(),
+                vec![
+                    RunConfigurationType::GoBuild,
+                    RunConfigurationType::GoTest,
+                    RunConfigurationType::Cargo,
+                ]
+            );
+            dialog.confirm(&Confirm, window, cx);
+        });
+        cx.run_until_parked();
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert!(dialog.add_popup.is_none());
+            assert_eq!(dialog.draft.len(), 1);
+            assert_eq!(dialog.draft[0].config_type(), RunConfigurationType::GoBuild);
+            dialog.apply(false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let saved = app_state
+            .fs
+            .load(std::path::Path::new("/root/.zed/tasks.json"))
+            .await
+            .expect("tasks.json created");
+        assert!(saved.contains("\"command\": \"go\""));
+        assert!(saved.contains("\"run\""));
+    }
+
+    #[gpui::test]
+    async fn duplicate_name_triggers_validation_and_blocks_apply(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                json!({
+                    ".zed": {
+                        "tasks.json": r#"[
+                            {"label": "A", "command": "cargo", "args": ["build"]},
+                            {"label": "B", "command": "cargo", "args": ["test"]}
+                        ]"#
+                    }
+                }),
+            )
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(workspace, Some("B".into()), window, cx);
+        });
+        cx.run_until_parked();
+
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .expect("dialog should be open")
+        });
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            let editors = dialog.form_editors.as_ref().expect("form editors");
+            editors
+                .name
+                .update(cx, |field, cx| field.set_text("A", window, cx));
+        });
+        cx.run_until_parked();
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert!(!dialog.validation_errors.is_empty());
+            dialog.apply(true, window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_modal::<EditConfigurationsDialog>(cx)
+                    .is_some(),
+                "dialog should remain open when validation fails"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn env_editor_and_npm_scripts_work(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                json!({
+                    "package.json": r#"{"name":"app","scripts":{"dev":"vite","build":"tsc"}}"#,
+                    ".zed": {
+                        "tasks.json": r#"[{"label": "Dev", "command": "npm", "args": ["run", "dev"]}]"#
+                    }
+                }),
+            )
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .expect("dialog should be open")
+        });
+
+        let (key_input, value_input) = dialog.update_in(cx, |dialog, window, cx| {
+            assert_eq!(
+                dialog.npm_scripts,
+                Some(vec!["build".to_string(), "dev".to_string()])
+            );
+            dialog.add_env_row(window, cx);
+            let row = &dialog.form_editors.as_ref().expect("editors").env_rows[0];
+            (row.key.clone(), row.value.clone())
+        });
+        cx.run_until_parked();
+
+        key_input.update_in(cx, |field, window, cx| {
+            field.set_text("NODE_ENV", window, cx);
+        });
+        value_input.update_in(cx, |field, window, cx| {
+            field.set_text("development", window, cx);
+        });
+        cx.run_until_parked();
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.apply(false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let saved = app_state
+            .fs
+            .load(std::path::Path::new("/root/.zed/tasks.json"))
+            .await
+            .expect("tasks.json readable");
+        let parsed: Vec<task::TaskTemplate> =
+            settings_json::parse_json_with_comments(&saved).expect("valid tasks.json");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].env.get("NODE_ENV").map(String::as_str),
+            Some("development")
+        );
+    }
+}

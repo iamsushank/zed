@@ -734,6 +734,7 @@ fn main() {
         project_symbols::init(cx);
         search_everywhere::init(cx);
         recent_files::init(cx);
+        run_configurations::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
         tasks_ui::init(cx);

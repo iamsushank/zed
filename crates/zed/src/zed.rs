@@ -6453,6 +6453,7 @@ mod tests {
                 "recent_projects",
                 "remote_debug",
                 "repl",
+                "run_configurations",
                 "search",
                 "search_everywhere",
                 "settings_editor",

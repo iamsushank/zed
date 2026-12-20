@@ -5,10 +5,11 @@ use gpui::{
     Window,
 };
 use platform_title_bar::TitleBarSettings;
+use run_configurations::{RunConfigurationKind, RunConfigurationType, config_type_icon};
 use settings::Settings as _;
 use task::SharedTaskContext;
 use terminal_view::terminal_panel::TerminalPanel;
-use ui::{ButtonLike, ContextMenu, IconPosition, PopoverMenu, TintColor, Tooltip, prelude::*};
+use ui::{ButtonLike, ContextMenu, PopoverMenu, TintColor, Tooltip, prelude::*};
 use util::ResultExt;
 
 use crate::TitleBar;
@@ -16,6 +17,7 @@ use crate::TitleBar;
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const TASK_POLL_MINIMUM_TICKS: usize = 6;
+const RUN_CONFIG_SELECTION_KEY_PREFIX: &str = "run_configuration_selection:";
 
 impl TitleBar {
     pub(crate) fn project_trigger(
@@ -56,6 +58,39 @@ impl TitleBar {
             )
     }
 
+    fn run_configuration_selection_key(&self, cx: &gpui::App) -> Option<String> {
+        let worktree = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .find(|worktree| worktree.read(cx).root_entry().is_some_and(|e| e.is_dir()))?;
+        let root_path = worktree.read(cx).abs_path();
+        Some(format!(
+            "{RUN_CONFIG_SELECTION_KEY_PREFIX}{}",
+            root_path.display()
+        ))
+    }
+
+    fn load_saved_run_configuration(&self, cx: &gpui::App) -> Option<SharedString> {
+        let key = self.run_configuration_selection_key(cx)?;
+        db::kvp::KeyValueStore::global(cx)
+            .read_kvp(&key)
+            .log_err()
+            .flatten()
+            .filter(|value| !value.is_empty())
+            .map(SharedString::from)
+    }
+
+    fn persist_run_configuration(&self, label: &SharedString, cx: &mut gpui::App) {
+        let Some(key) = self.run_configuration_selection_key(cx) else {
+            return;
+        };
+        let value = label.to_string();
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.spawn(async move |_| kvp.write_kvp(key, value).await)
+            .detach_and_log_err(cx);
+    }
+
     pub(crate) fn refresh_run_configurations(
         &mut self,
         window: &mut Window,
@@ -83,23 +118,41 @@ impl TitleBar {
 
         self.run_configuration_refresh = cx.spawn_in(window, async move |this, cx| {
             let task_contexts = Arc::new(task_contexts.await);
+            let worktree_id = task_contexts.worktree();
             let resolved = this.update(cx, |_, cx| {
                 inventory.update(cx, |inventory, cx| {
-                    inventory.used_and_current_resolved_tasks(task_contexts, cx)
+                    let debug_scenarios = inventory.file_based_debug_scenarios(worktree_id);
+                    let tasks = inventory.used_and_current_resolved_tasks(task_contexts, cx);
+                    (tasks, debug_scenarios)
                 })
             })?;
-            let (used, current) = resolved.await;
+            let (used, current) = resolved.0.await;
+            let debug_scenarios = resolved.1;
 
             this.update(cx, |this, cx| {
                 let mut labels: Vec<SharedString> = Vec::new();
                 let mut display_labels = collections::HashMap::default();
+                let mut config_types = collections::HashMap::default();
                 for (_, task) in used.iter().chain(current.iter()) {
-                    let label = SharedString::from(task.original_task().label.clone());
+                    let template = task.original_task();
+                    let label = SharedString::from(template.label.clone());
                     if !labels.contains(&label) {
                         display_labels.insert(
                             label.clone(),
                             SharedString::from(task.display_label().to_string()),
                         );
+                        config_types.insert(
+                            label.clone(),
+                            RunConfigurationKind::from_template(template).config_type(),
+                        );
+                        labels.push(label);
+                    }
+                }
+                for (_, scenario) in debug_scenarios {
+                    let label = scenario.label;
+                    if !labels.contains(&label) {
+                        display_labels.insert(label.clone(), label.clone());
+                        config_types.insert(label.clone(), RunConfigurationType::Debug);
                         labels.push(label);
                     }
                 }
@@ -108,7 +161,10 @@ impl TitleBar {
                     .as_ref()
                     .is_some_and(|label| labels.contains(label));
                 if !current_is_valid {
-                    this.current_run_configuration = labels.first().cloned();
+                    let saved = this.load_saved_run_configuration(cx);
+                    this.current_run_configuration = saved
+                        .filter(|label| labels.contains(label))
+                        .or_else(|| labels.first().cloned());
                 }
                 let build_task = used
                     .iter()
@@ -124,6 +180,7 @@ impl TitleBar {
                 this.build_task_label = build_task.map(|template| template.label.clone().into());
                 this.run_configurations = labels;
                 this.run_configuration_display_labels = display_labels;
+                this.run_configuration_types = config_types;
                 cx.notify();
             })
         });
@@ -198,10 +255,17 @@ impl TitleBar {
                 let title_bar = title_bar.clone();
                 let workspace = workspace.clone();
                 Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    let title_bar_for_edit = title_bar.clone();
                     menu.entry("Edit Configurations…", None, move |window, cx| {
+                        let selected = title_bar_for_edit
+                            .read_with(cx, |tb, _| tb.current_run_configuration.clone())
+                            .ok()
+                            .flatten();
                         workspace
                             .update(cx, |workspace, cx| {
-                                tasks_ui::toggle_modal(workspace, None, window, cx).detach();
+                                run_configurations::open_edit_configurations(
+                                    workspace, selected, window, cx,
+                                );
                             })
                             .log_err();
                     })
@@ -331,9 +395,13 @@ impl TitleBar {
         let current = self.current_run_configuration.clone();
         let configurations = self.run_configurations.clone();
         let display_labels = self.run_configuration_display_labels.clone();
+        let config_types = self.run_configuration_types.clone();
         let title_bar = cx.weak_entity();
         let workspace = self.workspace.clone();
         let file_icon = self.active_file_icon(cx);
+        let current_config_type = current
+            .as_ref()
+            .and_then(|label| config_types.get(label).copied());
 
         let label: SharedString = match &current {
             Some(label) => {
@@ -344,43 +412,103 @@ impl TitleBar {
             None => "Add Configuration…".into(),
         };
 
+        let trigger_icon = match (current_config_type, file_icon) {
+            (Some(config_type), _) => config_type_icon(config_type, IconSize::Small),
+            (None, Some(path)) => Icon::from_path(path).size(IconSize::Small),
+            (None, None) => Icon::new(IconName::PlayOutlined)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        };
+
         PopoverMenu::new("run-configuration-menu")
             .menu(move |window, cx| {
                 let current = current.clone();
                 let configurations = configurations.clone();
                 let display_labels = display_labels.clone();
+                let config_types = config_types.clone();
                 let title_bar = title_bar.clone();
                 let workspace = workspace.clone();
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    for configuration in &configurations {
-                        let title_bar = title_bar.clone();
-                        let selected = configuration.clone();
-                        menu = menu.toggleable_entry(
-                            display_labels
-                                .get(configuration)
-                                .unwrap_or(configuration)
-                                .clone(),
-                            current.as_ref() == Some(configuration),
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                title_bar
-                                    .update(cx, |title_bar, cx| {
-                                        title_bar.current_run_configuration =
-                                            Some(selected.clone());
-                                        cx.notify();
-                                    })
-                                    .log_err();
-                            },
-                        );
+                    let grouped = group_configurations(&configurations, &config_types);
+                    for (config_type, group_items) in grouped {
+                        menu = menu.header(config_type.label());
+                        for configuration in group_items {
+                            let title_bar = title_bar.clone();
+                            let selected = configuration.clone();
+                            let is_selected = current.as_ref() == Some(&configuration);
+                            let entry_label = display_labels
+                                .get(&configuration)
+                                .unwrap_or(&configuration)
+                                .clone();
+                            menu = menu.custom_entry(
+                                move |_, _| {
+                                    h_flex()
+                                        .w_full()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(config_type_icon(config_type, IconSize::Small))
+                                        .child(
+                                            Label::new(entry_label.clone())
+                                                .size(LabelSize::Small)
+                                                .color(if is_selected {
+                                                    Color::Selected
+                                                } else {
+                                                    Color::Default
+                                                }),
+                                        )
+                                        .when(is_selected, |this| {
+                                            this.child(div().flex_1()).child(
+                                                Icon::new(IconName::Check)
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Accent),
+                                            )
+                                        })
+                                        .into_any_element()
+                                },
+                                move |_, cx| {
+                                    title_bar
+                                        .update(cx, |title_bar, cx| {
+                                            title_bar.current_run_configuration =
+                                                Some(selected.clone());
+                                            title_bar.persist_run_configuration(&selected, cx);
+                                            cx.notify();
+                                        })
+                                        .log_err();
+                                },
+                            );
+                        }
                     }
                     if !configurations.is_empty() {
                         menu = menu.separator();
                     }
+                    let selected_for_dialog = current.clone();
+                    let title_bar_for_callback = title_bar.clone();
                     menu.entry("Edit Configurations…", None, move |window, cx| {
+                        let selected = selected_for_dialog.clone();
+                        let title_bar = title_bar_for_callback.clone();
                         workspace
                             .update(cx, |workspace, cx| {
-                                tasks_ui::toggle_modal(workspace, None, window, cx).detach();
+                                run_configurations::open_edit_configurations(
+                                    workspace, selected, window, cx,
+                                );
+                                if let Some(dialog) =
+                                    workspace.active_modal::<run_configurations::EditConfigurationsDialog>(cx)
+                                {
+                                    dialog.update(cx, |dialog, _| {
+                                        dialog.set_on_saved_selection(move |chosen, cx| {
+                                            if let Some(chosen) = chosen {
+                                                title_bar
+                                                    .update(cx, |tb, cx| {
+                                                        tb.current_run_configuration =
+                                                            Some(chosen.clone());
+                                                        tb.persist_run_configuration(&chosen, cx);
+                                                        cx.notify();
+                                                    })
+                                                    .log_err();
+                                            }
+                                        });
+                                    });
+                                }
                             })
                             .log_err();
                     })
@@ -391,12 +519,7 @@ impl TitleBar {
                     .label_size(LabelSize::Small)
                     .color(Color::Default)
                     .tab_index(0isize)
-                    .start_icon(match file_icon {
-                        Some(path) => Icon::from_path(path).size(IconSize::Small),
-                        None => Icon::new(IconName::PlayOutlined)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    })
+                    .start_icon(trigger_icon)
                     .end_icon(
                         Icon::new(IconName::ChevronDown)
                             .size(IconSize::XSmall)
@@ -480,5 +603,74 @@ impl TitleBar {
                     })),
             )
             .into_any_element()
+    }
+}
+
+fn group_configurations(
+    configurations: &[SharedString],
+    config_types: &collections::HashMap<SharedString, RunConfigurationType>,
+) -> Vec<(RunConfigurationType, Vec<SharedString>)> {
+    let mut order: Vec<RunConfigurationType> = Vec::new();
+    let mut groups: collections::HashMap<RunConfigurationType, Vec<SharedString>> =
+        collections::HashMap::default();
+    for label in configurations {
+        let config_type = config_types
+            .get(label)
+            .copied()
+            .unwrap_or(RunConfigurationType::Generic);
+        if !order.contains(&config_type) {
+            order.push(config_type);
+        }
+        groups.entry(config_type).or_default().push(label.clone());
+    }
+    order.sort_by_key(|config_type| config_type.sort_order());
+    order
+        .into_iter()
+        .filter_map(|config_type| groups.remove(&config_type).map(|items| (config_type, items)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_configurations_orders_by_type_and_preserves_within_group_order() {
+        let configs = vec![
+            SharedString::from("Make All"),
+            SharedString::from("Cargo Test"),
+            SharedString::from("Run Server"),
+            SharedString::from("Cargo Run"),
+            SharedString::from("Debug Server"),
+        ];
+        let mut types = collections::HashMap::default();
+        types.insert(SharedString::from("Make All"), RunConfigurationType::Generic);
+        types.insert(SharedString::from("Cargo Test"), RunConfigurationType::Cargo);
+        types.insert(
+            SharedString::from("Run Server"),
+            RunConfigurationType::GoBuild,
+        );
+        types.insert(SharedString::from("Cargo Run"), RunConfigurationType::Cargo);
+        types.insert(
+            SharedString::from("Debug Server"),
+            RunConfigurationType::Debug,
+        );
+
+        let grouped = group_configurations(&configs, &types);
+        assert_eq!(grouped.len(), 4);
+        assert_eq!(grouped[0].0, RunConfigurationType::GoBuild);
+        assert_eq!(grouped[0].1, vec![SharedString::from("Run Server")]);
+        assert_eq!(grouped[1].0, RunConfigurationType::Cargo);
+        assert_eq!(
+            grouped[1].1,
+            vec![
+                SharedString::from("Cargo Test"),
+                SharedString::from("Cargo Run"),
+            ]
+        );
+        assert_eq!(grouped[2].0, RunConfigurationType::Debug);
+        assert_eq!(grouped[2].1, vec![SharedString::from("Debug Server")]);
+        assert_eq!(grouped[3].0, RunConfigurationType::Generic);
+        assert_eq!(grouped[3].1, vec![SharedString::from("Make All")]);
     }
 }
