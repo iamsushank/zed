@@ -1182,8 +1182,13 @@
     "starts_open": false,
     // Whether to show a badge on the git panel icon with the count of uncommitted changes.
     //
-    // Default: false
-    "show_count_badge": false,
+    // Default: true
+    "show_count_badge": true,
+    // Whether tracked changes are shown as included in the next commit when
+    // nothing has been staged explicitly.
+    //
+    // Default: true
+    "include_tracked_by_default": true,
     "scrollbar": {
       // When to show the scrollbar in the git panel.
       //
@@ -1193,8 +1198,8 @@
     },
     // Whether to show the addition/deletion change count next to each file in the Git panel.
     //
-    // Default: true
-    "diff_stats": true,
+    // Default: false
+    "diff_stats": false,
     // Maximum length of the commit message title before a warning is shown.
     // Set to 0 to disable.
     //

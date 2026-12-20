@@ -973,13 +973,19 @@ pub struct GitPanelSettingsContent {
 
     /// Whether to show the addition/deletion change count next to each file in the Git panel.
     ///
-    /// Default: true
+    /// Default: false
     pub diff_stats: Option<bool>,
 
     /// Whether to show a badge on the git panel icon with the count of uncommitted changes.
     ///
-    /// Default: false
+    /// Default: true
     pub show_count_badge: Option<bool>,
+
+    /// Whether tracked changes are shown as included in the next commit when
+    /// nothing has been staged explicitly.
+    ///
+    /// Default: true
+    pub include_tracked_by_default: Option<bool>,
 
     /// Whether the git panel should open on startup.
     ///

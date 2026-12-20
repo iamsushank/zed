@@ -57,6 +57,7 @@ pub fn create_embedded(
 
 pub struct StashList {
     width: Rems,
+    embedded: bool,
     pub picker: Entity<Picker<StashListDelegate>>,
     picker_focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -144,6 +145,7 @@ impl StashList {
             picker,
             picker_focus_handle,
             width,
+            embedded,
             _subscriptions,
         }
     }
@@ -219,7 +221,13 @@ impl Render for StashList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("StashList")
-            .w(self.width)
+            .map(|this| {
+                if self.embedded {
+                    this.size_full()
+                } else {
+                    this.w(self.width)
+                }
+            })
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::handle_drop_stash))
             .on_action(cx.listener(Self::handle_show_stash))
@@ -520,9 +528,27 @@ impl PickerDelegate for StashListDelegate {
                 .tooltip(move |_, cx| {
                     Tooltip::for_action_in("Pop Stash", &menu::SecondaryConfirm, &focus_handle, cx)
                 })
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(entry_match) = this.delegate.matches.get(ix) {
+                        let stash_index = entry_match.entry.index;
+                        this.delegate.pop_stash(stash_index, window, cx);
+                    }
+                }))
+        };
+
+        let apply_button = {
+            let focus_handle = self.focus_handle.clone();
+            IconButton::new(("apply-stash", ix), IconName::Check)
+                .icon_size(IconSize::Small)
+                .tooltip(move |_, cx| {
+                    Tooltip::for_action_in("Apply Stash", &menu::Confirm, &focus_handle, cx)
                 })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(entry_match) = this.delegate.matches.get(ix) {
+                        let stash_index = entry_match.entry.index;
+                        this.delegate.apply_stash(stash_index, window, cx);
+                    }
+                }))
         };
 
         let drop_button = {
@@ -585,6 +611,7 @@ impl PickerDelegate for StashListDelegate {
                     h_flex()
                         .gap_0p5()
                         .child(view_button)
+                        .child(apply_button)
                         .child(pop_button)
                         .child(drop_button),
                 )
