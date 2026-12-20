@@ -16819,6 +16819,7 @@ dependencies = [
  "file_icons",
  "fs",
  "futures 0.3.34",
+ "git",
  "gpui",
  "itertools 0.14.0",
  "language",

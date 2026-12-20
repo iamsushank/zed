@@ -55,9 +55,11 @@ tracing.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }
+git.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 lsp.workspace = true
+project = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 proto.workspace = true
 unindent.workspace = true

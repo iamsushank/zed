@@ -31,24 +31,27 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, StyledText,
-    Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, PathPromptOptions,
+    StyledText, Task, TextStyle, prelude::*,
 };
-use gpui::{Entity, FocusHandle, WeakEntity};
+use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
 use picker::{Picker, PickerDelegate};
-use project::{Project, ProjectPath, Search};
+use project::git_store::RepositorySnapshot;
+use project::{Project, ProjectPath, Search, WorktreeId};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
 use settings::Settings;
 use smol::future::yield_now;
+use std::path::Path;
 use text::Anchor;
 use theme_settings::ThemeSettings;
 use ui::{
-    Checkbox, ContextMenu, Divider, FluentBuilder, KeyBinding, ListItem, ListItemSpacing,
-    PopoverMenu, ToggleState, Toggleable, Tooltip, prelude::*,
+    Checkbox, ContextMenu, Divider, DropdownMenu, DropdownStyle, FluentBuilder, KeyBinding, ListItem,
+    ListItemSpacing, PopoverMenu, ToggleState, Toggleable, Tooltip, prelude::*,
 };
 use util::ResultExt;
-use util::paths::PathMatcher;
+use util::paths::{PathMatcher, PathStyle};
+use util::rel_path::RelPath;
 use workspace::SplitDirection;
 use workspace::Workspace;
 use workspace::pane::Pane;
@@ -90,36 +93,106 @@ pub struct Delegate {
     pub(crate) recent_file_masks: Vec<String>,
     pub(crate) open_results_in_new_tab: bool,
     pub(crate) query_editor: Option<Entity<Editor>>,
+    pub(crate) directory_editor: Option<Entity<Editor>>,
     pub(crate) regex_language: Option<Arc<Language>>,
-    pub(crate) scope: FindScope,
+    pub(crate) scope: FindScopeTab,
+    pub(crate) named_scope: NamedScope,
+    pub(crate) selected_module: Option<WorktreeId>,
+    pub(crate) directory_text: String,
+    pub(crate) directory_recursive: bool,
+    pub(crate) query_multiline: bool,
     pub(crate) active_directory: Option<ProjectPath>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FindScope {
+pub(crate) enum FindScopeTab {
     InProject,
     Module,
     Directory,
-    OpenFiles,
+    Scope,
 }
 
-impl FindScope {
-    const ALL: [FindScope; 4] = [
-        FindScope::InProject,
-        FindScope::Module,
-        FindScope::Directory,
-        FindScope::OpenFiles,
+impl FindScopeTab {
+    const ALL: [FindScopeTab; 4] = [
+        FindScopeTab::InProject,
+        FindScopeTab::Module,
+        FindScopeTab::Directory,
+        FindScopeTab::Scope,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            FindScope::InProject => "In Project",
-            FindScope::Module => "Module",
-            FindScope::Directory => "Directory",
-            FindScope::OpenFiles => "Open Files",
+            FindScopeTab::InProject => "In Project",
+            FindScopeTab::Module => "Module",
+            FindScopeTab::Directory => "Directory",
+            FindScopeTab::Scope => "Scope",
+        }
+    }
+
+    pub(crate) fn as_persisted(self) -> &'static str {
+        match self {
+            FindScopeTab::InProject => "project",
+            FindScopeTab::Module => "module",
+            FindScopeTab::Directory => "directory",
+            FindScopeTab::Scope => "scope",
+        }
+    }
+
+    pub(crate) fn from_persisted(value: &str) -> Self {
+        match value {
+            "module" => FindScopeTab::Module,
+            "directory" => FindScopeTab::Directory,
+            "scope" => FindScopeTab::Scope,
+            _ => FindScopeTab::InProject,
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NamedScope {
+    ProjectFiles,
+    OpenFiles,
+    ChangedFiles,
+    CurrentFile,
+}
+
+impl NamedScope {
+    const ALL: [NamedScope; 4] = [
+        NamedScope::ProjectFiles,
+        NamedScope::OpenFiles,
+        NamedScope::ChangedFiles,
+        NamedScope::CurrentFile,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            NamedScope::ProjectFiles => "Project Files",
+            NamedScope::OpenFiles => "Open Files",
+            NamedScope::ChangedFiles => "Changed Files",
+            NamedScope::CurrentFile => "Current File",
+        }
+    }
+
+    pub(crate) fn as_persisted(self) -> &'static str {
+        match self {
+            NamedScope::ProjectFiles => "projectFiles",
+            NamedScope::OpenFiles => "openFiles",
+            NamedScope::ChangedFiles => "changedFiles",
+            NamedScope::CurrentFile => "currentFile",
+        }
+    }
+
+    pub(crate) fn from_persisted(value: &str) -> Self {
+        match value {
+            "openFiles" => NamedScope::OpenFiles,
+            "changedFiles" => NamedScope::ChangedFiles,
+            "currentFile" => NamedScope::CurrentFile,
+            _ => NamedScope::ProjectFiles,
+        }
+    }
+}
+
+const EMPTY_SCOPE_PATTERN: &str = "__oneide_empty_find_scope__";
 
 /// Wrapper with Eq is path + range equality
 #[derive(Clone)]
@@ -359,8 +432,14 @@ impl Delegate {
                 recent_file_masks: Vec::new(),
                 open_results_in_new_tab: false,
                 query_editor: None,
+                directory_editor: None,
                 regex_language: None,
-                scope: FindScope::InProject,
+                scope: FindScopeTab::InProject,
+                named_scope: NamedScope::ProjectFiles,
+                selected_module: None,
+                directory_text: String::new(),
+                directory_recursive: true,
+                query_multiline: false,
                 active_directory: None,
             });
 
@@ -387,52 +466,376 @@ impl Delegate {
         cx.spawn(async move |_, cx| Self::new_from_project_search(project_search, cx).await)
     }
 
+    pub(crate) fn file_mask_text(&self, cx: &App) -> String {
+        self.project_search_view
+            .read(cx)
+            .included_files_editor()
+            .read(cx)
+            .text(cx)
+    }
+
     fn file_masks(&self, cx: &App) -> Vec<String> {
         if !self.file_mask_enabled {
             return Vec::new();
         }
-        let text = self
-            .project_search_view
-            .read(cx)
-            .included_files_editor()
-            .read(cx)
-            .text(cx);
-        crate::project_search::split_glob_patterns(&text)
-            .into_iter()
-            .map(str::trim)
-            .filter(|mask| !mask.is_empty())
-            .map(str::to_owned)
-            .collect()
+        parse_file_mask(&self.file_mask_text(cx)).0
     }
 
-    fn render_scope_tabs(&self, cx: &mut Context<Picker<Self>>) -> impl IntoElement {
+    fn render_scope_tabs(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .children(FindScopeTab::ALL.into_iter().map(|scope| {
+                        let selected = scope == self.scope;
+                        div()
+                            .rounded_md()
+                            .bg(if selected {
+                                cx.theme().colors().element_selected
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .child(
+                                Button::new(("find-in-files-scope", scope as usize), scope.label())
+                                    .style(ButtonStyle::Transparent)
+                                    .size(ButtonSize::Compact)
+                                    .toggle_state(selected)
+                                    .on_click(cx.listener(move |picker, _, window, cx| {
+                                        picker.delegate.set_scope_tab(scope, window, cx);
+                                        picker.refresh(window, cx);
+                                    })),
+                            )
+                    })),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .gap_1()
+                    .children(self.render_scope_detail(window, cx)),
+            )
+    }
+
+    fn render_scope_detail(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        match self.scope {
+            FindScopeTab::InProject => None,
+            FindScopeTab::Module => Some(self.render_module_dropdown(window, cx)),
+            FindScopeTab::Directory => Some(self.render_directory_controls(cx)),
+            FindScopeTab::Scope => Some(self.render_named_scope_dropdown(window, cx)),
+        }
+    }
+
+    fn render_module_dropdown(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> AnyElement {
+        let path_style = self.project(cx).read(cx).path_style(cx);
+        let modules = self
+            .project(cx)
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| {
+                let worktree = worktree.read(cx);
+                (
+                    worktree.id(),
+                    worktree.root_name().display(path_style).into_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let selected_module = self.selected_module.or_else(|| modules.first().map(|(id, _)| *id));
+        let label = modules
+            .iter()
+            .find(|(id, _)| Some(*id) == selected_module)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| "Module".to_string());
+        let picker = cx.entity();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (worktree_id, name) in modules {
+                let picker = picker.clone();
+                menu = menu.toggleable_entry(
+                    name,
+                    Some(worktree_id) == selected_module,
+                    IconPosition::Start,
+                    None,
+                    move |window, cx| {
+                        picker.update(cx, |picker, cx| {
+                            picker.delegate.selected_module = Some(worktree_id);
+                            picker.refresh(window, cx);
+                        });
+                    },
+                );
+            }
+            menu
+        });
+        DropdownMenu::new("find-in-files-module", label, menu)
+            .style(DropdownStyle::Outlined)
+            .trigger_size(ButtonSize::Compact)
+            .into_any_element()
+    }
+
+    fn render_named_scope_dropdown(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> AnyElement {
+        let selected = self.named_scope;
+        let picker = cx.entity();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for named_scope in NamedScope::ALL {
+                let picker = picker.clone();
+                menu = menu.toggleable_entry(
+                    named_scope.label(),
+                    named_scope == selected,
+                    IconPosition::Start,
+                    None,
+                    move |window, cx| {
+                        picker.update(cx, |picker, cx| {
+                            picker.delegate.named_scope = named_scope;
+                            picker.refresh(window, cx);
+                        });
+                    },
+                );
+            }
+            menu
+        });
+        DropdownMenu::new("find-in-files-named-scope", selected.label(), menu)
+            .style(DropdownStyle::Outlined)
+            .trigger_size(ButtonSize::Compact)
+            .into_any_element()
+    }
+
+    fn render_directory_controls(&self, cx: &mut Context<Picker<Self>>) -> AnyElement {
+        let colors = cx.theme().colors();
         h_flex()
             .gap_1()
-            .children(FindScope::ALL.into_iter().map(|scope| {
-                let enabled = !matches!(scope, FindScope::Directory | FindScope::Module)
-                    || self.active_directory.is_some();
-                let selected = scope == self.scope;
-                div()
-                    .rounded_md()
-                    .bg(if selected {
-                        cx.theme().colors().element_selected
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .child(
-                        Button::new(("find-in-files-scope", scope as usize), scope.label())
-                            .style(ButtonStyle::Transparent)
-                            .size(ButtonSize::Compact)
-                            .toggle_state(selected)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |picker, _, window, cx| {
-                                if picker.delegate.scope != scope {
-                                    picker.delegate.scope = scope;
-                                    picker.refresh(window, cx);
-                                }
-                            })),
-                    )
-            }))
+            .items_center()
+            .when_some(self.directory_editor.clone(), |this, directory_editor| {
+                this.child(
+                    h_flex()
+                        .w_64()
+                        .h_6()
+                        .px_1p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.editor_background)
+                        .child(div().flex_1().child(crate::search_bar::render_text_input(
+                            &directory_editor,
+                            None,
+                            cx,
+                        ))),
+                )
+            })
+            .child(
+                Checkbox::new(
+                    "text-finder-directory-recursive",
+                    ToggleState::from(self.directory_recursive),
+                )
+                .label("Recursive")
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(|picker, state: &ToggleState, window, cx| {
+                    picker.delegate.directory_recursive = state.selected();
+                    picker.refresh(window, cx);
+                })),
+            )
+            .child(
+                IconButton::new("text-finder-browse-directory", IconName::FolderOpen)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text("Browse…"))
+                    .on_click(cx.listener(|picker, _, window, cx| {
+                        picker.delegate.browse_directory(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn set_scope_tab(
+        &mut self,
+        scope: FindScopeTab,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.scope = scope;
+        if scope == FindScopeTab::Directory && self.directory_text.is_empty() {
+            self.seed_directory_from_active_file(cx);
+            if let Some(directory_editor) = self.directory_editor.clone() {
+                let directory_text = self.directory_text.clone();
+                directory_editor.update(cx, |editor, cx| {
+                    editor.set_text(directory_text, window, cx);
+                });
+            }
+        }
+        if scope == FindScopeTab::Module && self.selected_module.is_none() {
+            self.selected_module = self.default_module(cx);
+        }
+        if scope == FindScopeTab::Directory
+            && let Some(directory_editor) = self.directory_editor.clone()
+        {
+            window.focus(&directory_editor.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    fn default_module(&self, cx: &App) -> Option<WorktreeId> {
+        self.active_directory
+            .as_ref()
+            .map(|directory| directory.worktree_id)
+            .or_else(|| {
+                self.project(cx)
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .next()
+                    .map(|worktree| worktree.read(cx).id())
+            })
+    }
+
+    pub(crate) fn seed_directory_from_active_file(&mut self, cx: &App) {
+        let Some(directory) = self.active_directory.as_ref() else {
+            return;
+        };
+        let path_style = self.project(cx).read(cx).path_style(cx);
+        self.directory_text = directory.path.display(path_style).into_owned();
+    }
+
+    fn browse_directory(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Search Directory".into()),
+        });
+        cx.spawn_in(window, async move |picker, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            picker
+                .update_in(cx, |picker, window, cx| {
+                    picker.delegate.apply_browsed_directory(&path, window, cx);
+                    picker.refresh(window, cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn apply_browsed_directory(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let project = self.project(cx).clone();
+        let path_style = project.read(cx).path_style(cx);
+        let relative = project
+            .read(cx)
+            .project_path_for_absolute_path(path, cx)
+            .map(|project_path| {
+                let first_worktree = project.read(cx).visible_worktrees(cx).next();
+                if first_worktree
+                    .as_ref()
+                    .is_some_and(|worktree| worktree.read(cx).id() == project_path.worktree_id)
+                {
+                    project_path.path.display(path_style).into_owned()
+                } else if let Some(worktree) =
+                    project.read(cx).worktree_for_id(project_path.worktree_id, cx)
+                {
+                    worktree
+                        .read(cx)
+                        .root_name()
+                        .join(&project_path.path)
+                        .display(path_style)
+                        .into_owned()
+                } else {
+                    project_path.path.display(path_style).into_owned()
+                }
+            })
+            .unwrap_or_else(|| path.display().to_string());
+        self.directory_text = relative.clone();
+        if let Some(directory_editor) = self.directory_editor.clone() {
+            directory_editor.update(cx, |editor, cx| {
+                editor.set_text(relative, window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn sync_directory_from_editor(&mut self, cx: &App) {
+        if let Some(directory_editor) = self.directory_editor.as_ref() {
+            self.directory_text = directory_editor.read(cx).text(cx);
+        }
+    }
+
+    pub(crate) fn restore_persisted_scope(
+        &mut self,
+        persisted: &super::PersistedScope,
+        cx: &App,
+    ) {
+        self.scope = FindScopeTab::from_persisted(&persisted.scope_tab);
+        self.named_scope = NamedScope::from_persisted(&persisted.named_scope);
+        if !persisted.directory.is_empty() {
+            self.directory_text = persisted.directory.clone();
+        }
+        self.directory_recursive = persisted.directory_recursive;
+        self.file_mask_enabled = persisted.file_mask_enabled;
+        if !persisted.module_root.is_empty() {
+            let path_style = self.project(cx).read(cx).path_style(cx);
+            self.selected_module = self
+                .project(cx)
+                .read(cx)
+                .visible_worktrees(cx)
+                .find(|worktree| {
+                    worktree.read(cx).root_name().display(path_style) == persisted.module_root
+                })
+                .map(|worktree| worktree.read(cx).id());
+        }
+        if self.selected_module.is_none() {
+            self.selected_module = self.default_module(cx);
+        }
+    }
+
+    pub(crate) fn persisted_scope(&self, cx: &App) -> super::PersistedScope {
+        let path_style = self.project(cx).read(cx).path_style(cx);
+        let module_root = self
+            .selected_module
+            .and_then(|worktree_id| self.project(cx).read(cx).worktree_for_id(worktree_id, cx))
+            .map(|worktree| {
+                worktree
+                    .read(cx)
+                    .root_name()
+                    .display(path_style)
+                    .into_owned()
+            })
+            .unwrap_or_default();
+        super::PersistedScope {
+            scope_tab: self.scope.as_persisted().to_string(),
+            named_scope: self.named_scope.as_persisted().to_string(),
+            module_root,
+            directory: self.sync_directory_from_editor_ref(cx),
+            directory_recursive: self.directory_recursive,
+            file_mask: self.file_mask_text(cx),
+            file_mask_enabled: self.file_mask_enabled,
+        }
+    }
+
+    fn sync_directory_from_editor_ref(&self, cx: &App) -> String {
+        self.directory_editor
+            .as_ref()
+            .map(|directory_editor| directory_editor.read(cx).text(cx))
+            .unwrap_or_else(|| self.directory_text.clone())
     }
 
     fn remember_file_masks(&mut self, cx: &App) {
@@ -773,10 +1176,22 @@ impl PickerDelegate for Delegate {
             })
         });
 
+        let newline_picker = picker.clone();
         Some(
             h_flex()
                 .gap_px()
                 .children(filter_buttons)
+                .child(
+                    IconButton::new("text-finder-new-line", IconName::Return)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("New Line"))
+                        .on_click(move |_, window, cx| {
+                            newline_picker.update(cx, |picker, cx| {
+                                picker.delegate.insert_newline(window, cx);
+                                picker.refresh(window, cx);
+                            });
+                        }),
+                )
                 .child(Divider::vertical().ml_px().mr_0p5())
                 .children(picker::parts::project_scan_indicator(
                     self.active_query.is_some(),
@@ -961,7 +1376,13 @@ impl PickerDelegate for Delegate {
                         .children(self.searchbar_trailer(window, cx)),
                 )
                 .child(Divider::horizontal())
-                .child(h_flex().h_8().px_2().child(self.render_scope_tabs(cx))),
+                .child(
+                    h_flex()
+                        .min_h_8()
+                        .px_5()
+                        .py_1()
+                        .child(self.render_scope_tabs(window, cx)),
+                ),
         )
     }
 
@@ -1604,78 +2025,128 @@ impl Delegate {
             return None;
         }
 
-        // Reuse the include/exclude filters configured on the shared project
-        // search view so the text finder respects them too.
-        let (mut files_to_include, files_to_exclude) =
-            self.project_search_view.read(cx).file_path_filters(cx);
-        if !self.file_mask_enabled {
-            files_to_include = PathMatcher::default();
-        }
+        self.sync_directory_from_editor(cx);
 
         // If the project contains multiple visible worktrees, we match the
         // include/exclude patterns against full paths to allow them to be
         // disambiguated. For single worktree projects we use worktree relative
         // paths for convenience.
         let match_full_paths = self.project(cx).read(cx).visible_worktrees(cx).count() > 1;
+        let path_style = self.project(cx).read(cx).path_style(cx);
+        let (mask_includes, mask_excludes) = if self.file_mask_enabled {
+            parse_file_mask(&self.file_mask_text(cx))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut files_to_include = PathMatcher::default();
+        let mut files_to_exclude =
+            matcher_from_patterns(&mask_excludes, path_style).unwrap_or_default();
         let mut open_buffers = None;
+
         match self.scope {
-            FindScope::InProject => {}
-            FindScope::Module => {
-                if match_full_paths && let Some(directory) = self.active_directory.as_ref() {
-                    let project = self.project(cx).read(cx);
-                    let path_style = project.path_style(cx);
-                    if let Some(worktree) = project.worktree_for_id(directory.worktree_id, cx) {
-                        let root_name = worktree.read(cx).root_name().display(path_style);
-                        let patterns = [format!("{root_name}/**")];
-                        if let Some(matcher) = PathMatcher::new(&patterns, path_style).log_err() {
-                            files_to_include = matcher;
-                        }
-                    }
+            FindScopeTab::InProject => {
+                if !mask_includes.is_empty() {
+                    files_to_include =
+                        matcher_from_patterns(&mask_includes, path_style).unwrap_or_default();
                 }
             }
-            FindScope::Directory => {
-                if let Some(directory) = self.active_directory.as_ref() {
-                    let project = self.project(cx).read(cx);
-                    let path_style = project.path_style(cx);
-                    let mut directory_path = directory.path.clone();
-                    if match_full_paths
-                        && let Some(worktree) = project.worktree_for_id(directory.worktree_id, cx)
+            FindScopeTab::Module => {
+                let module_id = self.selected_module.or_else(|| self.default_module(cx));
+                if match_full_paths {
+                    if let Some(module_id) = module_id
+                        && let Some(worktree) = self.project(cx).read(cx).worktree_for_id(module_id, cx)
                     {
-                        directory_path = worktree.read(cx).root_name().join(&directory_path).into();
+                        let root_name = worktree.read(cx).root_name().display(path_style);
+                        let prefix = root_name.into_owned();
+                        let patterns = scoped_include_patterns(Some(&prefix), &mask_includes, true);
+                        files_to_include =
+                            matcher_from_patterns(&patterns, path_style).unwrap_or_default();
                     }
-                    let directory_text = directory_path.display(path_style).into_owned();
-                    let masks = self.file_masks(cx);
-                    let patterns = if masks.is_empty() {
-                        vec![format!("{directory_text}/**")]
-                    } else {
-                        masks
-                            .into_iter()
-                            .map(|mask| format!("{directory_text}/**/{mask}"))
-                            .collect()
-                    };
-                    if let Some(matcher) = PathMatcher::new(&patterns, path_style).log_err() {
-                        files_to_include = matcher;
-                    }
+                } else if !mask_includes.is_empty() {
+                    files_to_include =
+                        matcher_from_patterns(&mask_includes, path_style).unwrap_or_default();
                 }
             }
-            FindScope::OpenFiles => {
-                let buffers = self
-                    .project_search_view
-                    .read(cx)
-                    .workspace
-                    .upgrade()
-                    .map(|workspace| {
-                        workspace
-                            .read(cx)
-                            .items_of_type::<Editor>(cx)
-                            .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                open_buffers = Some(buffers);
+            FindScopeTab::Directory => {
+                let Some(directory) = self.resolve_directory(cx) else {
+                    files_to_include =
+                        matcher_from_patterns(&[EMPTY_SCOPE_PATTERN.to_string()], path_style)
+                            .unwrap_or_default();
+                    return self.finish_query(
+                        query,
+                        files_to_include,
+                        files_to_exclude,
+                        match_full_paths,
+                        open_buffers,
+                    );
+                };
+                if self.directory_recursive {
+                    let prefix = directory_prefix(&directory, match_full_paths, self.project(cx), cx);
+                    let patterns = scoped_include_patterns(prefix.as_deref(), &mask_includes, true);
+                    files_to_include =
+                        matcher_from_patterns(&patterns, path_style).unwrap_or_default();
+                } else {
+                    let paths = self.direct_child_file_patterns(&directory, match_full_paths, cx);
+                    let paths = filter_paths_by_mask(paths, &mask_includes, path_style);
+                    files_to_include = matcher_from_path_list(&paths, path_style);
+                }
             }
+            FindScopeTab::Scope => match self.named_scope {
+                NamedScope::ProjectFiles => {
+                    if !mask_includes.is_empty() {
+                        files_to_include =
+                            matcher_from_patterns(&mask_includes, path_style).unwrap_or_default();
+                    }
+                }
+                NamedScope::OpenFiles => {
+                    open_buffers = Some(self.open_file_buffers(cx));
+                    if !mask_includes.is_empty() {
+                        files_to_include =
+                            matcher_from_patterns(&mask_includes, path_style).unwrap_or_default();
+                    }
+                }
+                NamedScope::ChangedFiles => {
+                    let paths = self.changed_file_patterns(match_full_paths, cx);
+                    let paths = filter_paths_by_mask(paths, &mask_includes, path_style);
+                    files_to_include = matcher_from_path_list(&paths, path_style);
+                }
+                NamedScope::CurrentFile => {
+                    if let Some(buffer) = self.current_file_buffer(cx) {
+                        open_buffers = Some(vec![buffer]);
+                    } else {
+                        open_buffers = Some(Vec::new());
+                    }
+                    if !mask_includes.is_empty() {
+                        files_to_include =
+                            matcher_from_patterns(&mask_includes, path_style).unwrap_or_default();
+                    }
+                }
+            },
         }
 
+        if !mask_excludes.is_empty() {
+            let (_, existing_exclude) = self.project_search_view.read(cx).file_path_filters(cx);
+            files_to_exclude = merge_matchers(files_to_exclude, existing_exclude, path_style);
+        }
+
+        self.finish_query(
+            query,
+            files_to_include,
+            files_to_exclude,
+            match_full_paths,
+            open_buffers,
+        )
+    }
+
+    fn finish_query(
+        &self,
+        query: &str,
+        files_to_include: PathMatcher,
+        files_to_exclude: PathMatcher,
+        match_full_paths: bool,
+        open_buffers: Option<Vec<Entity<Buffer>>>,
+    ) -> Option<SearchQuery> {
         self.search_options
             .build_query(
                 query,
@@ -1685,6 +2156,180 @@ impl Delegate {
                 open_buffers,
             )
             .log_err()
+    }
+
+    fn resolve_directory(&self, cx: &App) -> Option<ProjectPath> {
+        let project = self.project(cx).read(cx);
+        let path_style = project.path_style(cx);
+        let text = self.directory_text.trim();
+        if text.is_empty() {
+            let worktree = project.visible_worktrees(cx).next()?;
+            return Some(ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path: RelPath::empty_arc(),
+            });
+        }
+
+        if Path::new(text).is_absolute() {
+            return project.project_path_for_absolute_path(Path::new(text), cx);
+        }
+
+        let relative = RelPath::new(Path::new(text), path_style).ok()?.into_owned();
+        if let Some(first) = project.visible_worktrees(cx).next() {
+            let worktree_id = first.read(cx).id();
+            if first.read(cx).entry_for_path(&relative).is_some() || relative.is_empty() {
+                return Some(ProjectPath {
+                    worktree_id,
+                    path: Arc::from(relative.as_rel_path()),
+                });
+            }
+        }
+
+        for worktree in project.visible_worktrees(cx) {
+            let worktree_ref = worktree.read(cx);
+            let root_name = worktree_ref.root_name();
+            if let Ok(stripped) = relative.strip_prefix(root_name) {
+                if worktree_ref.entry_for_path(stripped).is_some() || stripped.is_empty() {
+                    return Some(ProjectPath {
+                        worktree_id: worktree_ref.id(),
+                        path: Arc::from(stripped),
+                    });
+                }
+            }
+        }
+
+        let first = project.visible_worktrees(cx).next()?;
+        Some(ProjectPath {
+            worktree_id: first.read(cx).id(),
+            path: Arc::from(relative.as_rel_path()),
+        })
+    }
+
+    fn direct_child_file_patterns(
+        &self,
+        directory: &ProjectPath,
+        match_full_paths: bool,
+        cx: &App,
+    ) -> Vec<String> {
+        let project = self.project(cx).read(cx);
+        let path_style = project.path_style(cx);
+        let Some(worktree) = project.worktree_for_id(directory.worktree_id, cx) else {
+            return Vec::new();
+        };
+        let worktree = worktree.read(cx);
+        let root_name = worktree.root_name();
+        worktree
+            .child_entries(&directory.path)
+            .filter(|entry| entry.is_file())
+            .map(|entry| match_path_pattern(root_name, &entry.path, match_full_paths, path_style))
+            .collect()
+    }
+
+    fn changed_file_patterns(&self, match_full_paths: bool, cx: &App) -> Vec<String> {
+        let project = self.project(cx).read(cx);
+        let path_style = project.path_style(cx);
+        let mut paths = Vec::new();
+        for repository in project.repositories(cx).values() {
+            let snapshot: RepositorySnapshot = repository.read(cx).snapshot();
+            for entry in snapshot.status() {
+                if !entry.status.has_changes() || entry.status.is_deleted() {
+                    continue;
+                }
+                let abs_path = snapshot.repo_path_to_abs_path(&entry.repo_path);
+                let Some(project_path) = project.project_path_for_absolute_path(&abs_path, cx) else {
+                    continue;
+                };
+                let Some(worktree) = project.worktree_for_id(project_path.worktree_id, cx) else {
+                    continue;
+                };
+                paths.push(match_path_pattern(
+                    worktree.read(cx).root_name(),
+                    &project_path.path,
+                    match_full_paths,
+                    path_style,
+                ));
+            }
+        }
+        paths
+    }
+
+    fn open_file_buffers(&self, cx: &App) -> Vec<Entity<Buffer>> {
+        self.project_search_view
+            .read(cx)
+            .workspace
+            .upgrade()
+            .map(|workspace| {
+                workspace
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .filter_map(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    fn current_file_buffer(&self, cx: &App) -> Option<Entity<Buffer>> {
+        let workspace = self.project_search_view.read(cx).workspace.upgrade()?;
+        let item = workspace.read(cx).active_item(cx)?;
+        let editor = item.downcast::<Editor>()?;
+        editor.read(cx).buffer().read(cx).as_singleton()
+    }
+
+    pub(crate) fn insert_newline(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(query_editor) = self.query_editor.clone() else {
+            return;
+        };
+        self.query_multiline = true;
+        query_editor.update(cx, |editor, cx| {
+            editor.set_mode(editor::EditorMode::AutoHeight {
+                min_lines: 1,
+                max_lines: Some(3),
+            });
+            editor.insert("\n", window, cx);
+        });
+        if let Some(query_editor) = self.query_editor.as_ref() {
+            window.focus(&query_editor.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    pub(crate) fn focus_field(&self, backwards: bool, window: &mut Window, cx: &mut App) {
+        let mut handles = Vec::new();
+        if let Some(query_editor) = self.query_editor.as_ref() {
+            handles.push(query_editor.read(cx).focus_handle(cx));
+        }
+        if self.file_mask_enabled {
+            handles.push(
+                self.project_search_view
+                    .read(cx)
+                    .included_files_editor()
+                    .read(cx)
+                    .focus_handle(cx),
+            );
+        }
+        if self.scope == FindScopeTab::Directory
+            && let Some(directory_editor) = self.directory_editor.as_ref()
+        {
+            handles.push(directory_editor.read(cx).focus_handle(cx));
+        }
+        if handles.is_empty() {
+            return;
+        }
+        let current = handles
+            .iter()
+            .position(|handle| handle.is_focused(window))
+            .unwrap_or(0);
+        let next = if backwards {
+            if current == 0 {
+                handles.len() - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % handles.len()
+        };
+        if let Some(handle) = handles.get(next) {
+            window.focus(handle, cx);
+        }
     }
 
     /// Create things from MB
@@ -1725,6 +2370,162 @@ impl Delegate {
     }
 }
 
+fn parse_file_mask(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut includes = Vec::new();
+    let mut excludes = Vec::new();
+    for pattern in crate::project_search::split_glob_patterns(text) {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        if let Some(exclude) = pattern.strip_prefix('!') {
+            let exclude = exclude.trim();
+            if !exclude.is_empty() {
+                excludes.extend(expand_file_mask(exclude));
+            }
+        } else {
+            includes.extend(expand_file_mask(pattern));
+        }
+    }
+    (includes, excludes)
+}
+
+fn expand_file_mask(mask: &str) -> Vec<String> {
+    if mask.contains('/') || mask.contains('\\') || mask.starts_with("**") {
+        vec![mask.to_string()]
+    } else {
+        vec![mask.to_string(), format!("**/{mask}")]
+    }
+}
+
+fn matcher_from_patterns(patterns: &[String], path_style: PathStyle) -> Option<PathMatcher> {
+    if patterns.is_empty() {
+        None
+    } else {
+        PathMatcher::new(patterns, path_style).log_err()
+    }
+}
+
+fn matcher_from_path_list(paths: &[String], path_style: PathStyle) -> PathMatcher {
+    if paths.is_empty() {
+        PathMatcher::new(&[EMPTY_SCOPE_PATTERN], path_style).unwrap_or_default()
+    } else {
+        PathMatcher::new(paths, path_style).unwrap_or_else(|_| {
+            PathMatcher::new(&[EMPTY_SCOPE_PATTERN], path_style).unwrap_or_default()
+        })
+    }
+}
+
+fn merge_matchers(left: PathMatcher, right: PathMatcher, path_style: PathStyle) -> PathMatcher {
+    let mut patterns = left
+        .sources()
+        .chain(right.sources())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    patterns.sort();
+    patterns.dedup();
+    matcher_from_patterns(&patterns, path_style).unwrap_or(left)
+}
+
+fn scoped_include_patterns(
+    prefix: Option<&str>,
+    mask_includes: &[String],
+    recursive: bool,
+) -> Vec<String> {
+    match prefix {
+        None | Some("") => {
+            if mask_includes.is_empty() {
+                Vec::new()
+            } else {
+                mask_includes.to_vec()
+            }
+        }
+        Some(prefix) => {
+            if mask_includes.is_empty() {
+                if recursive {
+                    vec![prefix.to_string(), format!("{prefix}/**")]
+                } else {
+                    vec![prefix.to_string()]
+                }
+            } else {
+                mask_includes
+                    .iter()
+                    .flat_map(|mask| {
+                        if recursive {
+                            vec![format!("{prefix}/{mask}"), format!("{prefix}/**/{mask}")]
+                        } else {
+                            vec![format!("{prefix}/{mask}")]
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+fn directory_prefix(
+    directory: &ProjectPath,
+    match_full_paths: bool,
+    project: &Entity<Project>,
+    cx: &App,
+) -> Option<String> {
+    let project = project.read(cx);
+    let path_style = project.path_style(cx);
+    let worktree = project.worktree_for_id(directory.worktree_id, cx)?;
+    let worktree = worktree.read(cx);
+    if directory.path.is_empty() {
+        if match_full_paths {
+            Some(worktree.root_name().display(path_style).into_owned())
+        } else {
+            None
+        }
+    } else if match_full_paths {
+        Some(
+            worktree
+                .root_name()
+                .join(&directory.path)
+                .display(path_style)
+                .into_owned(),
+        )
+    } else {
+        Some(directory.path.display(path_style).into_owned())
+    }
+}
+
+fn match_path_pattern(
+    root_name: &RelPath,
+    path: &RelPath,
+    match_full_paths: bool,
+    path_style: PathStyle,
+) -> String {
+    if match_full_paths {
+        root_name.join(path).display(path_style).into_owned()
+    } else {
+        path.display(path_style).into_owned()
+    }
+}
+
+fn filter_paths_by_mask(
+    paths: Vec<String>,
+    mask_includes: &[String],
+    path_style: PathStyle,
+) -> Vec<String> {
+    if mask_includes.is_empty() {
+        return paths;
+    }
+    let Some(matcher) = matcher_from_patterns(mask_includes, path_style) else {
+        return paths;
+    };
+    paths
+        .into_iter()
+        .filter(|path| {
+            RelPath::new(Path::new(path), path_style)
+                .ok()
+                .is_some_and(|rel_path| matcher.is_match(rel_path.as_ref()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1733,6 +2534,7 @@ mod tests {
     use project::{FakeFs, Project};
     use serde_json::json;
     use settings::SettingsStore;
+    use std::path::Path;
     use util::path;
     use util::paths::PathMatcher;
     use workspace::MultiWorkspace;
@@ -1741,10 +2543,55 @@ mod tests {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
+            cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             crate::init(cx);
         });
+    }
+
+    async fn open_picker_for_project(
+        project: Entity<Project>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Picker<Delegate>>, VisualTestContext) {
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let delegate = workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                Delegate::new(workspace, window, cx)
+            })
+            .await;
+        let picker = cx.new_window_entity(|window, cx| Picker::list(delegate, window, cx));
+        (picker, cx)
+    }
+
+    async fn run_search(
+        picker: &Entity<Picker<Delegate>>,
+        query: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query(query, window, cx);
+        });
+        cx.executor()
+            .advance_clock(SEARCH_DEBOUNCE + Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+
+    fn matched_paths(picker: &Picker<Delegate>) -> Vec<String> {
+        let mut paths = picker
+            .delegate
+            .matches
+            .iter()
+            .map(|search_match| search_match.path.path.as_unix_str().to_string())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     async fn project_with_file(cx: &mut TestAppContext, contents: String) -> Entity<Project> {
@@ -1895,6 +2742,248 @@ mod tests {
             assert!(picker.delegate.matches.is_empty());
             assert!(picker.delegate.entries.is_empty());
             assert!(picker.delegate.unique_files.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_scope_tabs_restrict_results(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/root_a"),
+            json!({
+                "src": { "a.rs": "needle in a", "nested": { "deep.rs": "needle in deep" } },
+                "readme.rs": "needle in readme"
+            }),
+        )
+        .await;
+        fs.insert_tree(
+            path!("/root_b"),
+            json!({ "b.rs": "needle in b" }),
+        )
+        .await;
+        let project = Project::test(
+            fs,
+            [path!("/root_a").as_ref(), path!("/root_b").as_ref()],
+            cx,
+        )
+        .await;
+        let (picker, mut cx) = open_picker_for_project(project.clone(), cx).await;
+
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(
+                matched_paths(picker),
+                vec![
+                    "b.rs".to_string(),
+                    "readme.rs".to_string(),
+                    "src/a.rs".to_string(),
+                    "src/nested/deep.rs".to_string()
+                ]
+            );
+        });
+
+        let root_a = project.read_with(&cx, |project, cx| {
+            project
+                .visible_worktrees(cx)
+                .find(|worktree| worktree.read(cx).root_name_str() == "root_a")
+                .unwrap()
+                .read(cx)
+                .id()
+        });
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.scope = FindScopeTab::Module;
+            picker.delegate.selected_module = Some(root_a);
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(
+                matched_paths(picker),
+                vec![
+                    "readme.rs".to_string(),
+                    "src/a.rs".to_string(),
+                    "src/nested/deep.rs".to_string()
+                ]
+            );
+        });
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.scope = FindScopeTab::Directory;
+            picker.delegate.directory_text = "src".to_string();
+            picker.delegate.directory_recursive = true;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(
+                matched_paths(picker),
+                vec!["src/a.rs".to_string(), "src/nested/deep.rs".to_string()]
+            );
+        });
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.directory_recursive = false;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["src/a.rs".to_string()]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_named_scopes_restrict_results(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "open.rs": "needle in open",
+                "changed.rs": "needle in changed",
+                "clean.rs": "needle in clean"
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("changed.rs", git::status::FileStatus::worktree(git::status::StatusCode::Modified))],
+        );
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                workspace
+                    .open_abs_path(
+                        Path::new(path!("/project/open.rs")).into(),
+                        workspace::OpenOptions::default(),
+                        window,
+                        cx,
+                    )
+                    .detach_and_log_err(cx);
+            });
+        cx.run_until_parked();
+
+        let delegate = workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                Delegate::new(workspace, window, cx)
+            })
+            .await;
+        let picker = cx.new_window_entity(|window, cx| Picker::list(delegate, window, cx));
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.scope = FindScopeTab::Scope;
+            picker.delegate.named_scope = NamedScope::OpenFiles;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["open.rs".to_string()]);
+        });
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.named_scope = NamedScope::CurrentFile;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["open.rs".to_string()]);
+        });
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.named_scope = NamedScope::ChangedFiles;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["changed.rs".to_string()]);
+        });
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.named_scope = NamedScope::ProjectFiles;
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(
+                matched_paths(picker),
+                vec![
+                    "changed.rs".to_string(),
+                    "clean.rs".to_string(),
+                    "open.rs".to_string()
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_file_mask_include_and_exclude(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({
+                "main.go": "needle in main",
+                "main_test.go": "needle in test",
+                "readme.md": "needle in readme"
+            }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (picker, mut cx) = open_picker_for_project(project, cx).await;
+
+        picker.update_in(&mut cx, |picker, window, cx| {
+            picker.delegate.file_mask_enabled = true;
+            picker
+                .delegate
+                .project_search_view
+                .read(cx)
+                .included_files_editor()
+                .clone()
+                .update(cx, |editor, cx| {
+                    editor.set_text("*.go, !*_test.go", window, cx);
+                });
+            picker.refresh(window, cx);
+        });
+        run_search(&picker, "needle", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["main.go".to_string()]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_newline_query_matches_across_lines(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({
+                "sample.rs": "fn alpha() {\n    beta();\n}\n",
+                "other.rs": "fn alpha() { beta(); }\n"
+            }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (picker, mut cx) = open_picker_for_project(project, cx).await;
+
+        run_search(&picker, "alpha() {\n    beta();", &mut cx).await;
+        picker.read_with(&cx, |picker, _| {
+            assert_eq!(matched_paths(picker), vec!["sample.rs".to_string()]);
+            assert_eq!(picker.delegate.matches.len(), 1);
         });
     }
 }

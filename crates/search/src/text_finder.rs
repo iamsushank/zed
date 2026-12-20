@@ -29,13 +29,33 @@ use crate::{
     text_finder::delegate::PopulateProjectSearch,
 };
 
-actions!(text_finder, [ToProjectSearch]);
+actions!(
+    text_finder,
+    [
+        ToProjectSearch,
+        /// Selects the In Project search scope.
+        ScopeInProject,
+        /// Selects the Module search scope.
+        ScopeModule,
+        /// Selects the Directory search scope.
+        ScopeDirectory,
+        /// Selects the named Scope search tab.
+        ScopeNamed,
+        /// Moves focus to the next Find in Files field.
+        FocusNextField,
+        /// Moves focus to the previous Find in Files field.
+        FocusPreviousField,
+        /// Inserts a newline into the Find in Files query.
+        InsertNewline,
+    ]
+);
 
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
     workspace_id: Option<WorkspaceId>,
     _subscription: Subscription,
     _mask_subscription: Subscription,
+    _directory_subscription: Subscription,
 }
 
 /// Persists the query and active filters of the just-closed Text Finder in the per-project
@@ -48,15 +68,26 @@ pub struct TextFinderDb(ThreadSafeConnection);
 impl Domain for TextFinderDb {
     const NAME: &str = stringify!(TextFinderDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE text_finder_queries (
-            workspace_id INTEGER PRIMARY KEY,
-            query TEXT NOT NULL,
-            search_options INTEGER NOT NULL DEFAULT 0,
-            FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
-            ON DELETE CASCADE
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE text_finder_queries (
+                workspace_id INTEGER PRIMARY KEY,
+                query TEXT NOT NULL,
+                search_options INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
+                ON DELETE CASCADE
+            ) STRICT;
+        ),
+        r#"
+            ALTER TABLE text_finder_queries ADD COLUMN scope_tab TEXT NOT NULL DEFAULT 'project';
+            ALTER TABLE text_finder_queries ADD COLUMN named_scope TEXT NOT NULL DEFAULT 'projectFiles';
+            ALTER TABLE text_finder_queries ADD COLUMN module_root TEXT NOT NULL DEFAULT '';
+            ALTER TABLE text_finder_queries ADD COLUMN directory TEXT NOT NULL DEFAULT '';
+            ALTER TABLE text_finder_queries ADD COLUMN directory_recursive INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE text_finder_queries ADD COLUMN file_mask TEXT NOT NULL DEFAULT '';
+            ALTER TABLE text_finder_queries ADD COLUMN file_mask_enabled INTEGER NOT NULL DEFAULT 0;
+        "#,
+    ];
 }
 
 db::static_connection!(TextFinderDb, [WorkspaceDb]);
@@ -77,6 +108,58 @@ impl TextFinderDb {
             WHERE workspace_id = ?1
         }
     }
+
+    query! {
+        pub async fn set_last_scope(
+            workspace_id: WorkspaceId,
+            query: String,
+            search_options: i64,
+            scope_tab: String,
+            named_scope: String,
+            module_root: String,
+            directory: String,
+            directory_recursive: i64,
+            file_mask: String,
+            file_mask_enabled: i64
+        ) -> Result<()> {
+            INSERT INTO text_finder_queries (
+                workspace_id, query, search_options, scope_tab, named_scope, module_root,
+                directory, directory_recursive, file_mask, file_mask_enabled
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(workspace_id) DO UPDATE SET
+                query = ?2,
+                search_options = ?3,
+                scope_tab = ?4,
+                named_scope = ?5,
+                module_root = ?6,
+                directory = ?7,
+                directory_recursive = ?8,
+                file_mask = ?9,
+                file_mask_enabled = ?10
+        }
+    }
+
+    query! {
+        pub fn last_scope(
+            workspace_id: WorkspaceId
+        ) -> Result<Option<(String, String, String, String, i64, String, i64)>> {
+            SELECT scope_tab, named_scope, module_root, directory, directory_recursive, file_mask, file_mask_enabled
+            FROM text_finder_queries
+            WHERE workspace_id = ?1
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PersistedScope {
+    pub scope_tab: String,
+    pub named_scope: String,
+    pub module_root: String,
+    pub directory: String,
+    pub directory_recursive: bool,
+    pub file_mask: String,
+    pub file_mask_enabled: bool,
 }
 
 /// A query to pre-populate the Text Finder with, plus the search filters to restore alongside
@@ -92,6 +175,7 @@ fn store_last_search(
     workspace_id: Option<WorkspaceId>,
     query: String,
     options: SearchOptions,
+    scope: PersistedScope,
     cx: &App,
 ) {
     let Some(workspace_id) = workspace_id else {
@@ -100,9 +184,44 @@ fn store_last_search(
     let db = TextFinderDb::global(cx);
     let search_options = options.bits() as i64;
     db::write_and_log(cx, move || async move {
-        db.set_last_search(workspace_id, query, search_options)
-            .await
+        db.set_last_scope(
+            workspace_id,
+            query,
+            search_options,
+            scope.scope_tab,
+            scope.named_scope,
+            scope.module_root,
+            scope.directory,
+            i64::from(scope.directory_recursive),
+            scope.file_mask,
+            i64::from(scope.file_mask_enabled),
+        )
+        .await
     });
+}
+
+fn load_last_scope(workspace_id: Option<WorkspaceId>, cx: &App) -> Option<PersistedScope> {
+    let (
+        scope_tab,
+        named_scope,
+        module_root,
+        directory,
+        directory_recursive,
+        file_mask,
+        file_mask_enabled,
+    ) = TextFinderDb::global(cx)
+        .last_scope(workspace_id?)
+        .log_err()
+        .flatten()?;
+    Some(PersistedScope {
+        scope_tab,
+        named_scope,
+        module_root,
+        directory,
+        directory_recursive: directory_recursive != 0,
+        file_mask,
+        file_mask_enabled: file_mask_enabled != 0,
+    })
 }
 
 fn load_last_search(workspace_id: Option<WorkspaceId>, cx: &App) -> Option<SearchSeed> {
@@ -397,6 +516,11 @@ impl TextFinder {
                                 path: project_path.path.parent()?.into(),
                             })
                         });
+                    if let Some(directory) = delegate.active_directory.as_ref() {
+                        let path_style = workspace.project().read(cx).path_style(cx);
+                        delegate.directory_text = directory.path.display(path_style).into_owned();
+                        delegate.selected_module = Some(directory.worktree_id);
+                    }
                     let workspace_id = workspace.database_id();
                     workspace.toggle_modal(window, cx, |window, cx| {
                         Self::new(delegate, seed_query, workspace_id, window, cx)
@@ -425,6 +549,11 @@ impl TextFinder {
         let languages = project.read(cx).languages().clone();
         let preview = picker_preview::editor_preview(project, window, cx);
         let query_editor = cx.new(|cx| Editor::single_line(window, cx));
+        let directory_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Directory (relative to project root)", window, cx);
+            editor
+        });
         let erased_query_editor = query_editor.update(cx, |editor, cx| editor.erased(cx));
         let picker = cx.new(|cx| {
             Picker::list_with_preview_and_query_editor(
@@ -441,8 +570,26 @@ impl TextFinder {
         let picker_focus_handle = picker.focus_handle(cx);
         picker.update(cx, |picker, cx| {
             picker.delegate.focus_handle = picker_focus_handle.clone();
-            picker.delegate.query_editor = Some(query_editor);
+            picker.delegate.query_editor = Some(query_editor.clone());
+            picker.delegate.directory_editor = Some(directory_editor.clone());
             picker.delegate.hook_up_any_ongoing_search(picker_weak, cx);
+            if let Some(persisted) = load_last_scope(workspace_id, cx) {
+                picker.delegate.restore_persisted_scope(&persisted, cx);
+            }
+            if picker.delegate.directory_text.is_empty() {
+                picker.delegate.seed_directory_from_active_file(cx);
+            }
+            let directory_text = picker.delegate.directory_text.clone();
+            directory_editor.update(cx, |editor, cx| {
+                editor.set_text(directory_text, window, cx);
+            });
+            if let Some(persisted) = load_last_scope(workspace_id, cx)
+                && !persisted.file_mask.is_empty()
+            {
+                include_editor.update(cx, |editor, cx| {
+                    editor.set_text(persisted.file_mask, window, cx);
+                });
+            }
             if let Some(seed_query) = seed_query {
                 // Restore filters before seeding the query so the initial search runs with them.
                 if let Some(options) = seed_query.options {
@@ -450,6 +597,15 @@ impl TextFinder {
                 }
                 let query = seed_query.query.into_query(picker.delegate.search_options);
                 picker.set_query(&query, window, cx);
+                if query.contains('\n') {
+                    picker.delegate.query_multiline = true;
+                    query_editor.update(cx, |editor, _| {
+                        editor.set_mode(editor::EditorMode::AutoHeight {
+                            min_lines: 1,
+                            max_lines: Some(3),
+                        });
+                    });
+                }
                 picker.select_query(window, cx);
             }
         });
@@ -491,17 +647,97 @@ impl TextFinder {
                 }
             },
         );
+        let directory_subscription = cx.subscribe_in(
+            &directory_editor,
+            window,
+            |this, _, event: &editor::EditorEvent, window, cx| {
+                if matches!(event, editor::EditorEvent::Edited { .. }) {
+                    this.picker.update(cx, |picker, cx| {
+                        picker.delegate.sync_directory_from_editor(cx);
+                        picker.refresh(window, cx);
+                    });
+                }
+            },
+        );
 
         Self {
             picker,
             workspace_id,
             _subscription: subscription,
             _mask_subscription: mask_subscription,
+            _directory_subscription: directory_subscription,
         }
     }
 
     fn project_search_view(&self, cx: &mut App) -> Entity<ProjectSearchView> {
         Entity::clone(&self.picker.read(cx).delegate.project_search_view)
+    }
+
+    fn scope_in_project(
+        &mut self,
+        _: &ScopeInProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_scope_tab(delegate::FindScopeTab::InProject, window, cx);
+    }
+
+    fn scope_module(&mut self, _: &ScopeModule, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope_tab(delegate::FindScopeTab::Module, window, cx);
+    }
+
+    fn scope_directory(
+        &mut self,
+        _: &ScopeDirectory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_scope_tab(delegate::FindScopeTab::Directory, window, cx);
+    }
+
+    fn scope_named(&mut self, _: &ScopeNamed, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope_tab(delegate::FindScopeTab::Scope, window, cx);
+    }
+
+    fn set_scope_tab(
+        &mut self,
+        scope: delegate::FindScopeTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.set_scope_tab(scope, window, cx);
+            picker.refresh(window, cx);
+        });
+    }
+
+    fn focus_next_field(
+        &mut self,
+        _: &FocusNextField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.focus_field(false, window, cx);
+        });
+    }
+
+    fn focus_previous_field(
+        &mut self,
+        _: &FocusPreviousField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.focus_field(true, window, cx);
+        });
+    }
+
+    fn insert_newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.insert_newline(window, cx);
+            picker.refresh(window, cx);
+        });
     }
 }
 
@@ -527,7 +763,8 @@ impl ModalView for TextFinder {
         let picker = self.picker.read(cx);
         let query = picker.query(cx);
         let options = picker.delegate.search_options;
-        store_last_search(self.workspace_id, query, options, cx);
+        let scope = picker.delegate.persisted_scope(cx);
+        store_last_search(self.workspace_id, query, options, scope, cx);
         DismissDecision::Dismiss(true)
     }
 }
@@ -772,5 +1009,70 @@ mod tests {
             .read(cx)
             .as_singleton()?;
         Some(query_buffer.read(cx).language()?.name().to_string())
+    }
+
+    #[gpui::test]
+    async fn test_persists_selected_scope_tab(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), json!({"one.rs": "const ONE: usize = 1;"}))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        workspace.update(cx, |workspace, _cx| {
+            workspace.set_random_database_id();
+        });
+        let persistence_task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        persistence_task.await;
+
+        workspace
+            .update_in(cx, |_, window, cx| TextFinder::open(None, window, cx))
+            .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("Text Finder should be open")
+                .update(cx, |finder, cx| {
+                    finder.picker.update(cx, |picker, cx| {
+                        picker.delegate.scope = delegate::FindScopeTab::Directory;
+                        picker.delegate.directory_text = "src".to_string();
+                        picker.delegate.directory_recursive = false;
+                        picker.delegate.file_mask_enabled = true;
+                        if let Some(directory_editor) = picker.delegate.directory_editor.clone() {
+                            directory_editor.update(cx, |editor, cx| {
+                                editor.set_text("src", window, cx);
+                            });
+                        }
+                    });
+                });
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.hide_modal(window, cx));
+        });
+        cx.run_until_parked();
+
+        workspace
+            .update_in(cx, |_, window, cx| TextFinder::open(None, window, cx))
+            .await;
+        workspace.update(cx, |workspace, cx| {
+            let finder = workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("Text Finder should be open");
+            finder.read_with(cx, |finder, cx| {
+                let picker = finder.picker.read(cx);
+                assert_eq!(picker.delegate.scope, delegate::FindScopeTab::Directory);
+                assert_eq!(picker.delegate.directory_text, "src");
+                assert!(!picker.delegate.directory_recursive);
+                assert!(picker.delegate.file_mask_enabled);
+            });
+        });
     }
 }
