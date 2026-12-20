@@ -1017,16 +1017,16 @@ mod tests {
             ("keyword", Hsla::default()),
             ("function", Hsla::default()),
             ("number", Hsla::default()),
-            ("property", Hsla::default()),
+            ("variable", Hsla::default()),
         ]);
         language.set_theme(&theme);
 
         let grammar = language.grammar().unwrap();
         let highlight_function = grammar.highlight_id_for_name("function").unwrap();
-        let highlight_type = grammar.highlight_id_for_name("type").unwrap();
+        let highlight_type = grammar.highlight_id_for_name("type.go").unwrap();
         let highlight_keyword = grammar.highlight_id_for_name("keyword").unwrap();
         let highlight_number = grammar.highlight_id_for_name("number").unwrap();
-        let highlight_field = grammar.highlight_id_for_name("property").unwrap();
+        let highlight_field = grammar.highlight_id_for_name("variable").unwrap();
 
         assert_eq!(
             adapter
@@ -1045,6 +1045,7 @@ mod tests {
                 0..5,
                 vec![
                     (0..5, highlight_function),
+                    (6..7, highlight_field),
                     (8..9, highlight_type),
                     (13..14, highlight_type),
                 ]
@@ -2161,7 +2162,7 @@ mod tests {
         language.set_theme(&theme);
 
         let grammar = language.grammar().unwrap();
-        let highlight_type = grammar.highlight_id_for_name("type").unwrap();
+        let highlight_type = grammar.highlight_id_for_name("type.go").unwrap();
 
         // The `T` inside `[T any]` is a method type parameter declaration. It is
         // only parsed as such by the regenerated tree-sitter-go fork; upstream

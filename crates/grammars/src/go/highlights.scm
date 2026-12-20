@@ -1,9 +1,9 @@
 (identifier) @variable
 
-(type_identifier) @type
+(type_identifier) @type.go
 
 (type_spec
-  name: (type_identifier) @type.definition)
+  name: (type_identifier) @type.go)
 
 ((type_identifier) @type.builtin
   (#any-of? @type.builtin
@@ -12,25 +12,38 @@
     "uintptr"))
 
 (type_parameter_declaration
-  name: (identifier) @type)
+  name: (identifier) @type.go)
 
-(field_identifier) @property
+(field_identifier) @variable
 
-(package_identifier) @namespace
+(package_identifier) @namespace.go
 
 (label_name) @label
+
+(package_clause
+  (package_identifier) @keyword)
+
+(field_declaration
+  !name
+  type: (type_identifier) @variable)
 
 (keyed_element
   .
   (literal_element
-    (identifier) @property))
+    (identifier) @variable))
 
 (call_expression
-  function: (identifier) @function.call)
+  function: (identifier) @function.call.go)
 
 (call_expression
   function: (selector_expression
-    field: (field_identifier) @function.method.call))
+    field: (field_identifier) @function.call.go))
+
+((call_expression
+  function: (identifier) @type.builtin)
+  (#any-of? @type.builtin
+    "any" "bool" "byte" "complex64" "complex128" "error" "float32" "float64" "int" "int8" "int16"
+    "int32" "int64" "rune" "string" "uint" "uint8" "uint16" "uint32" "uint64" "uintptr"))
 
 ((call_expression
   function: (identifier) @function.builtin)
@@ -156,10 +169,9 @@
   (false)
 ] @boolean
 
-[
-  (nil)
-  (iota)
-] @constant.builtin
+(nil) @boolean
+
+(iota) @constant.builtin
 
 (comment) @comment
 
