@@ -183,6 +183,7 @@ pub fn create_embedded(
                 .map(|repository| process_branches(&repository.read(cx).branch_list, false))
                 .unwrap_or_default();
             picker.delegate.load_tree_data(window, cx);
+            picker.refresh_placeholder(window, cx);
         }
         picker.refresh(window, cx);
     });
@@ -1436,12 +1437,20 @@ impl BranchListDelegate {
     }
 
     fn current_branch_name(&self, cx: &App) -> Option<String> {
-        self.repo.as_ref().and_then(|repo| {
-            repo.read(cx)
-                .branch
-                .as_ref()
-                .map(|branch| branch.name().to_string())
-        })
+        self.repo
+            .as_ref()
+            .and_then(|repo| {
+                repo.read(cx)
+                    .branch
+                    .as_ref()
+                    .map(|branch| branch.name().to_string())
+            })
+            .or_else(|| {
+                self.all_branches
+                    .iter()
+                    .find(|branch| branch.is_head && !branch.is_remote())
+                    .map(|branch| branch.name().to_string())
+            })
     }
 
     fn is_select_only(&self) -> bool {
@@ -1531,7 +1540,7 @@ impl BranchListDelegate {
         cx.defer_in(window, |picker, window, cx| {
             picker.refresh_placeholder(window, cx);
             picker.set_query("", window, cx);
-            cx.notify();
+            picker.refresh(window, cx);
         });
     }
 
@@ -1701,7 +1710,7 @@ impl BranchListDelegate {
                 }
             }
             BranchMenuItem::CompareWithCurrent | BranchMenuItem::DiffWithWorkingTree => {
-                self.open_branch_diff(target.ref_name.clone(), window, cx);
+                self.open_branch_diff(target.ref_name, window, cx);
             }
             BranchMenuItem::RebaseCurrentOnto => {
                 self.spawn_repo_job(
@@ -2666,6 +2675,8 @@ impl PickerDelegate for BranchListDelegate {
                                 })
                             })
                             .unwrap_or(action_count);
+                    } else if action_count > 0 && delegate.is_tree_mode() {
+                        delegate.selected_index = 0;
                     } else if action_count > 0 {
                         delegate.selected_index =
                             core::cmp::min(action_count, delegate.matches.len() - 1);
@@ -3821,6 +3832,133 @@ mod tests {
             })
             .await;
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_tree_rows_and_branch_menu_operations(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (fs, _project, repository) = init_fake_repository_with_fs(cx).await;
+        fs.with_git_state(path!("/dir/.git").as_ref(), true, |state| {
+            state.branches.insert("main".to_string());
+            state.branches.insert("feat/ui".to_string());
+            state.current_branch_name = Some("main".to_string());
+            state.tags = vec!["v1.0".to_string()];
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let branches = vec![
+            create_test_branch("main", true, None, Some(1000)),
+            create_test_branch("feat/ui", false, None, Some(900)),
+        ];
+        let (branch_list, mut ctx) = init_branch_list_test(repository.into(), branches, cx).await;
+        let cx = &mut ctx;
+        branch_list.update(cx, |branch_list, cx| {
+            branch_list.picker.update(cx, |picker, _| {
+                picker.delegate.show_actions = true;
+                picker.delegate.tags = vec!["v1.0".to_string()];
+                picker.delegate.favorites = ["main".to_string()].into_iter().collect();
+            })
+        });
+        update_branch_list_matches_with_empty_query(&branch_list, cx).await;
+
+        let described = branch_list.read_with(cx, |branch_list, cx| {
+            branch_list
+                .picker
+                .read(cx)
+                .delegate
+                .matches
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Section { section, .. } => format!("section {}", section.label()),
+                    Entry::Folder { name, .. } => format!("folder {name}"),
+                    Entry::Branch { label, branch, .. } => format!(
+                        "branch {}",
+                        label
+                            .clone()
+                            .unwrap_or_else(|| branch.name().to_string().into())
+                    ),
+                    Entry::Action(_) => "action".to_string(),
+                    other => other.name().to_string(),
+                })
+                .filter(|row| row != "action")
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            described,
+            vec![
+                "section Local",
+                "branch main",
+                "folder feat",
+                "section Remote",
+                "section Tags"
+            ]
+        );
+
+        let open_menu = |cx: &mut VisualTestContext| {
+            branch_list.update_in(cx, |branch_list, window, cx| {
+                branch_list.picker.update(cx, |picker, cx| {
+                    let target = picker
+                        .delegate
+                        .all_branches
+                        .iter()
+                        .find(|branch| branch.name() == "feat/ui")
+                        .cloned()
+                        .unwrap();
+                    picker.delegate.open_branch_menu(target, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+        let confirm_item = |cx: &mut VisualTestContext, label_prefix: &str| {
+            let index = branch_list.read_with(cx, |branch_list, cx| {
+                branch_list
+                    .picker
+                    .read(cx)
+                    .delegate
+                    .matches
+                    .iter()
+                    .position(|entry| entry.name().starts_with(label_prefix))
+            });
+            let index =
+                index.unwrap_or_else(|| panic!("no menu item starting with {label_prefix}"));
+            branch_list.update_in(cx, |branch_list, window, cx| {
+                branch_list.picker.update(cx, |picker, cx| {
+                    picker.delegate.set_selected_index(index, window, cx);
+                    picker.delegate.confirm(false, window, cx);
+                })
+            });
+            cx.run_until_parked();
+        };
+
+        open_menu(cx);
+        confirm_item(cx, "Merge 'feat/ui' into 'main'");
+        open_menu(cx);
+        confirm_item(cx, "Rebase 'main' onto 'feat/ui'");
+        fs.with_git_state(path!("/dir/.git").as_ref(), false, |state| {
+            assert_eq!(state.merged_branches, vec!["feat/ui".to_string()]);
+            assert_eq!(state.rebase_bases, vec!["feat/ui".to_string()]);
+        })
+        .unwrap();
+
+        branch_list.update_in(cx, |branch_list, window, cx| {
+            branch_list.picker.update(cx, |picker, cx| {
+                picker.delegate.state = PickerState::CheckoutRevision;
+                picker.delegate.matches = vec![Entry::Tag {
+                    name: "v1.0".to_string(),
+                    positions: Vec::new(),
+                    depth: 0,
+                }];
+                picker.delegate.set_selected_index(0, window, cx);
+                picker.delegate.confirm(false, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        fs.with_git_state(path!("/dir/.git").as_ref(), false, |state| {
+            assert_eq!(state.detached_revision.as_deref(), Some("v1.0"));
+            assert_eq!(state.current_branch_name, None);
+        })
+        .unwrap();
     }
 
     #[gpui::test]
