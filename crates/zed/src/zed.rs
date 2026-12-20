@@ -1,12 +1,12 @@
 mod app_menus;
 mod buffer_status_items;
-mod navigation_bar;
 pub mod edit_prediction_registry;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
+mod navigation_bar;
 mod open_listener;
 mod open_url_modal;
 mod quick_action_bar;
@@ -5885,6 +5885,28 @@ mod tests {
     }
 
     actions!(test_only, [ActionA, ActionB]);
+
+    #[gpui::test]
+    fn test_all_bundled_base_keymaps_load(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+        cx.update(|cx| {
+            for (name, base_keymap) in BaseKeymap::OPTIONS {
+                let Some(asset_path) = base_keymap.asset_path() else {
+                    continue;
+                };
+                if let Err(error) =
+                    KeymapFile::load_asset(asset_path, Some(KeybindSource::Base), cx)
+                {
+                    panic!("bundled {name} keymap {asset_path} failed to load: {error}");
+                }
+            }
+            if let Err(error) =
+                KeymapFile::load_asset(DEFAULT_KEYMAP_PATH, Some(KeybindSource::Default), cx)
+            {
+                panic!("default keymap failed to load: {error}");
+            }
+        });
+    }
 
     /// The actions the emacs keymap resolves for `keystroke` in `context`.
     fn emacs_bindings_for(keystroke: &str, context: &str, cx: &mut TestAppContext) -> Vec<String> {
