@@ -14,7 +14,7 @@ use text::{Point, ToOffset as _, ToPoint as _};
 use ui::{Context, Window, div, prelude::*};
 
 use crate::{
-    Editor, EditorSettings, GitBlame, SelectionEffects,
+    DisplayRow, Editor, EditorSettings, EditorSnapshot, GitBlame, SelectionEffects, ToDisplayPoint as _,
     actions::{FindAllReferences, GoToImplementation},
     display_map::{BlockPlacement, BlockProperties, BlockStyle, CustomBlockId, RenderBlock},
     editor_settings::CodeVision,
@@ -22,6 +22,8 @@ use crate::{
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(350);
 const CONCURRENT_REQUESTS: usize = 8;
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+const MAX_RETRY_ATTEMPTS: u32 = 8;
 const LINE_SEPARATOR_WIDTH: &str = "   ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,19 @@ impl Declaration {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkerDirection {
+    Implemented,
+    Implementing,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ImplementationMarker {
+    pub(super) direction: MarkerDirection,
+    pub(super) name: Anchor,
+    pub(super) count: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct VisionLine {
     indent_columns: u32,
@@ -76,6 +91,7 @@ pub(super) struct CodeVisionState {
     blame: Option<Entity<GitBlame>>,
     _blame_subscription: Option<Subscription>,
     pub(super) settings: Option<CodeVision>,
+    retry_attempts: u32,
 }
 
 impl Default for CodeVisionState {
@@ -87,6 +103,7 @@ impl Default for CodeVisionState {
             blame: None,
             _blame_subscription: None,
             settings: None,
+            retry_attempts: 0,
         }
     }
 }
@@ -359,13 +376,20 @@ impl Editor {
         version: &clock::Global,
         outcomes: Vec<RequestOutcome>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let snapshot = buffer.read(cx).snapshot();
         let buffer_id = snapshot.remote_id();
+        let mut any_failed = false;
         let Some(declarations) = self.code_vision.declarations.get_mut(&buffer_id) else {
-            return;
+            return false;
         };
         for outcome in outcomes {
+            if matches!(outcome.usages, Some(Ok(None)) | Some(Err(())))
+                || matches!(outcome.implementations, Some(Err(())))
+            {
+                any_failed = true;
+                continue;
+            }
             let Some(declaration) = declarations
                 .iter_mut()
                 .find(|declaration| declaration.name_anchor == outcome.name_anchor)
@@ -409,6 +433,7 @@ impl Editor {
             declaration.computed_version = Some(version.clone());
         }
         self.rebuild_code_vision_blocks(cx);
+        any_failed
     }
 
     fn code_vision_authors(
@@ -448,6 +473,84 @@ impl Editor {
                 })
                 .collect()
         })
+    }
+
+    pub(super) fn implementation_markers(
+        &self,
+        range: std::ops::Range<DisplayRow>,
+        snapshot: &EditorSnapshot,
+    ) -> HashMap<DisplayRow, ImplementationMarker> {
+        let mut markers = HashMap::default();
+        let Some(settings) = self.code_vision.settings else {
+            return markers;
+        };
+        if !settings.implementations {
+            return markers;
+        }
+        let buffer_snapshot = snapshot.buffer_snapshot();
+        for declarations in self.code_vision.declarations.values() {
+            for declaration in declarations {
+                let Some(count) = declaration.implementations.filter(|count| *count > 0) else {
+                    continue;
+                };
+                let Some(name) = buffer_snapshot.anchor_in_excerpt(declaration.name_anchor) else {
+                    continue;
+                };
+                let row = name.to_point(buffer_snapshot).to_display_point(snapshot).row();
+                if !range.contains(&row) {
+                    continue;
+                }
+                let direction = match declaration.role {
+                    DeclarationRole::InterfaceLike => MarkerDirection::Implemented,
+                    DeclarationRole::Concrete => MarkerDirection::Implementing,
+                };
+                markers.entry(row).or_insert(ImplementationMarker {
+                    direction,
+                    name,
+                    count,
+                });
+            }
+        }
+        markers
+    }
+
+    pub(super) fn render_implementation_marker(
+        &self,
+        row: DisplayRow,
+        marker: ImplementationMarker,
+        cx: &mut Context<Self>,
+    ) -> IconButton {
+        let (icon, tooltip) = match marker.direction {
+            MarkerDirection::Implemented => (
+                IconName::ImplementationDown,
+                count_label(
+                    marker.count,
+                    "implementation",
+                    "implementations",
+                    "no implementations",
+                ),
+            ),
+            MarkerDirection::Implementing => (
+                IconName::ImplementationUp,
+                SharedString::from("Go to the interface this implements"),
+            ),
+        };
+        let editor = cx.weak_entity();
+        IconButton::new(("implementation marker", row.0 as usize), icon)
+            .icon_size(IconSize::XSmall)
+            .size(ui::ButtonSize::None)
+            .icon_color(Color::Success)
+            .style(ButtonStyle::Transparent)
+            .on_click(move |_, window, cx| {
+                show_for_declaration(
+                    &editor,
+                    marker.name,
+                    DeclarationAction::Implementations,
+                    window,
+                    cx,
+                );
+            })
+            .tooltip(ui::Tooltip::text(tooltip))
     }
 
     pub(super) fn rebuild_code_vision_blocks(&mut self, cx: &mut Context<Self>) {
@@ -612,6 +715,7 @@ async fn run_refresh(
         .update(cx, |editor, cx| editor.rebuild_code_vision_blocks(cx))
         .ok();
 
+    let mut any_failed = false;
     for chunk in to_compute.chunks(CONCURRENT_REQUESTS) {
         let Ok(tasks) = editor.update(cx, |editor, cx| {
             editor.start_code_vision_requests(&buffer, chunk, &settings, cx)
@@ -619,12 +723,30 @@ async fn run_refresh(
             return;
         };
         let outcomes = join_all(tasks).await;
-        let applied = editor.update(cx, |editor, cx| {
-            editor.apply_code_vision_outcomes(&buffer, &version, outcomes, cx);
-        });
-        if applied.is_err() {
+        let Ok(failed) = editor.update(cx, |editor, cx| {
+            editor.apply_code_vision_outcomes(&buffer, &version, outcomes, cx)
+        }) else {
             return;
+        };
+        any_failed |= failed;
+    }
+
+    let retry = editor.update(cx, |editor, _| {
+        if any_failed && editor.code_vision.retry_attempts < MAX_RETRY_ATTEMPTS {
+            editor.code_vision.retry_attempts += 1;
+            true
+        } else {
+            if !any_failed {
+                editor.code_vision.retry_attempts = 0;
+            }
+            false
         }
+    });
+    if retry.unwrap_or(false) {
+        cx.background_executor().timer(RETRY_DELAY).await;
+        editor
+            .update(cx, |editor, cx| editor.refresh_code_vision(cx))
+            .ok();
     }
 }
 
