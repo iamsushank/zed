@@ -863,6 +863,16 @@ impl ProjectPanel {
             })
             .detach();
 
+            let external_libraries = cx.new(|cx| {
+                external_libraries::ExternalLibraries::new(
+                    project.clone(),
+                    workspace.weak_handle(),
+                    cx,
+                )
+            });
+            cx.observe(&external_libraries, |_, _, cx| cx.notify())
+                .detach();
+
             let mut project_panel_settings = *ProjectPanelSettings::get_global(cx);
             cx.observe_global_in::<SettingsStore>(window, move |this, window, cx| {
                 let new_settings = *ProjectPanelSettings::get_global(cx);
@@ -913,13 +923,7 @@ impl ProjectPanel {
                 diagnostic_counts: Default::default(),
                 diagnostic_summary_update: Task::ready(()),
                 scroll_handle,
-                external_libraries: cx.new(|cx| {
-                    external_libraries::ExternalLibraries::new(
-                        project.clone(),
-                        workspace.weak_handle(),
-                        cx,
-                    )
-                }),
+                external_libraries,
                 mouse_down: false,
                 hover_expand_task: None,
                 previous_drag_position: None,
@@ -7697,12 +7701,22 @@ impl Render for ProjectPanel {
         let is_local = project.is_local();
 
         if has_worktree {
-            let item_count = self
+            let entries_len: usize = self
                 .state
                 .visible_entries
                 .iter()
                 .map(|worktree| worktree.entries.len())
                 .sum();
+            let external_rows_len = self.external_libraries.read(cx).row_count();
+            let item_count = entries_len + external_rows_len;
+            let external_row_style = external_libraries::RowStyle {
+                indent_size: px(indent_size),
+                spacing: match panel_settings.entry_spacing {
+                    ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
+                    ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
+                },
+                folder_indicator: panel_settings.folder_indicator,
+            };
 
             fn handle_drag_move<T: 'static>(
                 this: &mut ProjectPanel,
@@ -7873,25 +7887,43 @@ impl Render for ProjectPanel {
                     v_flex()
                         .child(
                             uniform_list("entries", item_count, {
-                                cx.processor(|this, range: Range<usize>, window, cx| {
+                                cx.processor(move |this, range: Range<usize>, window, cx| {
                                     this.rendered_entries_len = range.end - range.start;
-                                    let mut items = Vec::with_capacity(this.rendered_entries_len);
+                                    let mut items: Vec<AnyElement> =
+                                        Vec::with_capacity(this.rendered_entries_len);
                                     let marked_selections: Arc<[SelectedEntry]> =
                                         Arc::from(this.marked_entries.clone());
+                                    let external_range = range.start.saturating_sub(entries_len)
+                                        ..range.end.saturating_sub(entries_len);
                                     this.for_each_visible_entry(
-                                        range,
+                                        range.start.min(entries_len)..range.end.min(entries_len),
                                         window,
                                         cx,
                                         &mut |id, details, window, cx| {
-                                            items.push(this.render_entry(
-                                                id,
-                                                details,
-                                                Arc::clone(&marked_selections),
-                                                window,
-                                                cx,
-                                            ));
+                                            items.push(
+                                                this.render_entry(
+                                                    id,
+                                                    details,
+                                                    Arc::clone(&marked_selections),
+                                                    window,
+                                                    cx,
+                                                )
+                                                .into_any_element(),
+                                            );
                                         },
                                     );
+                                    if !external_range.is_empty() {
+                                        items.extend(this.external_libraries.update(
+                                            cx,
+                                            |external_libraries, cx| {
+                                                external_libraries.render_rows(
+                                                    external_range,
+                                                    external_row_style,
+                                                    cx,
+                                                )
+                                            },
+                                        ));
+                                    }
                                     items
                                 })
                             })
@@ -7907,7 +7939,7 @@ impl Render for ProjectPanel {
                                             let mut items =
                                                 SmallVec::with_capacity(range.end - range.start);
                                             this.iter_visible_entries(
-                                                range,
+                                                range.clone(),
                                                 window,
                                                 cx,
                                                 &mut |entry, _, entries, _, _| {
@@ -7918,6 +7950,21 @@ impl Render for ProjectPanel {
                                                     items.push(depth);
                                                 },
                                             );
+                                            let entries_len = this
+                                                .state
+                                                .visible_entries
+                                                .iter()
+                                                .map(|worktree| worktree.entries.len())
+                                                .sum::<usize>();
+                                            let external_range = range.start.saturating_sub(entries_len)
+                                                ..range.end.saturating_sub(entries_len);
+                                            if !external_range.is_empty() {
+                                                items.extend(
+                                                    this.external_libraries
+                                                        .read(cx)
+                                                        .row_depths(external_range),
+                                                );
+                                            }
                                             items
                                         },
                                     )
@@ -8288,7 +8335,6 @@ impl Render for ProjectPanel {
                     )
                     .with_priority(3)
                 })))
-                .child(self.external_libraries.clone())
         } else {
             let focus_handle = self.focus_handle(cx);
             let workspace = self.workspace.clone();

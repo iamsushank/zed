@@ -6,18 +6,19 @@ use std::{
 use anyhow::Context as _;
 use collections::{HashMap, HashSet};
 use editor::Editor;
+use file_icons::FileIcons;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, TaskExt, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, Styled, Subscription, Task, TaskExt, WeakEntity, Window, div, transparent_black,
 };
 use project::Project;
 use serde::Deserialize;
+use settings_content::FolderIndicator;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::{ResultExt, command::new_command};
 use workspace::{OpenOptions, OpenVisible, Workspace};
 
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(500);
-const LIST_HEIGHT: f32 = 240.;
 const WATCHED_FILE_NAMES: [&str; 4] = ["go.mod", "go.sum", "Cargo.lock", "Cargo.toml"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,10 +42,14 @@ struct DirectoryEntry {
 }
 
 enum Row {
+    Root {
+        expanded: bool,
+    },
     Section {
         key: PathBuf,
         title: SharedString,
         expanded: bool,
+        depth: usize,
     },
     Entry {
         path: PathBuf,
@@ -65,7 +70,6 @@ pub struct ExternalLibraries {
     root_expanded: bool,
     resolve_task: Task<()>,
     refresh_task: Task<()>,
-    scroll_handle: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,7 +105,6 @@ impl ExternalLibraries {
             root_expanded: true,
             resolve_task: Task::ready(()),
             refresh_task: Task::ready(()),
-            scroll_handle: UniformListScrollHandle::new(),
             _subscriptions: vec![subscription],
         };
         this.refresh(cx);
@@ -149,8 +152,17 @@ impl ExternalLibraries {
 
     fn visible_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
+        if self.sections.is_empty() {
+            return rows;
+        }
+        rows.push(Row::Root {
+            expanded: self.root_expanded,
+        });
+        if !self.root_expanded {
+            return rows;
+        }
         for section in &self.sections {
-            let mut depth = 0;
+            let mut depth = 1;
             if section.grouped {
                 let key = PathBuf::from(format!("section:{}", section.title));
                 let expanded = self.expanded.contains(&key);
@@ -158,11 +170,12 @@ impl ExternalLibraries {
                     key,
                     title: section.title.clone(),
                     expanded,
+                    depth,
                 });
                 if !expanded {
                     continue;
                 }
-                depth = 1;
+                depth = 2;
             }
             for library in &section.libraries {
                 self.push_entry(&mut rows, &library.path, &library.label, depth, true);
@@ -261,105 +274,155 @@ impl ExternalLibraries {
         .detach_and_log_err(cx);
     }
 
-    fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> ListItem {
-        match row {
+    pub fn row_count(&self) -> usize {
+        self.visible_rows().len()
+    }
+
+    pub fn row_depths(&self, range: std::ops::Range<usize>) -> Vec<usize> {
+        self.visible_rows()
+            .iter()
+            .skip(range.start)
+            .take(range.len())
+            .map(|row| match row {
+                Row::Root { .. } => 0,
+                Row::Section { depth, .. } | Row::Entry { depth, .. } => *depth,
+            })
+            .collect()
+    }
+
+    pub fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        style: RowStyle,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let rows = self.visible_rows();
+        range
+            .filter_map(|index| {
+                rows.get(index)
+                    .map(|row| self.render_row(index, row, style, cx))
+            })
+            .collect()
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        row: &Row,
+        style: RowStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (depth, label, is_directory, expanded, path) = match row {
+            Row::Root { expanded } => (
+                0,
+                SharedString::from("External Libraries"),
+                true,
+                *expanded,
+                PathBuf::from("External Libraries"),
+            ),
             Row::Section {
                 key,
                 title,
                 expanded,
-            } => {
-                let key = key.clone();
-                ListItem::new(("external-library-section", index))
-                    .inset(true)
-                    .spacing(ListItemSpacing::Dense)
-                    .toggle(Some(*expanded))
-                    .start_slot(Icon::new(IconName::Folder).color(Color::Muted))
-                    .child(Label::new(title.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_expanded(key.clone(), false, cx);
-                    }))
-            }
+                depth,
+            } => (*depth, title.clone(), true, *expanded, key.clone()),
             Row::Entry {
                 path,
                 name,
                 depth,
                 is_directory,
                 expanded,
-            } => {
-                let path = path.clone();
-                let is_directory = *is_directory;
-                let icon = match (is_directory, expanded) {
-                    (true, true) => IconName::FolderOpen,
-                    (true, false) => IconName::Folder,
-                    (false, _) => IconName::File,
-                };
-                ListItem::new(("external-library-entry", index))
-                    .inset(true)
-                    .spacing(ListItemSpacing::Dense)
-                    .indent_level(*depth)
-                    .indent_step_size(px(12.))
-                    .toggle(is_directory.then_some(*expanded))
-                    .start_slot(Icon::new(icon).color(Color::Muted))
-                    .child(Label::new(name.clone()).truncate())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if is_directory {
-                            this.toggle_expanded(path.clone(), true, cx);
-                        } else {
+            } => (*depth, name.clone(), *is_directory, *expanded, path.clone()),
+        };
+
+        let indicators = if is_directory {
+            FileIcons::get_folder_indicators(style.folder_indicator, expanded, &path, cx)
+        } else {
+            file_icons::FolderIndicators {
+                chevron: None,
+                icon: FileIcons::get_icon(&path, cx),
+            }
+        };
+        let reserves_chevron_slot = !is_directory
+            && style.folder_indicator.shows_chevron()
+            && style.folder_indicator.shows_icon();
+        let icon_size = IconSize::default().rems();
+        let leading = match (indicators.chevron, indicators.icon) {
+            (Some(chevron), Some(icon)) => Some(
+                h_flex()
+                    .gap_0p5()
+                    .child(Icon::from_path(chevron).color(Color::Muted))
+                    .child(Icon::from_path(icon).color(Color::Muted))
+                    .into_any_element(),
+            ),
+            (Some(chevron), None) => Some(
+                Icon::from_path(chevron)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            ),
+            (None, Some(icon)) if reserves_chevron_slot => Some(
+                h_flex()
+                    .gap_0p5()
+                    .child(h_flex().size(icon_size).invisible().flex_none())
+                    .child(Icon::from_path(icon).color(Color::Muted))
+                    .into_any_element(),
+            ),
+            (None, Some(icon)) => {
+                Some(Icon::from_path(icon).color(Color::Muted).into_any_element())
+            }
+            (None, None) => None,
+        };
+
+        let click_row = match row {
+            Row::Root { .. } => None,
+            Row::Section { key, .. } => Some((key.clone(), false, true)),
+            Row::Entry { path, .. } => Some((path.clone(), true, is_directory)),
+        };
+        let is_root = matches!(row, Row::Root { .. });
+
+        div()
+            .id(("external-library-row", index))
+            .w_full()
+            .cursor_pointer()
+            .border_1()
+            .border_r_2()
+            .border_color(transparent_black())
+            .child(
+                ListItem::new(("external-library-item", index))
+                    .indent_level(depth)
+                    .indent_step_size(style.indent_size)
+                    .spacing(style.spacing)
+                    .selectable(false)
+                    .when_some(leading, |this, leading| this.child(leading))
+                    .child(
+                        h_flex().h_6().child(
+                            Label::new(label)
+                                .single_line()
+                                .when(is_root, |label| label.weight(gpui::FontWeight::SEMIBOLD)),
+                        ),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| match &click_row {
+                        None => {
+                            this.root_expanded = !this.root_expanded;
+                            cx.notify();
+                        }
+                        Some((path, _, false)) => {
                             this.open_file(path.clone(), window, cx);
                         }
-                    }))
-            }
-        }
+                        Some((path, load_directory, true)) => {
+                            this.toggle_expanded(path.clone(), *load_directory, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
     }
 }
 
-impl Render for ExternalLibraries {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.sections.is_empty() {
-            return div().into_any_element();
-        }
-
-        let row_count = self.visible_rows().len();
-        let root_expanded = self.root_expanded;
-
-        v_flex()
-            .flex_none()
-            .w_full()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                ListItem::new("external-libraries-header")
-                    .inset(true)
-                    .toggle(Some(root_expanded))
-                    .start_slot(Icon::new(IconName::FolderOpen).color(Color::Muted))
-                    .child(Label::new("External Libraries"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.root_expanded = !this.root_expanded;
-                        cx.notify();
-                    })),
-            )
-            .when(root_expanded, |this| {
-                this.child(
-                    div().h(px(LIST_HEIGHT)).child(
-                        uniform_list(
-                            "external-libraries-list",
-                            row_count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                let rows = this.visible_rows();
-                                range
-                                    .filter_map(|index| {
-                                        rows.get(index).map(|row| this.render_row(index, row, cx))
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .track_scroll(&self.scroll_handle)
-                        .size_full(),
-                    ),
-                )
-            })
-            .into_any_element()
-    }
+#[derive(Clone, Copy)]
+pub struct RowStyle {
+    pub indent_size: Pixels,
+    pub spacing: ListItemSpacing,
+    pub folder_indicator: FolderIndicator,
 }
 
 fn read_directory(path: &Path) -> anyhow::Result<Vec<DirectoryEntry>> {
