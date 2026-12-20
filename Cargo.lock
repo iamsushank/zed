@@ -15549,6 +15549,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "recent_files"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "file_icons",
+ "gpui",
+ "language",
+ "menu",
+ "project",
+ "serde_json",
+ "theme",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "recent_projects"
 version = "0.1.0"
 dependencies = [
@@ -23393,6 +23410,7 @@ dependencies = [
  "project_symbols",
  "proto",
  "rayon",
+ "recent_files",
  "recent_projects",
  "release_channel",
  "remote",

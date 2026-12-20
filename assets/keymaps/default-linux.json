@@ -1236,6 +1236,15 @@
     },
   },
   {
+    "context": "RecentFiles > Editor",
+    "bindings": {
+      "escape": "menu::Cancel",
+      "enter": "menu::Confirm",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+    },
+  },
+  {
     "context": "Picker > Editor",
     "bindings": {
       "escape": "menu::Cancel",

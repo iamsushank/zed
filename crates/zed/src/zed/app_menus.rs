@@ -238,6 +238,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Command Palette...", search_everywhere::ToggleActions),
                 MenuItem::separator(),
                 MenuItem::action("Go to File...", search_everywhere::ToggleFiles),
+                MenuItem::action("Recent Files...", recent_files::Toggle),
                 // MenuItem::action("Go to Symbol in Project", project_symbols::Toggle),
                 MenuItem::action(
                     "Go to Symbol in Editor...",

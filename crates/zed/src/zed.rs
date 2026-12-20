@@ -6446,6 +6446,7 @@ mod tests {
                 "project_search",
                 "project_symbols",
                 "projects",
+                "recent_files",
                 "recent_projects",
                 "remote_debug",
                 "repl",

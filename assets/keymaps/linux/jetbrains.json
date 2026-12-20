@@ -93,7 +93,7 @@
     "bindings": {
       "ctrl-f12": "outline::Toggle",
       "ctrl-r": ["buffer_search::Deploy", { "replace_enabled": true }],
-      "ctrl-e": "file_finder::Toggle",
+      "ctrl-e": "recent_files::Toggle",
       "ctrl-shift-n": "search_everywhere::ToggleFiles",
       "ctrl-alt-n": "search_everywhere::ToggleFiles",
       "ctrl-g": "go_to_line::Toggle",
@@ -140,7 +140,7 @@
       "alt-shift-f10": "task::Spawn",
       "shift-f10": "task::Spawn",
       "ctrl-f5": "task::Rerun",
-      "ctrl-e": "file_finder::Toggle",
+      "ctrl-e": "recent_files::Toggle",
       "ctrl-k": "git_panel::FocusEditor",
       "ctrl-shift-n": "search_everywhere::ToggleFiles",
       "ctrl-alt-n": "search_everywhere::ToggleFiles",

@@ -178,6 +178,7 @@ project_symbols.workspace = true
 search_everywhere.workspace = true
 project_bookmarks.workspace = true
 proto.workspace = true
+recent_files.workspace = true
 recent_projects.workspace = true
 release_channel.workspace = true
 remote.workspace = true
