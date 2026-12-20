@@ -83,7 +83,7 @@
       "shift-alt-left": "editor::SelectToPreviousSubwordStart",
       "shift-alt-right": "editor::SelectToNextSubwordEnd",
       "cmd-f8": "editor::ToggleBreakpoint",
-      "alt-f9": "editor::RunToCursor",
+      "alt-f9": "debugger::RunToCursor",
       "cmd-alt-shift-f8": "editor::EditLogBreakpoint",
       "cmd-shift-u": "editor::ToggleCase",
     },
