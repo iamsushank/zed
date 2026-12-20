@@ -217,13 +217,13 @@ pub fn init(cx: &mut App) {
             workspace::EmptyPaneHint {
                 label: "Go to File".into(),
                 action: Some(Box::new(|| {
-                    zed_actions::file_finder::Toggle::default().boxed_clone()
+                    workspace::ToggleFileFinder::default().boxed_clone()
                 })),
             },
             workspace::EmptyPaneHint {
                 label: "Recent Files".into(),
                 action: Some(Box::new(|| {
-                    zed_actions::file_finder::Toggle::default().boxed_clone()
+                    workspace::ToggleFileFinder::default().boxed_clone()
                 })),
             },
             workspace::EmptyPaneHint {
