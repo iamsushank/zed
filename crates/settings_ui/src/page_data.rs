@@ -11,7 +11,8 @@ use ui::IntoElement;
 
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
-    SettingsPage, SettingsPageItem, SubPageLink, USER, active_language, all_language_names,
+    SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
+    all_language_names,
     pages::{
         open_audio_test_window, render_edit_prediction_setup_page, render_external_agents_page,
         render_llm_providers_page, render_mcp_servers_page, render_sandbox_settings_page,
@@ -79,6 +80,8 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         ai_page(cx),
         network_page(),
         developer_page(cx),
+        extensions_page(),
+        tasks_page(),
     ]
 }
 
@@ -1685,6 +1688,71 @@ fn appearance_page() -> SettingsPage {
     SettingsPage {
         title: "Appearance",
         items,
+    }
+}
+
+fn dispatch_from_original_window(
+    action: impl Fn() -> Box<dyn gpui::Action> + Send + Sync + 'static,
+) -> Arc<dyn Fn(&mut SettingsWindow, &mut gpui::Window, &mut App) + Send + Sync> {
+    Arc::new(move |settings_window, window, cx| {
+        let Some(original_window) = settings_window.original_window else {
+            return;
+        };
+        original_window
+            .update(cx, |_workspace, original_window, cx| {
+                original_window.dispatch_action(action(), cx);
+                original_window.activate_window();
+            })
+            .ok();
+        window.remove_window();
+    })
+}
+
+fn extensions_page() -> SettingsPage {
+    SettingsPage {
+        title: "Extensions",
+        items: Box::new([
+            SettingsPageItem::SectionHeader("Extensions"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Browse Extensions".into(),
+                description: Some("Install themes, language support and other extensions.".into()),
+                button_text: "Open Extensions".into(),
+                on_click: dispatch_from_original_window(|| {
+                    zed_actions::Extensions::default().boxed_clone()
+                }),
+                files: USER,
+            }),
+        ]),
+    }
+}
+
+fn tasks_page() -> SettingsPage {
+    SettingsPage {
+        title: "Tasks",
+        items: Box::new([
+            SettingsPageItem::SectionHeader("Run Configurations"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Run a Task".into(),
+                description: Some("Pick a task or run configuration to run.".into()),
+                button_text: "Open Tasks".into(),
+                on_click: dispatch_from_original_window(|| {
+                    zed_actions::Spawn::ViaModal {
+                        reveal_target: None,
+                    }
+                    .boxed_clone()
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Edit Project Tasks".into(),
+                description: Some("Open the tasks file of the current project.".into()),
+                button_text: "Open Project Tasks".into(),
+                on_click: dispatch_from_original_window(|| {
+                    zed_actions::OpenProjectTasks.boxed_clone()
+                }),
+                files: USER,
+            }),
+        ]),
     }
 }
 
