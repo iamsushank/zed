@@ -22764,6 +22764,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "futures-lite 2.6.1",
+ "fuzzy",
  "git",
  "gpui",
  "gpui_http_client",
