@@ -1320,7 +1320,9 @@ impl VariableList {
                     "icons/symbols/function_dark.svg",
                 );
             }
-            if lower.contains("struct") || lower.starts_with("chan ") || lower.starts_with("interface")
+            if lower.contains("struct")
+                || lower.starts_with("chan ")
+                || lower.starts_with("interface")
             {
                 return pick("icons/symbols/record.svg", "icons/symbols/record_dark.svg");
             }

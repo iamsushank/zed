@@ -583,11 +583,7 @@ impl StackFrameList {
         }
     }
 
-    fn render_thread_selector(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn render_thread_selector(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let session = self.session.clone();
         if !session.read(cx).is_started() {
             return None;
@@ -723,7 +719,9 @@ impl StackFrameList {
         let source = stack_frame.source.clone();
         let is_selected_frame = Some(ix) == self.selected_ix;
 
-        let full_path = source.as_ref().and_then(|s| s.path.clone().or(s.name.clone()));
+        let full_path = source
+            .as_ref()
+            .and_then(|s| s.path.clone().or(s.name.clone()));
         let file_name = source.and_then(|s| {
             s.path
                 .as_deref()

@@ -651,10 +651,11 @@ impl DebugPanel {
             })
             .tooltip(Tooltip::text("Edit debug.json"));
 
-        let documentation_button = IconButton::new("debug-open-documentation", IconName::CircleHelp)
-            .icon_size(IconSize::Small)
-            .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger"))
-            .tooltip(Tooltip::text("Open Documentation"));
+        let documentation_button =
+            IconButton::new("debug-open-documentation", IconName::CircleHelp)
+                .icon_size(IconSize::Small)
+                .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger"))
+                .tooltip(Tooltip::text("Open Documentation"));
 
         let logs_button = IconButton::new("debug-open-logs", IconName::Notepad)
             .icon_size(IconSize::Small)
@@ -701,8 +702,9 @@ impl DebugPanel {
                 .read(cx)
                 .thread_status(cx)
                 .unwrap_or_default();
-            let label = tab_session
-                .update(cx, |session, cx| session.label(cx).unwrap_or("(child)".into()));
+            let label = tab_session.update(cx, |session, cx| {
+                session.label(cx).unwrap_or("(child)".into())
+            });
             let status_tooltip = if is_terminated {
                 "Finished"
             } else if thread_status == ThreadStatus::Stopped {
@@ -718,7 +720,8 @@ impl DebugPanel {
                 Color::Success
             };
             let tab_session_id = tab_session.entity_id();
-            let tab_element_id = SharedString::from(format!("debug-session-tab-{}", tab_session_id));
+            let tab_element_id =
+                SharedString::from(format!("debug-session-tab-{}", tab_session_id));
 
             session_tabs.push(
                 h_flex()
@@ -1170,8 +1173,11 @@ impl DebugPanel {
                                         thread_status,
                                         window,
                                     ),
-                                    self.render_history_toggle_button(thread_status, &running_state)
-                                        .into_any_element(),
+                                    self.render_history_toggle_button(
+                                        thread_status,
+                                        &running_state,
+                                    )
+                                    .into_any_element(),
                                 )
                                 .style(ui::SplitButtonStyle::Outlined),
                             )

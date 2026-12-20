@@ -99,17 +99,18 @@ impl BreakpointsModal {
         let worktree_store = project.worktree_store();
         let focus_handle = cx.focus_handle();
 
-        let make_input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text(placeholder, window, cx);
-                editor.set_use_autoclose(false);
-                editor.set_show_gutter(false, cx);
-                editor.set_show_wrap_guides(false, cx);
-                editor.set_show_indent_guides(false, cx);
-                editor
-            })
-        };
+        let make_input =
+            |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder_text(placeholder, window, cx);
+                    editor.set_use_autoclose(false);
+                    editor.set_show_gutter(false, cx);
+                    editor.set_show_wrap_guides(false, cx);
+                    editor.set_show_indent_guides(false, cx);
+                    editor
+                })
+            };
 
         let condition_input = make_input("e.g. i == 2", window, cx);
         let log_message_input = make_input("Message to log when hit", window, cx);
@@ -164,10 +165,11 @@ impl BreakpointsModal {
                 .read(cx)
                 .breakpoint_at_row(path, *row, cx)
                 .is_some(),
-            ModalBreakpointKey::Data(id) => self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.read(cx).data_breakpoints().any(|bp| &bp.dap.data_id == id)),
+            ModalBreakpointKey::Data(id) => self.session.as_ref().is_some_and(|s| {
+                s.read(cx)
+                    .data_breakpoints()
+                    .any(|bp| &bp.dap.data_id == id)
+            }),
             ModalBreakpointKey::Exception(id) => self.session.as_ref().is_some_and(|s| {
                 s.read(cx)
                     .exception_breakpoints()
@@ -221,12 +223,7 @@ impl BreakpointsModal {
         self.editing_line = None;
     }
 
-    fn select_key(
-        &mut self,
-        key: ModalBreakpointKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn select_key(&mut self, key: ModalBreakpointKey, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inputs(cx);
         self.selected = Some(key);
         self.sync_inputs_from_selection(window, cx);
@@ -288,15 +285,11 @@ impl BreakpointsModal {
         let colors = cx.theme().colors();
         v_flex()
             .gap_1()
-            .child(
-                Label::new(label)
-                    .size(LabelSize::Small)
-                    .color(if enabled {
-                        Color::Default
-                    } else {
-                        Color::Muted
-                    }),
-            )
+            .child(Label::new(label).size(LabelSize::Small).color(if enabled {
+                Color::Default
+            } else {
+                Color::Muted
+            }))
             .child(
                 div()
                     .id(id)
@@ -352,15 +345,7 @@ impl Focusable for BreakpointsModal {
 impl Render for BreakpointsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_selection(window, cx);
-        let (
-            border_color,
-            border_variant,
-            selected_bg,
-            hover_bg,
-            panel_bg,
-            surface_bg,
-            muted_text,
-        ) = {
+        let (border_color, border_variant, selected_bg, hover_bg, panel_bg, surface_bg, muted_text) = {
             let colors = cx.theme().colors();
             (
                 colors.border,
@@ -426,7 +411,10 @@ impl Render for BreakpointsModal {
 
                 tree_rows.push(
                     h_flex()
-                        .id(SharedString::from(format!("bp-modal-file-{}", path.display())))
+                        .id(SharedString::from(format!(
+                            "bp-modal-file-{}",
+                            path.display()
+                        )))
                         .w_full()
                         .h(px(22.0))
                         .px_1p5()
@@ -506,13 +494,15 @@ impl Render for BreakpointsModal {
                                 .cursor_pointer()
                                 .when(is_selected, |this| this.bg(selected_bg))
                                 .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
-                                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                    if event.click_count() >= 2 {
-                                        this.go_to_line(dbl_path.clone(), dbl_row, window, cx);
-                                    } else {
-                                        this.select_key(key.clone(), window, cx);
-                                    }
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if event.click_count() >= 2 {
+                                            this.go_to_line(dbl_path.clone(), dbl_row, window, cx);
+                                        } else {
+                                            this.select_key(key.clone(), window, cx);
+                                        }
+                                    },
+                                ))
                                 .child(
                                     Checkbox::new(
                                         SharedString::from(format!(
@@ -522,26 +512,26 @@ impl Render for BreakpointsModal {
                                         )),
                                         ToggleState::from(is_enabled),
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        BreakpointList::edit_line_breakpoint_inner(
-                                            &this.breakpoint_store,
-                                            toggle_path.clone(),
-                                            toggle_row,
-                                            BreakpointEditAction::InvertState,
-                                            cx,
-                                        );
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            BreakpointList::edit_line_breakpoint_inner(
+                                                &this.breakpoint_store,
+                                                toggle_path.clone(),
+                                                toggle_row,
+                                                BreakpointEditAction::InvertState,
+                                                cx,
+                                            );
+                                        },
+                                    )),
                                 )
-                                .child(
-                                    Icon::new(row_icon)
-                                        .size(IconSize::XSmall)
-                                        .color(if is_muted {
-                                            Color::Muted
-                                        } else {
-                                            Color::Debugger
-                                        }),
-                                )
+                                .child(Icon::new(row_icon).size(IconSize::XSmall).color(
+                                    if is_muted {
+                                        Color::Muted
+                                    } else {
+                                        Color::Debugger
+                                    },
+                                ))
                                 .child(
                                     Label::new(format!("{file_name}:{line_num}"))
                                         .size(LabelSize::Small)
@@ -601,14 +591,16 @@ impl Render for BreakpointsModal {
                                 SharedString::from(format!("bp-modal-data-check-{id}")),
                                 ToggleState::from(is_enabled),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(session) = &this.session {
-                                    session.update(cx, |s, cx| {
-                                        s.toggle_data_breakpoint(&toggle_id, cx);
-                                    });
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(session) = &this.session {
+                                        session.update(cx, |s, cx| {
+                                            s.toggle_data_breakpoint(&toggle_id, cx);
+                                        });
+                                    }
+                                },
+                            )),
                         )
                         .child(Icon::new(IconName::Binary).size(IconSize::XSmall).color(
                             if is_enabled {
@@ -666,14 +658,16 @@ impl Render for BreakpointsModal {
                                 SharedString::from(format!("bp-modal-exc-check-{id}")),
                                 ToggleState::from(is_enabled),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(session) = &this.session {
-                                    session.update(cx, |s, cx| {
-                                        s.toggle_exception_breakpoint(&toggle_id, cx);
-                                    });
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(session) = &this.session {
+                                        session.update(cx, |s, cx| {
+                                            s.toggle_exception_breakpoint(&toggle_id, cx);
+                                        });
+                                    }
+                                },
+                            )),
                         )
                         .child(Icon::new(IconName::Flame).size(IconSize::XSmall).color(
                             if is_enabled {
@@ -692,36 +686,37 @@ impl Render for BreakpointsModal {
             }
         }
 
-        let detail_pane: AnyElement = match self.selected.clone() {
-            Some(ModalBreakpointKey::Line(path, row)) => {
-                let bp = self
-                    .breakpoint_store
-                    .read(cx)
-                    .source_breakpoints_from_path(&path, cx)
-                    .into_iter()
-                    .find(|bp| bp.row == row);
-                if let Some(bp) = bp {
-                    let file_name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_string();
-                    let dir = self.relative_dir(&path, cx);
-                    let is_enabled = bp.state.is_enabled();
-                    let go_path = path.clone();
-                    let remove_path = path.clone();
-                    let toggle_path = path;
-                    let bp_icon = if !is_enabled {
-                        IconName::DebugDisabledBreakpoint
-                    } else if bp.message.is_some() {
-                        IconName::DebugLogBreakpoint
-                    } else if bp.condition.is_some() || bp.hit_condition.is_some() {
-                        IconName::DebugConditionalBreakpoint
-                    } else {
-                        IconName::DebugBreakpoint
-                    };
+        let detail_pane: AnyElement =
+            match self.selected.clone() {
+                Some(ModalBreakpointKey::Line(path, row)) => {
+                    let bp = self
+                        .breakpoint_store
+                        .read(cx)
+                        .source_breakpoints_from_path(&path, cx)
+                        .into_iter()
+                        .find(|bp| bp.row == row);
+                    if let Some(bp) = bp {
+                        let file_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let dir = self.relative_dir(&path, cx);
+                        let is_enabled = bp.state.is_enabled();
+                        let go_path = path.clone();
+                        let remove_path = path.clone();
+                        let toggle_path = path;
+                        let bp_icon = if !is_enabled {
+                            IconName::DebugDisabledBreakpoint
+                        } else if bp.message.is_some() {
+                            IconName::DebugLogBreakpoint
+                        } else if bp.condition.is_some() || bp.hit_condition.is_some() {
+                            IconName::DebugConditionalBreakpoint
+                        } else {
+                            IconName::DebugBreakpoint
+                        };
 
-                    v_flex()
+                        v_flex()
                         .size_full()
                         .p_3()
                         .gap_3()
@@ -821,90 +816,93 @@ impl Render for BreakpointsModal {
                             cx,
                         ))
                         .into_any_element()
-                } else {
-                    div().into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
                 }
-            }
-            Some(ModalBreakpointKey::Data(id)) => {
-                if let Some(data_bp) = data_bps.iter().find(|bp| bp.dap.data_id == id) {
-                    let is_enabled = data_bp.is_enabled;
-                    let toggle_id = id.clone();
-                    v_flex()
-                        .size_full()
-                        .p_3()
-                        .gap_3()
-                        .child(
-                            Label::new(data_bp.context.human_readable_label())
-                                .size(LabelSize::Default),
-                        )
-                        .child(
-                            Checkbox::new(
-                                "bp-modal-data-detail-enabled",
-                                ToggleState::from(is_enabled),
+                Some(ModalBreakpointKey::Data(id)) => {
+                    if let Some(data_bp) = data_bps.iter().find(|bp| bp.dap.data_id == id) {
+                        let is_enabled = data_bp.is_enabled;
+                        let toggle_id = id.clone();
+                        v_flex()
+                            .size_full()
+                            .p_3()
+                            .gap_3()
+                            .child(
+                                Label::new(data_bp.context.human_readable_label())
+                                    .size(LabelSize::Default),
                             )
-                            .label("Enabled")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(session) = &this.session {
-                                    session.update(cx, |s, cx| {
-                                        s.toggle_data_breakpoint(&toggle_id, cx);
-                                    });
-                                }
-                            })),
-                        )
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
+                            .child(
+                                Checkbox::new(
+                                    "bp-modal-data-detail-enabled",
+                                    ToggleState::from(is_enabled),
+                                )
+                                .label("Enabled")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(session) = &this.session {
+                                            session.update(cx, |s, cx| {
+                                                s.toggle_data_breakpoint(&toggle_id, cx);
+                                            });
+                                        }
+                                    },
+                                )),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
                 }
-            }
-            Some(ModalBreakpointKey::Exception(id)) => {
-                if let Some((filter, is_enabled)) = exception_bps.iter().find(|(f, _)| f.filter == id)
-                {
-                    let is_enabled = *is_enabled;
-                    let toggle_id = id.clone();
-                    v_flex()
-                        .size_full()
-                        .p_3()
-                        .gap_3()
-                        .child(Label::new(filter.label.clone()).size(LabelSize::Default))
-                        .when_some(filter.description.clone(), |this, desc| {
-                            this.child(
-                                Label::new(desc)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                Some(ModalBreakpointKey::Exception(id)) => {
+                    if let Some((filter, is_enabled)) =
+                        exception_bps.iter().find(|(f, _)| f.filter == id)
+                    {
+                        let is_enabled = *is_enabled;
+                        let toggle_id = id.clone();
+                        v_flex()
+                            .size_full()
+                            .p_3()
+                            .gap_3()
+                            .child(Label::new(filter.label.clone()).size(LabelSize::Default))
+                            .when_some(filter.description.clone(), |this, desc| {
+                                this.child(
+                                    Label::new(desc).size(LabelSize::Small).color(Color::Muted),
+                                )
+                            })
+                            .child(
+                                Checkbox::new(
+                                    "bp-modal-exc-detail-enabled",
+                                    ToggleState::from(is_enabled),
+                                )
+                                .label("Enabled")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(session) = &this.session {
+                                            session.update(cx, |s, cx| {
+                                                s.toggle_exception_breakpoint(&toggle_id, cx);
+                                            });
+                                        }
+                                    },
+                                )),
                             )
-                        })
-                        .child(
-                            Checkbox::new(
-                                "bp-modal-exc-detail-enabled",
-                                ToggleState::from(is_enabled),
-                            )
-                            .label("Enabled")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(session) = &this.session {
-                                    session.update(cx, |s, cx| {
-                                        s.toggle_exception_breakpoint(&toggle_id, cx);
-                                    });
-                                }
-                            })),
-                        )
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
                 }
-            }
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .child(
-                    div()
-                        .text_ui_sm(cx)
-                        .text_color(muted_text)
-                        .child("No breakpoints. Click a line number to add one."),
-                )
-                .into_any_element(),
-        };
+                None => v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_ui_sm(cx)
+                            .text_color(muted_text)
+                            .child("No breakpoints. Click a line number to add one."),
+                    )
+                    .into_any_element(),
+            };
 
         v_flex()
             .key_context("BreakpointsModal")
@@ -951,21 +949,25 @@ impl Render for BreakpointsModal {
                                     .border_b_1()
                                     .border_color(border_variant)
                                     .child(
-                                        self.session.as_ref().map(|_| {
-                                            Checkbox::new(
-                                                "bp-modal-mute-all",
-                                                ToggleState::from(is_muted),
-                                            )
-                                            .label("Mute")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(session) = &this.session {
-                                                    session.update(cx, |s, cx| {
-                                                        s.toggle_ignore_breakpoints(cx).detach();
-                                                    });
-                                                }
-                                            }))
-                                            .into_any_element()
-                                        }).unwrap_or_else(|| div().into_any_element()),
+                                        self.session
+                                            .as_ref()
+                                            .map(|_| {
+                                                Checkbox::new(
+                                                    "bp-modal-mute-all",
+                                                    ToggleState::from(is_muted),
+                                                )
+                                                .label("Mute")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(session) = &this.session {
+                                                        session.update(cx, |s, cx| {
+                                                            s.toggle_ignore_breakpoints(cx)
+                                                                .detach();
+                                                        });
+                                                    }
+                                                }))
+                                                .into_any_element()
+                                            })
+                                            .unwrap_or_else(|| div().into_any_element()),
                                     )
                                     .child(
                                         IconButton::new("bp-modal-remove-all", IconName::Trash)
