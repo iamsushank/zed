@@ -1334,6 +1334,8 @@ impl CompletionsMenu {
 
         let footer = h_flex()
             .w_full()
+            .min_w(COMPLETION_MENU_MIN_WIDTH)
+            .max_w(COMPLETION_MENU_MAX_WIDTH)
             .h(COMPLETION_MENU_FOOTER_HEIGHT)
             .justify_between()
             .gap_2()
@@ -1355,6 +1357,7 @@ impl CompletionsMenu {
                 div()
                     .id("completion-sort-by-name")
                     .flex_none()
+                    .ml_auto()
                     .cursor_pointer()
                     .whitespace_nowrap()
                     .text_color(sort_color)
@@ -1372,10 +1375,13 @@ impl CompletionsMenu {
             );
 
         completion_popup_container(cx)
+            .items_stretch()
+            .min_w(COMPLETION_MENU_MIN_WIDTH)
+            .max_w(COMPLETION_MENU_MAX_WIDTH)
             .pt(px(4.))
             .overflow_hidden()
             .child(
-                div().child(list).custom_scrollbars(
+                div().w_full().child(list).custom_scrollbars(
                     Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
                         .show_along(ScrollAxes::Vertical)
                         .tracked_scroll_handle(&self.scroll_handle),
