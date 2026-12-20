@@ -5216,7 +5216,8 @@ mod tests {
             .unwrap();
         let cx = &mut VisualTestContext::from_window(*window, cx);
 
-        let mouse_position = point(px(250.), px(250.));
+        // One IDE docks the project panel on the left, so the point must clear it to land in the editor.
+        let mouse_position = point(px(600.), px(250.));
 
         let event_modifiers = {
             #[cfg(target_os = "macos")]
