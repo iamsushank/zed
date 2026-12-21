@@ -239,6 +239,77 @@ async fn test_entry_id_is_reused_when_rename_events_are_split(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn test_entry_id_is_reused_when_rename_destination_is_scanned_first(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "d0": { "file.txt": "retained buffer" },
+        }),
+    )
+    .await;
+
+    let tree = Worktree::local(
+        Path::new(path!("/root")),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+        .await;
+
+    let old_entry_id = tree.read_with(cx, |tree, _| {
+        tree.entry_for_path(rel_path("d0/file.txt")).unwrap().id
+    });
+
+    fs.create_dir(Path::new(path!("/root/d1"))).await.unwrap();
+    cx.executor().run_until_parked();
+
+    fs.pause_events();
+    fs.rename(
+        Path::new(path!("/root/d0/file.txt")),
+        Path::new(path!("/root/d1/file.txt")),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+
+    tree.read_with(cx, |tree, _| {
+        tree.as_local()
+            .unwrap()
+            .refresh_entries_for_paths(vec![rel_path("d1/file.txt").into()])
+    })
+    .recv()
+    .await;
+
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(
+            tree.entry_for_path(rel_path("d1/file.txt")).unwrap().id,
+            old_entry_id,
+            "scanning a rename destination before the source path must reuse the entry id"
+        );
+        tree.as_local().unwrap().snapshot().check_invariants(false);
+    });
+
+    fs.flush_events(fs.buffered_event_count());
+    cx.executor().run_until_parked();
+    tree.read_with(cx, |tree, _| {
+        assert_eq!(tree.entry_for_path(rel_path("d0/file.txt")), None);
+        assert_eq!(
+            tree.entry_for_path(rel_path("d1/file.txt")).unwrap().id,
+            old_entry_id,
+        );
+        tree.as_local().unwrap().snapshot().check_invariants(false);
+    });
+}
+
+#[gpui::test]
 async fn test_rescan_requests_processed_before_root_creation_events(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());

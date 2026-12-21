@@ -289,6 +289,10 @@ struct BackgroundScannerState {
     changed_paths: Vec<Arc<RelPath>>,
     prev_snapshot: Snapshot,
     scanning_enabled: bool,
+    /// Snapshot entries keyed by inode. Symlink aliases can share an inode, so
+    /// one inode may map to several ids. Kept in sync with `snapshot` so a
+    /// newly observed path can find a still-present rename source in O(1).
+    entries_by_inode: HashMap<u64, SmallVec<[ProjectEntryId; 1]>>,
 }
 
 /// The entries that were removed from the snapshot as part of the current
@@ -1396,6 +1400,7 @@ impl LocalWorktree {
                 let fs_case_sensitive = fs.is_case_sensitive().await;
 
                 let is_single_file = snapshot.snapshot.root_dir().is_none();
+                let entries_by_inode = entries_by_inode_for_snapshot(&snapshot);
                 let mut scanner = BackgroundScanner {
                     fs,
                     fs_case_sensitive,
@@ -1415,6 +1420,7 @@ impl LocalWorktree {
                         paths_to_scan: Default::default(),
                         removed_entries: RemovedEntries::default(),
                         changed_paths: Default::default(),
+                        entries_by_inode,
                     })),
                     phase: BackgroundScannerPhase::InitialScan,
                     share_private_files,
@@ -3352,7 +3358,68 @@ impl LocalSnapshot {
     }
 }
 
+fn entries_by_inode_for_snapshot(
+    snapshot: &LocalSnapshot,
+) -> HashMap<u64, SmallVec<[ProjectEntryId; 1]>> {
+    let mut entries_by_inode = HashMap::default();
+    for entry in snapshot.entries_by_path.cursor::<()>(()) {
+        entries_by_inode
+            .entry(entry.inode)
+            .or_insert_with(SmallVec::new)
+            .push(entry.id);
+    }
+    entries_by_inode
+}
+
 impl BackgroundScannerState {
+    fn index_entry_by_inode(&mut self, inode: u64, entry_id: ProjectEntryId) {
+        let entry_ids = self.entries_by_inode.entry(inode).or_default();
+        if !entry_ids.contains(&entry_id) {
+            entry_ids.push(entry_id);
+        }
+    }
+
+    fn unindex_entry_by_inode(&mut self, inode: u64, entry_id: ProjectEntryId) {
+        if let hash_map::Entry::Occupied(mut occupied) = self.entries_by_inode.entry(inode) {
+            occupied.get_mut().retain(|id| *id != entry_id);
+            if occupied.get().is_empty() {
+                occupied.remove();
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn check_inode_index(&self) {
+        let mut expected = HashMap::default();
+        for entry in self.snapshot.entries_by_path.cursor::<()>(()) {
+            expected
+                .entry(entry.inode)
+                .or_insert_with(Vec::new)
+                .push(entry.id);
+        }
+        for entry_ids in expected.values_mut() {
+            entry_ids.sort_unstable();
+        }
+
+        assert_eq!(
+            self.entries_by_inode.len(),
+            expected.len(),
+            "inode index and snapshot disagree on inode count"
+        );
+        for (inode, expected_ids) in expected {
+            let mut actual_ids = self
+                .entries_by_inode
+                .get(&inode)
+                .map(|entry_ids| entry_ids.to_vec())
+                .unwrap_or_default();
+            actual_ids.sort_unstable();
+            assert_eq!(
+                actual_ids, expected_ids,
+                "inode index mismatch for inode {inode}"
+            );
+        }
+    }
+
     async fn enqueue_scan_dir(
         &self,
         abs_path: Arc<Path>,
@@ -3439,14 +3506,21 @@ impl BackgroundScannerState {
     }
 
     async fn insert_entry(&mut self, entry: Entry, fs: &dyn Fs, watcher: &dyn Watcher) -> Entry {
+        if let Some(existing_entry) = self.snapshot.entry_for_path(&entry.path) {
+            self.unindex_entry_by_inode(existing_entry.inode, existing_entry.id);
+        }
         let entry = self.snapshot.insert_entry(entry, fs).await;
+        self.index_entry_by_inode(entry.inode, entry.id);
         if entry.path.file_name() == Some(&DOT_GIT) {
             self.insert_git_repository(entry.path.clone(), fs, watcher)
                 .await;
         }
 
         #[cfg(feature = "test-support")]
-        self.snapshot.check_invariants(false);
+        {
+            self.snapshot.check_invariants(false);
+            self.check_inode_index();
+        }
 
         entry
     }
@@ -3457,6 +3531,7 @@ impl BackgroundScannerState {
         entries: impl IntoIterator<Item = Entry>,
         ignore: Option<Arc<Gitignore>>,
     ) {
+        let entries = entries.into_iter().collect::<Vec<_>>();
         let mut parent_entry = if let Some(parent_entry) = self
             .snapshot
             .entries_by_path
@@ -3491,7 +3566,19 @@ impl BackgroundScannerState {
 
         let parent_entry_id = parent_entry.id;
         self.scanned_dirs.insert(parent_entry_id);
-        let mut entries_by_path_edits = vec![Edit::Insert(parent_entry)];
+
+        if let Some(existing_parent) = self.snapshot.entry_for_path(&parent_path) {
+            self.unindex_entry_by_inode(existing_parent.inode, existing_parent.id);
+        }
+        let mut indexed_entries = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if let Some(existing_entry) = self.snapshot.entry_for_path(&entry.path) {
+                self.unindex_entry_by_inode(existing_entry.inode, existing_entry.id);
+            }
+            indexed_entries.push((entry.inode, entry.id));
+        }
+
+        let mut entries_by_path_edits = vec![Edit::Insert(parent_entry.clone())];
         let mut entries_by_id_edits = Vec::new();
 
         for entry in entries {
@@ -3508,12 +3595,20 @@ impl BackgroundScannerState {
             .edit(entries_by_path_edits, ());
         self.snapshot.entries_by_id.edit(entries_by_id_edits, ());
 
+        self.index_entry_by_inode(parent_entry.inode, parent_entry.id);
+        for (inode, entry_id) in indexed_entries {
+            self.index_entry_by_inode(inode, entry_id);
+        }
+
         if let Err(ix) = self.changed_paths.binary_search(&parent_path) {
             self.changed_paths.insert(ix, parent_path.clone());
         }
 
         #[cfg(feature = "test-support")]
-        self.snapshot.check_invariants(false);
+        {
+            self.snapshot.check_invariants(false);
+            self.check_inode_index();
+        }
     }
 
     fn remove_path_from_snapshot_and_unwatch(
@@ -3595,6 +3690,7 @@ impl BackgroundScannerState {
         let mut removed_ids = Vec::with_capacity(removed_entries.summary().count);
         let mut removed_dir_abs_paths = Vec::new();
         for entry in removed_entries.cursor::<()>(()) {
+            self.unindex_entry_by_inode(entry.inode, entry.id);
             if entry.is_dir() {
                 let watch_path = self
                     .watched_dir_abs_paths_by_entry_id
@@ -3640,7 +3736,10 @@ impl BackgroundScannerState {
         }
 
         #[cfg(feature = "test-support")]
-        self.snapshot.check_invariants(false);
+        {
+            self.snapshot.check_invariants(false);
+            self.check_inode_index();
+        }
 
         removed_dir_abs_paths
     }
@@ -5834,6 +5933,12 @@ impl BackgroundScanner {
             new_entries.push(child_entry);
         }
 
+        let observed_entries = new_entries
+            .iter()
+            .map(|entry| (entry.inode, entry.mtime, entry.path.as_ref()))
+            .collect::<Vec<_>>();
+        self.drop_stale_rename_sources(&observed_entries).await;
+
         let mut state = self.state.lock().await;
         // Ids are only reused from removed entries and from children loaded
         // earlier. The initial scan has neither, so it skips the lookups.
@@ -5874,6 +5979,75 @@ impl BackgroundScanner {
         }
 
         Ok(())
+    }
+
+    async fn drop_stale_rename_sources(&self, observed_entries: &[(u64, Option<MTime>, &RelPath)]) {
+        if matches!(self.phase, BackgroundScannerPhase::InitialScan) || observed_entries.is_empty()
+        {
+            return;
+        }
+
+        let mut candidate_paths = Vec::new();
+        {
+            let state = self.state.lock().await;
+            let new_observed_entries = observed_entries
+                .iter()
+                .copied()
+                .filter(|(_, _, path)| state.snapshot.entry_for_path(path).is_none())
+                .collect::<Vec<_>>();
+            if new_observed_entries.is_empty() {
+                return;
+            }
+
+            for (inode, mtime, path) in new_observed_entries {
+                let Some(existing_ids) = state.entries_by_inode.get(&inode) else {
+                    continue;
+                };
+                for existing_id in existing_ids {
+                    let Some(existing_entry) = state.snapshot.entry_for_id(*existing_id) else {
+                        continue;
+                    };
+                    if existing_entry.path.as_ref() != path && existing_entry.mtime == mtime {
+                        candidate_paths.push(existing_entry.path.clone());
+                    }
+                }
+            }
+        }
+
+        if candidate_paths.is_empty() {
+            return;
+        }
+        candidate_paths.sort_unstable();
+        candidate_paths.dedup();
+
+        let mut stale_paths = Vec::new();
+        for path in candidate_paths {
+            let abs_path = {
+                let state = self.state.lock().await;
+                state.snapshot.absolutize(&path)
+            };
+            match self.fs.metadata(&abs_path).await {
+                Ok(None) => stale_paths.push(path),
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    log::error!("error checking rename source {abs_path:?}: {error:#}");
+                }
+            }
+        }
+
+        if stale_paths.is_empty() {
+            return;
+        }
+
+        let mut state = self.state.lock().await;
+        for path in stale_paths {
+            if state.snapshot.entry_for_path(&path).is_some() {
+                state.remove_path_from_snapshot_and_unwatch(&path, self.watcher.as_ref(), true);
+                if let Err(ix) = state.changed_paths.binary_search(&path) {
+                    state.changed_paths.insert(ix, path);
+                }
+            }
+        }
     }
 
     /// All list arguments should be sorted before calling this function
@@ -5923,6 +6097,19 @@ impl BackgroundScanner {
             } else {
                 None
             };
+
+        let observed_entries = relative_paths
+            .iter()
+            .zip(metadata.iter())
+            .filter_map(|(path, metadata)| {
+                metadata.as_ref().ok().and_then(|metadata| {
+                    metadata
+                        .as_ref()
+                        .map(|(metadata, _)| (metadata.inode, Some(metadata.mtime), path.as_ref()))
+                })
+            })
+            .collect::<Vec<_>>();
+        self.drop_stale_rename_sources(&observed_entries).await;
 
         let mut state = self.state.lock().await;
         let doing_recursive_update = scan_queue_tx.is_some();
@@ -7969,7 +8156,8 @@ mod tests {
         BackgroundScanner, BackgroundScannerPhase, BackgroundScannerState, IgnoreStack,
         NullWatcher, RemovedEntries, STREAM_BLOCK_BYTES, ScanRequest, ScanState,
         UpdateIgnoreStatusJob, Worktree, alternate_source_common_dir,
-        discover_delta_source_common_dir, discover_root_repo_common_dir, is_dot_git,
+        discover_delta_source_common_dir, discover_root_repo_common_dir,
+        entries_by_inode_for_snapshot, is_dot_git,
         source_common_dir_after_failed_discovery, stream_utf8_into_rope, watch_delta_source_inputs,
     };
     use collections::{HashMap, HashSet};
@@ -8071,10 +8259,12 @@ mod tests {
         let scanner = tree.update(cx, |tree, cx| {
             let tree = tree.as_local_mut().unwrap();
             tree._background_scanner_tasks.clear();
+            let snapshot = tree.snapshot.clone();
+            let entries_by_inode = entries_by_inode_for_snapshot(&snapshot);
             BackgroundScanner {
                 state: Arc::new(async_lock::Mutex::new(BackgroundScannerState {
-                    snapshot: tree.snapshot.clone(),
-                    prev_snapshot: tree.snapshot.snapshot.clone(),
+                    prev_snapshot: snapshot.snapshot.clone(),
+                    snapshot,
                     symlink_paths_by_target: HashMap::default(),
                     scanned_dirs: HashSet::default(),
                     watched_dir_abs_paths_by_entry_id: HashMap::default(),
@@ -8083,6 +8273,7 @@ mod tests {
                     removed_entries: RemovedEntries::default(),
                     changed_paths: Vec::new(),
                     scanning_enabled: true,
+                    entries_by_inode,
                 })),
                 fs,
                 fs_case_sensitive: tree.fs_case_sensitive,
