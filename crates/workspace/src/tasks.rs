@@ -130,19 +130,33 @@ impl Workspace {
             });
         }
 
-        if self.terminal_provider.is_some() {
+        if self.terminal_provider.is_some() || self.test_runner_provider.is_some() {
             let task = cx.spawn_in(window, async move |workspace, cx| {
                 Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
 
-                let spawn_task = workspace.update_in(cx, |workspace, window, cx| {
+                let test_runner_task = workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace
+                            .test_runner_provider
+                            .as_ref()
+                            .and_then(|provider| provider.try_run(&spawn_in_terminal, window, cx))
+                    })
+                    .ok()
+                    .flatten();
+                let spawn_task = test_runner_task.or_else(|| {
                     workspace
-                        .terminal_provider
-                        .as_ref()
-                        .map(|terminal_provider| {
-                            terminal_provider.spawn(spawn_in_terminal, window, cx)
+                        .update_in(cx, |workspace, window, cx| {
+                            workspace
+                                .terminal_provider
+                                .as_ref()
+                                .map(|terminal_provider| {
+                                    terminal_provider.spawn(spawn_in_terminal, window, cx)
+                                })
                         })
+                        .ok()
+                        .flatten()
                 });
-                if let Some(spawn_task) = spawn_task.ok().flatten() {
+                if let Some(spawn_task) = spawn_task {
                     let res = cx.background_spawn(spawn_task).await;
                     let result = match res {
                         Some(Ok(status)) => {

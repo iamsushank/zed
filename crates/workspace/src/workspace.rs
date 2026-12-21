@@ -336,6 +336,15 @@ pub trait TerminalProvider {
     ) -> Task<Option<Result<ExitStatus>>>;
 }
 
+pub trait TestRunnerProvider {
+    fn try_run(
+        &self,
+        task: &SpawnInTerminal,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Task<Option<Result<ExitStatus>>>>;
+}
+
 pub trait DebuggerProvider {
     // `active_buffer` is used to resolve build task's name against language-specific tasks.
     fn start_session(
@@ -1764,6 +1773,7 @@ pub struct Workspace {
     on_prompt_for_open_path: Option<PromptForOpenPath>,
     terminal_provider: Option<Box<dyn TerminalProvider>>,
     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
+    test_runner_provider: Option<Arc<dyn TestRunnerProvider>>,
     serializable_items_tx: UnboundedSender<Box<dyn SerializableItemHandle>>,
     _items_serializer: Task<Result<()>>,
     session_id: Option<String>,
@@ -2293,6 +2303,7 @@ impl Workspace {
             on_prompt_for_open_path: None,
             terminal_provider: None,
             debugger_provider: None,
+            test_runner_provider: None,
             serializable_items_tx,
             _items_serializer,
             session_id: Some(session_id),
@@ -3617,6 +3628,10 @@ impl Workspace {
 
     pub fn set_debugger_provider(&mut self, provider: impl DebuggerProvider + 'static) {
         self.debugger_provider = Some(Arc::new(provider));
+    }
+
+    pub fn set_test_runner_provider(&mut self, provider: impl TestRunnerProvider + 'static) {
+        self.test_runner_provider = Some(Arc::new(provider));
     }
 
     pub fn set_open_in_dev_container(&mut self, value: bool) {

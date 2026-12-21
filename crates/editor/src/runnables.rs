@@ -128,7 +128,7 @@ impl RunnableData {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RunnableTaskStatus {
+pub enum RunnableTaskStatus {
     Running,
     Passed,
     Failed,
@@ -452,6 +452,45 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.runnables.clear_task_status((buffer_id, buffer_row));
+        cx.notify();
+    }
+
+    pub fn apply_test_statuses_by_name(
+        &mut self,
+        statuses: &HashMap<String, RunnableTaskStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        if statuses.is_empty() {
+            return;
+        }
+        let multi_buffer = self.buffer.read(cx);
+        let mut updates = Vec::new();
+        for (buffer_id, (_, rows)) in &self.runnables.runnables {
+            let Some(buffer) = multi_buffer.buffer(*buffer_id) else {
+                continue;
+            };
+            let snapshot = buffer.read(cx).snapshot();
+            for row in rows.keys() {
+                let line_start = text::Point::new(*row, 0);
+                if line_start.row > snapshot.max_point().row {
+                    continue;
+                }
+                let line_len = snapshot.line_len(line_start.row);
+                let line_end = text::Point::new(*row, line_len);
+                let line_text: String = snapshot.text_for_range(line_start..line_end).collect();
+                if let Some(name) = extract_test_fn_name(&line_text)
+                    && let Some(status) = statuses.get(name)
+                {
+                    updates.push((*buffer_id, *row, *status));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for (buffer_id, row, status) in updates {
+            self.runnables.set_task_status((buffer_id, row), status);
+        }
         cx.notify();
     }
 
@@ -867,6 +906,29 @@ impl Editor {
         let tasks = Arc::new(tasks.to_owned());
         Some((buffer, row, tasks))
     }
+}
+
+fn extract_test_fn_name(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("func ") {
+        let end = rest.find(|ch: char| !ch.is_alphanumeric() && ch != '_')?;
+        let name = &rest[..end];
+        if !name.is_empty() && rest[end..].trim_start().starts_with('(') {
+            return Some(name);
+        }
+    }
+    let rust_rest = trimmed
+        .strip_prefix("pub fn ")
+        .or_else(|| trimmed.strip_prefix("async fn "))
+        .or_else(|| trimmed.strip_prefix("fn "));
+    if let Some(rest) = rust_rest {
+        let end = rest.find(|ch: char| !ch.is_alphanumeric() && ch != '_')?;
+        let name = &rest[..end];
+        if !name.is_empty() && rest[end..].trim_start().starts_with('(') {
+            return Some(name);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1586,5 +1648,22 @@ mod tests {
             ],
             "shell runnable should preserve program args"
         );
+    }
+
+    #[test]
+    fn extracts_go_and_rust_test_function_names() {
+        assert_eq!(
+            super::extract_test_fn_name("func TestAdd(t *testing.T) {"),
+            Some("TestAdd")
+        );
+        assert_eq!(
+            super::extract_test_fn_name("    fn my_test() {"),
+            Some("my_test")
+        );
+        assert_eq!(
+            super::extract_test_fn_name("    async fn my_async_test() {"),
+            Some("my_async_test")
+        );
+        assert_eq!(super::extract_test_fn_name("let x = 1;"), None);
     }
 }
