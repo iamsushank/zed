@@ -2,11 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use collections::{HashMap, HashSet};
+use editor::{Editor, EditorElement, EditorStyle};
 use fs::Fs;
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
-    Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
+    FontStyle, FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    SharedString, Styled, Subscription, Task, TextStyle, WeakEntity, Window, actions, div, px,
+    relative,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::Project;
@@ -1681,7 +1683,7 @@ impl EditConfigurationsDialog {
         &self,
         field: &Entity<InputField>,
         error: Option<SharedString>,
-        _mono: bool,
+        mono: bool,
         window: &mut Window,
         cx: &App,
     ) -> impl IntoElement {
@@ -1713,7 +1715,12 @@ impl EditConfigurationsDialog {
                     .bg(colors.element_background)
                     .border_1()
                     .border_color(border_color)
-                    .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(render_styled_editor(&editor, mono, window, cx)),
+                    ),
             )
             .when_some(error, |this, err| {
                 this.child(
@@ -2201,19 +2208,21 @@ impl EditConfigurationsDialog {
                                                                     .w(px(180.))
                                                                     .flex_none()
                                                                     .min_w_0()
-                                                                    .child(
-                                                                        row.key
-                                                                            .read(cx)
-                                                                            .editor()
-                                                                            .render(window, cx),
-                                                                    ),
+                                                                    .child(render_styled_editor(
+                                                                        row.key.read(cx).editor(),
+                                                                        true,
+                                                                        window,
+                                                                        cx,
+                                                                    )),
                                                             )
                                                             .child(
                                                                 div().flex_1().min_w_0().child(
-                                                                    row.value
-                                                                        .read(cx)
-                                                                        .editor()
-                                                                        .render(window, cx),
+                                                                    render_styled_editor(
+                                                                        row.value.read(cx).editor(),
+                                                                        true,
+                                                                        window,
+                                                                        cx,
+                                                                    ),
                                                                 ),
                                                             )
                                                     },
@@ -2304,6 +2313,11 @@ impl EditConfigurationsDialog {
                                                         .gap(px(8.))
                                                         .items_center()
                                                         .text_size(px(13.))
+                                                        .font(
+                                                            theme::theme_settings(cx)
+                                                                .buffer_font(cx)
+                                                                .clone(),
+                                                        )
                                                         .text_color(fg_subtle)
                                                         .when(overridden, |this| {
                                                             this.line_through()
@@ -2965,6 +2979,7 @@ impl EditConfigurationsDialog {
                     .child(
                         div()
                             .w_full()
+                            .font(theme::theme_settings(cx).buffer_font(cx).clone())
                             .text_size(px(12.))
                             .text_color(fg_strong)
                             .child(if preview.is_empty() { "—" } else { preview.as_str() }.to_string()),
@@ -3494,6 +3509,45 @@ fn parse_env(text: &str) -> Vec<(String, String)> {
         result.push((key, value));
     }
     result
+}
+
+/// Renders an `InputField`'s underlying editor using OpenIDEA's font tokens:
+/// plain fields use the UI font at 13px; mono fields use the buffer/mono font at 13px.
+fn render_styled_editor(
+    erased: &Arc<dyn ui_input::ErasedEditor>,
+    mono: bool,
+    window: &mut Window,
+    cx: &App,
+) -> gpui::AnyElement {
+    let Some(editor_entity) = erased.as_any().downcast_ref::<Entity<Editor>>() else {
+        return erased.render(window, cx);
+    };
+    let settings = theme::theme_settings(cx);
+    let font = if mono {
+        settings.buffer_font(cx)
+    } else {
+        settings.ui_font(cx)
+    };
+    let colors = cx.theme().colors();
+    let text_style = TextStyle {
+        font_family: font.family.clone(),
+        font_features: font.features.clone(),
+        font_fallbacks: font.fallbacks.clone(),
+        font_size: px(13.).into(),
+        font_weight: font.weight,
+        font_style: FontStyle::Normal,
+        line_height: relative(1.2),
+        color: colors.text,
+        ..Default::default()
+    };
+    let editor_style = EditorStyle {
+        background: colors.ghost_element_background,
+        local_player: cx.theme().players().local(),
+        syntax: cx.theme().syntax().clone(),
+        text: text_style,
+        ..Default::default()
+    };
+    EditorElement::new(editor_entity, editor_style).into_any_element()
 }
 
 fn command_line_preview(config: &RunConfiguration) -> String {
