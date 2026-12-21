@@ -13,8 +13,8 @@ use project::Project;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Color, ElevationIndex,
-    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleState, Tooltip,
-    h_flex, prelude::*, v_flex,
+    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleButtonGroup,
+    ToggleButtonGroupStyle, ToggleButtonSimple, ToggleState, Tooltip, h_flex, prelude::*, v_flex,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
@@ -428,8 +428,20 @@ impl EditConfigurationsDialog {
             ),
             _ => (String::new(), String::new(), String::new()),
         };
-        let go_target = new_input(window, cx, "e.g. ./cmd/server or main.go", 3, &go_target_val);
-        let go_program_args = new_input(window, cx, "Arguments passed to program", 4, &go_prog_args_val);
+        let go_target = new_input(
+            window,
+            cx,
+            "e.g. ./cmd/server or main.go",
+            3,
+            &go_target_val,
+        );
+        let go_program_args = new_input(
+            window,
+            cx,
+            "Arguments passed to program",
+            4,
+            &go_prog_args_val,
+        );
         let go_tool_args = new_input(window, cx, "e.g. -race -tags dev", 5, &go_tool_args_val);
 
         let (go_test_target_val, go_test_pattern_val, go_test_extra_val) = match &config.kind {
@@ -456,7 +468,13 @@ impl EditConfigurationsDialog {
         };
         let cargo_custom_subcommand =
             new_input(window, cx, "e.g. clippy or doc", 3, &cargo_custom_val);
-        let cargo_args = new_input(window, cx, "e.g. --release --all-targets", 4, &cargo_args_val);
+        let cargo_args = new_input(
+            window,
+            cx,
+            "e.g. --release --all-targets",
+            4,
+            &cargo_args_val,
+        );
 
         let (shell_script_val, shell_interp_val, shell_args_val) = match &config.kind {
             RunConfigurationKind::ShellScript(shell) => (
@@ -466,7 +484,13 @@ impl EditConfigurationsDialog {
             ),
             _ => (String::new(), String::new(), String::new()),
         };
-        let shell_script = new_input(window, cx, "echo hello or ./script.sh", 3, &shell_script_val);
+        let shell_script = new_input(
+            window,
+            cx,
+            "echo hello or ./script.sh",
+            3,
+            &shell_script_val,
+        );
         let shell_interpreter = new_input(window, cx, "/bin/sh", 4, &shell_interp_val);
         let shell_args = new_input(window, cx, "Script arguments", 5, &shell_args_val);
 
@@ -1061,12 +1085,7 @@ impl EditConfigurationsDialog {
         }
     }
 
-    fn select_previous(
-        &mut self,
-        _: &SelectPrevious,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = &mut self.add_popup {
             popup.selected_index = popup.selected_index.saturating_sub(1);
             cx.notify();
@@ -1380,9 +1399,11 @@ impl EditConfigurationsDialog {
                             )
                             .icon_size(IconSize::Small)
                             .tooltip(Tooltip::text("Remove variable"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_env_row(index, window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.remove_env_row(index, window, cx);
+                                },
+                            )),
                         ),
                     )
             }))
@@ -1415,131 +1436,115 @@ impl EditConfigurationsDialog {
         match &config.kind {
             RunConfigurationKind::GoBuild(go) => {
                 let current_kind = go.run_kind;
+                let dialog = cx.weak_entity();
                 container = container
                     .child(
                         self.render_form_row(
                             "Run kind:",
-                            h_flex().gap_1p5().children(GoRunKind::ALL.iter().map(
-                                |&run_kind| {
-                                    let selected = current_kind == run_kind;
-                                    Button::new(
-                                        SharedString::from(format!(
-                                            "go-run-kind-{}",
-                                            run_kind.label()
-                                        )),
-                                        run_kind.label(),
-                                    )
-                                    .size(ButtonSize::Compact)
-                                    .style(if selected {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Outlined
-                                    })
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        if let Some(RunConfigurationKind::GoBuild(go)) =
-                                            this.selected_config_mut().map(|c| &mut c.kind)
-                                        {
-                                            go.run_kind = run_kind;
-                                        }
-                                        cx.notify();
-                                    }))
-                                },
-                            )),
+                            ToggleButtonGroup::single_row(
+                                "go-run-kind",
+                                [
+                                    go_run_kind_button(GoRunKind::Package, dialog.clone()),
+                                    go_run_kind_button(GoRunKind::File, dialog.clone()),
+                                    go_run_kind_button(GoRunKind::Directory, dialog),
+                                ],
+                            )
+                            .selected_index(
+                                GoRunKind::ALL
+                                    .iter()
+                                    .position(|kind| *kind == current_kind)
+                                    .unwrap_or(0),
+                            )
+                            .style(ToggleButtonGroupStyle::Outlined)
+                            .auto_width(),
                         ),
                     )
                     .child(self.render_form_row("Package path / file:", editors.go_target.clone()))
                     .child(
                         self.render_form_row("Program arguments:", editors.go_program_args.clone()),
                     )
-                    .child(self.render_form_row("Go tool arguments:", editors.go_tool_args.clone()));
+                    .child(
+                        self.render_form_row("Go tool arguments:", editors.go_tool_args.clone()),
+                    );
             }
             RunConfigurationKind::GoTest(go_test) => {
                 let current_kind = go_test.test_kind;
+                let dialog = cx.weak_entity();
                 container = container
                     .child(
                         self.render_form_row(
                             "Test kind:",
-                            h_flex().gap_1p5().children(GoTestKind::ALL.iter().map(
-                                |&test_kind| {
-                                    let selected = current_kind == test_kind;
-                                    Button::new(
-                                        SharedString::from(format!(
-                                            "go-test-kind-{}",
-                                            test_kind.label()
-                                        )),
-                                        test_kind.label(),
-                                    )
-                                    .size(ButtonSize::Compact)
-                                    .style(if selected {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Outlined
-                                    })
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        if let Some(RunConfigurationKind::GoTest(go_test)) =
-                                            this.selected_config_mut().map(|c| &mut c.kind)
-                                        {
-                                            go_test.test_kind = test_kind;
-                                        }
-                                        cx.notify();
-                                    }))
-                                },
-                            )),
+                            ToggleButtonGroup::single_row(
+                                "go-test-kind",
+                                [
+                                    go_test_kind_button(GoTestKind::Package, dialog.clone()),
+                                    go_test_kind_button(GoTestKind::Directory, dialog.clone()),
+                                    go_test_kind_button(GoTestKind::File, dialog.clone()),
+                                    go_test_kind_button(GoTestKind::Function, dialog),
+                                ],
+                            )
+                            .selected_index(
+                                GoTestKind::ALL
+                                    .iter()
+                                    .position(|kind| *kind == current_kind)
+                                    .unwrap_or(0),
+                            )
+                            .style(ToggleButtonGroupStyle::Outlined)
+                            .auto_width(),
                         ),
                     )
                     .child(self.render_form_row("Target:", editors.go_test_target.clone()))
                     .child(self.render_form_row("Pattern (-run):", editors.go_test_pattern.clone()))
                     .child(
-                        self.render_form_row("Extra arguments:", editors.go_test_extra_args.clone()),
+                        self.render_form_row(
+                            "Extra arguments:",
+                            editors.go_test_extra_args.clone(),
+                        ),
                     );
             }
             RunConfigurationKind::Cargo(cargo) => {
                 let is_custom = matches!(cargo.subcommand, CargoCommand::Custom(_));
-                let active_label = cargo.subcommand.label().to_string();
-                let options: Vec<(&'static str, CargoCommand)> = vec![
-                    ("run", CargoCommand::Run),
-                    ("test", CargoCommand::Test),
-                    ("build", CargoCommand::Build),
-                    ("check", CargoCommand::Check),
-                    ("custom", CargoCommand::Custom(String::new())),
-                ];
+                let selected_index = match &cargo.subcommand {
+                    CargoCommand::Run => 0,
+                    CargoCommand::Test => 1,
+                    CargoCommand::Build => 2,
+                    CargoCommand::Check => 3,
+                    CargoCommand::Custom(_) => 4,
+                };
+                let dialog = cx.weak_entity();
                 container = container
                     .child(
                         self.render_form_row(
                             "Command:",
-                            h_flex().gap_1p5().flex_wrap().children(options.into_iter().map(
-                                |(label, cmd)| {
-                                    let selected = active_label == label;
-                                    Button::new(
-                                        SharedString::from(format!("cargo-cmd-{label}")),
-                                        label,
-                                    )
-                                    .size(ButtonSize::Compact)
-                                    .style(if selected {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Outlined
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(RunConfigurationKind::Cargo(cargo)) =
-                                            this.selected_config_mut().map(|c| &mut c.kind)
-                                        {
-                                            cargo.subcommand = cmd.clone();
-                                        }
-                                        if let CargoCommand::Custom(val) = &cmd {
-                                            if let Some(editors) = &this.form_editors {
-                                                editors.cargo_custom_subcommand.update(
-                                                    cx,
-                                                    |field, cx| {
-                                                        field.set_text(val, window, cx);
-                                                    },
-                                                );
-                                            }
-                                        }
-                                        this.refresh_validation_and_notify(cx);
-                                    }))
-                                },
-                            )),
+                            ToggleButtonGroup::single_row(
+                                "cargo-cmd",
+                                [
+                                    cargo_command_button("run", CargoCommand::Run, dialog.clone()),
+                                    cargo_command_button(
+                                        "test",
+                                        CargoCommand::Test,
+                                        dialog.clone(),
+                                    ),
+                                    cargo_command_button(
+                                        "build",
+                                        CargoCommand::Build,
+                                        dialog.clone(),
+                                    ),
+                                    cargo_command_button(
+                                        "check",
+                                        CargoCommand::Check,
+                                        dialog.clone(),
+                                    ),
+                                    cargo_command_button(
+                                        "custom",
+                                        CargoCommand::Custom(String::new()),
+                                        dialog,
+                                    ),
+                                ],
+                            )
+                            .selected_index(selected_index)
+                            .style(ToggleButtonGroupStyle::Outlined)
+                            .auto_width(),
                         ),
                     )
                     .when(is_custom, |this| {
@@ -1556,33 +1561,26 @@ impl EditConfigurationsDialog {
                     ShellScriptMode::Text => "Script text:",
                     ShellScriptMode::File => "Script path:",
                 };
+                let dialog = cx.weak_entity();
                 container = container
                     .child(
                         self.render_form_row(
                             "Execute:",
-                            h_flex().gap_1p5().children(ShellScriptMode::ALL.iter().map(
-                                |&mode| {
-                                    let selected = current_mode == mode;
-                                    Button::new(
-                                        SharedString::from(format!("shell-mode-{}", mode.label())),
-                                        mode.label(),
-                                    )
-                                    .size(ButtonSize::Compact)
-                                    .style(if selected {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Outlined
-                                    })
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        if let Some(RunConfigurationKind::ShellScript(shell)) =
-                                            this.selected_config_mut().map(|c| &mut c.kind)
-                                        {
-                                            shell.mode = mode;
-                                        }
-                                        this.refresh_validation_and_notify(cx);
-                                    }))
-                                },
-                            )),
+                            ToggleButtonGroup::single_row(
+                                "shell-mode",
+                                [
+                                    shell_mode_button(ShellScriptMode::Text, dialog.clone()),
+                                    shell_mode_button(ShellScriptMode::File, dialog),
+                                ],
+                            )
+                            .selected_index(
+                                ShellScriptMode::ALL
+                                    .iter()
+                                    .position(|mode| *mode == current_mode)
+                                    .unwrap_or(0),
+                            )
+                            .style(ToggleButtonGroupStyle::Outlined)
+                            .auto_width(),
                         ),
                     )
                     .child(self.render_form_row(script_label, editors.shell_script.clone()))
@@ -1597,8 +1595,10 @@ impl EditConfigurationsDialog {
                         this.child(
                             self.render_form_row(
                                 "From package.json:",
-                                h_flex().gap_1p5().flex_wrap().children(scripts.into_iter().map(
-                                    |script| {
+                                h_flex()
+                                    .gap_1p5()
+                                    .flex_wrap()
+                                    .children(scripts.into_iter().map(|script| {
                                         let script_for_click = script.clone();
                                         Button::new(
                                             SharedString::from(format!("npm-script-{script}")),
@@ -1606,21 +1606,26 @@ impl EditConfigurationsDialog {
                                         )
                                         .size(ButtonSize::Compact)
                                         .style(ButtonStyle::Outlined)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if let Some(RunConfigurationKind::Npm(npm)) =
-                                                this.selected_config_mut().map(|c| &mut c.kind)
-                                            {
-                                                npm.script = script_for_click.clone();
-                                            }
-                                            if let Some(editors) = &this.form_editors {
-                                                editors.npm_script.update(cx, |field, cx| {
-                                                    field.set_text(&script_for_click, window, cx);
-                                                });
-                                            }
-                                            this.refresh_validation_and_notify(cx);
-                                        }))
-                                    },
-                                )),
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                if let Some(RunConfigurationKind::Npm(npm)) =
+                                                    this.selected_config_mut().map(|c| &mut c.kind)
+                                                {
+                                                    npm.script = script_for_click.clone();
+                                                }
+                                                if let Some(editors) = &this.form_editors {
+                                                    editors.npm_script.update(cx, |field, cx| {
+                                                        field.set_text(
+                                                            &script_for_click,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                                this.refresh_validation_and_notify(cx);
+                                            }),
+                                        )
+                                    })),
                             ),
                         )
                     })
@@ -1636,7 +1641,12 @@ impl EditConfigurationsDialog {
         container
     }
 
-    fn render_debug_summary(&self, config: &RunConfiguration, debug: &DebugConfig, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_debug_summary(
+        &self,
+        config: &RunConfiguration,
+        debug: &DebugConfig,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         v_flex()
             .id("run-config-debug-form")
             .flex_1()
@@ -1651,23 +1661,31 @@ impl EditConfigurationsDialog {
                     .pb_2()
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child(config_type_icon(RunConfigurationType::Debug, IconSize::Medium))
+                    .child(config_type_icon(
+                        RunConfigurationType::Debug,
+                        IconSize::Medium,
+                    ))
                     .child(
                         Label::new(config.name.clone())
                             .size(LabelSize::Default)
                             .weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(self.render_form_row("Adapter:", Label::new(debug.adapter.clone()).size(LabelSize::Small)))
+            .child(self.render_form_row(
+                "Adapter:",
+                Label::new(debug.adapter.clone()).size(LabelSize::Small),
+            ))
             .child(self.render_form_row(
                 "Request:",
                 Label::new(debug.request_summary.clone()).size(LabelSize::Small),
             ))
             .when_some(config.cwd.clone(), |this, cwd| {
-                this.child(self.render_form_row(
-                    "Working directory:",
-                    Label::new(cwd).size(LabelSize::Small),
-                ))
+                this.child(
+                    self.render_form_row(
+                        "Working directory:",
+                        Label::new(cwd).size(LabelSize::Small),
+                    ),
+                )
             })
             .child(
                 self.render_form_row(
@@ -1704,7 +1722,9 @@ impl EditConfigurationsDialog {
         };
 
         if let RunConfigurationKind::Debug(debug) = &config.kind {
-            return self.render_debug_summary(config, debug, cx).into_any_element();
+            return self
+                .render_debug_summary(config, debug, cx)
+                .into_any_element();
         }
 
         let Some(editors) = &self.form_editors else {
@@ -1753,16 +1773,18 @@ impl EditConfigurationsDialog {
                             )
                             .label("Store as project file")
                             .disabled(!has_project_dir && !store_as_project)
-                            .on_click(cx.listener(|this, state, _window, cx| {
-                                if let Some(cfg) = this.selected_config_mut() {
-                                    cfg.scope = if matches!(state, ToggleState::Selected) {
-                                        ConfigurationScope::Project
-                                    } else {
-                                        ConfigurationScope::Global
-                                    };
-                                }
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(
+                                |this, state, _window, cx| {
+                                    if let Some(cfg) = this.selected_config_mut() {
+                                        cfg.scope = if matches!(state, ToggleState::Selected) {
+                                            ConfigurationScope::Project
+                                        } else {
+                                            ConfigurationScope::Global
+                                        };
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             Checkbox::new(
@@ -1774,19 +1796,24 @@ impl EditConfigurationsDialog {
                                 },
                             )
                             .label("Allow multiple instances")
-                            .on_click(cx.listener(|this, state, _window, cx| {
-                                if let Some(cfg) = this.selected_config_mut() {
-                                    cfg.allow_concurrent_runs =
-                                        matches!(state, ToggleState::Selected);
-                                }
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(
+                                |this, state, _window, cx| {
+                                    if let Some(cfg) = this.selected_config_mut() {
+                                        cfg.allow_concurrent_runs =
+                                            matches!(state, ToggleState::Selected);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         ),
                 ),
             )
             .child(self.render_kind_fields(config, editors, cx))
             .child(self.render_form_row("Working directory:", editors.cwd.clone()))
-            .child(self.render_form_row("Environment variables:", self.render_env_editor(editors, cx)))
+            .child(self.render_form_row(
+                "Environment variables:",
+                self.render_env_editor(editors, cx),
+            ))
             .into_any_element()
     }
 
@@ -1804,16 +1831,14 @@ impl EditConfigurationsDialog {
             .border_color(cx.theme().colors().border_variant)
             .justify_between()
             .items_center()
-            .child(div().min_w_0().flex_1().when_some(
-                self.save_error.clone(),
-                |this, error| {
-                    this.child(
-                        Label::new(error)
-                            .size(LabelSize::Small)
-                            .color(Color::Error),
-                    )
-                },
-            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .when_some(self.save_error.clone(), |this, error| {
+                        this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                    }),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1909,11 +1934,97 @@ impl Render for EditConfigurationsDialog {
                             .child(self.render_sidebar_toolbar(cx))
                             .child(self.render_tree(cx)),
                     )
-                    .child(div().flex_1().h_full().min_w_0().child(self.render_form(cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .child(self.render_form(cx)),
+                    )
                     .when_some(add_popup, |this, popup| this.child(popup)),
             )
             .child(self.render_footer(cx))
     }
+}
+
+fn go_run_kind_button(
+    run_kind: GoRunKind,
+    dialog: WeakEntity<EditConfigurationsDialog>,
+) -> ToggleButtonSimple {
+    ToggleButtonSimple::new(run_kind.label(), move |_, _, cx| {
+        dialog
+            .update(cx, |this, cx| {
+                if let Some(RunConfigurationKind::GoBuild(go)) =
+                    this.selected_config_mut().map(|config| &mut config.kind)
+                {
+                    go.run_kind = run_kind;
+                }
+                cx.notify();
+            })
+            .log_err();
+    })
+}
+
+fn go_test_kind_button(
+    test_kind: GoTestKind,
+    dialog: WeakEntity<EditConfigurationsDialog>,
+) -> ToggleButtonSimple {
+    ToggleButtonSimple::new(test_kind.label(), move |_, _, cx| {
+        dialog
+            .update(cx, |this, cx| {
+                if let Some(RunConfigurationKind::GoTest(go_test)) =
+                    this.selected_config_mut().map(|config| &mut config.kind)
+                {
+                    go_test.test_kind = test_kind;
+                }
+                cx.notify();
+            })
+            .log_err();
+    })
+}
+
+fn cargo_command_button(
+    label: &'static str,
+    command: CargoCommand,
+    dialog: WeakEntity<EditConfigurationsDialog>,
+) -> ToggleButtonSimple {
+    ToggleButtonSimple::new(label, move |_, window, cx| {
+        dialog
+            .update(cx, |this, cx| {
+                if let Some(RunConfigurationKind::Cargo(cargo)) =
+                    this.selected_config_mut().map(|config| &mut config.kind)
+                {
+                    cargo.subcommand = command.clone();
+                }
+                if let CargoCommand::Custom(value) = &command {
+                    if let Some(editors) = &this.form_editors {
+                        editors.cargo_custom_subcommand.update(cx, |field, cx| {
+                            field.set_text(value, window, cx);
+                        });
+                    }
+                }
+                this.refresh_validation_and_notify(cx);
+            })
+            .log_err();
+    })
+}
+
+fn shell_mode_button(
+    mode: ShellScriptMode,
+    dialog: WeakEntity<EditConfigurationsDialog>,
+) -> ToggleButtonSimple {
+    ToggleButtonSimple::new(mode.label(), move |_, _, cx| {
+        dialog
+            .update(cx, |this, cx| {
+                if let Some(RunConfigurationKind::ShellScript(shell)) =
+                    this.selected_config_mut().map(|config| &mut config.kind)
+                {
+                    shell.mode = mode;
+                }
+                this.refresh_validation_and_notify(cx);
+            })
+            .log_err();
+    })
 }
 
 fn new_input(
@@ -2054,11 +2165,7 @@ mod tests {
     #[gpui::test]
     async fn add_popup_filters_and_creates_go_build_configuration(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        app_state
-            .fs
-            .as_fake()
-            .insert_tree("/root", json!({}))
-            .await;
+        app_state.fs.as_fake().insert_tree("/root", json!({})).await;
 
         let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
         let (multi_workspace, cx) =
