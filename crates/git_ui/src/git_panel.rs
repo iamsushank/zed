@@ -9360,6 +9360,24 @@ impl GitPanel {
                     .single_line(),
                 )
             })
+            .when(section == Section::Conflict && file_count > 0, |this| {
+                let ws = self.workspace.clone();
+                this.child(div().flex_1()).child(
+                    div().occlude().child(
+                        Button::new("resolve-conflicts-header-btn", "Resolve…")
+                            .label_size(LabelSize::XSmall)
+                            .color(Color::Error)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(workspace) = ws.upgrade() {
+                                    workspace.update(cx, |workspace, cx| {
+                                        merge_editor::ConflictsDialog::show(workspace, window, cx);
+                                    });
+                                }
+                            }),
+                    ),
+                )
+            })
             .on_click(move |_, window, cx| {
                 weak.update(cx, |this, cx| {
                     this.toggle_section_collapsed(section, window, cx);
