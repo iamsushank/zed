@@ -41361,6 +41361,98 @@ async fn test_rename_with_duplicate_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_rename_preview_does_not_mutate_until_applied(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let capabilities = lsp::ServerCapabilities {
+        rename_provider: Some(lsp::OneOf::Right(lsp::RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        ..Default::default()
+    };
+    let mut cx = EditorLspTestContext::new_rust(capabilities, cx).await;
+
+    cx.set_state(indoc! {"
+        struct Fˇoo {}
+        fn make() -> Foo { Foo {} }
+    "});
+
+    let mut rename_handler =
+        cx.set_request_handler::<lsp::request::Rename, _, _>(move |url, params, _| async move {
+            assert_eq!(params.new_name, "Bar");
+            Ok(Some(lsp::WorkspaceEdit::new(
+                std::collections::HashMap::from_iter([(
+                    url,
+                    vec![
+                        lsp::TextEdit {
+                            range: lsp::Range::new(
+                                lsp::Position::new(0, 7),
+                                lsp::Position::new(0, 10),
+                            ),
+                            new_text: "Bar".to_string(),
+                        },
+                        lsp::TextEdit {
+                            range: lsp::Range::new(
+                                lsp::Position::new(1, 13),
+                                lsp::Position::new(1, 16),
+                            ),
+                            new_text: "Bar".to_string(),
+                        },
+                        lsp::TextEdit {
+                            range: lsp::Range::new(
+                                lsp::Position::new(1, 19),
+                                lsp::Position::new(1, 22),
+                            ),
+                            new_text: "Bar".to_string(),
+                        },
+                    ],
+                )]),
+            )))
+        });
+
+    let (buffer, project) = cx.update_editor(|editor, _, cx| {
+        (
+            editor.buffer().read(cx).as_singleton().unwrap(),
+            editor.project().unwrap().clone(),
+        )
+    });
+    let position = text::PointUtf16::new(0, 8);
+    let preview_task = cx.update_editor(|_, _, cx| {
+        project.update(cx, |project, cx| {
+            project.preview_rename(buffer.clone(), position, "Bar".to_string(), None, cx)
+        })
+    });
+    rename_handler.next().await.unwrap();
+    let (edit, server_id) = preview_task
+        .await
+        .expect("preview_rename failed")
+        .expect("expected workspace edit");
+
+    // Buffer must remain unchanged after preview.
+    cx.assert_editor_state(indoc! {"
+        struct Fˇoo {}
+        fn make() -> Foo { Foo {} }
+    "});
+
+    let summary = crate::rename_dialog::RenamePreviewSummary::from_workspace_edit(&edit);
+    assert_eq!(summary.files.len(), 1);
+    assert_eq!(summary.total_edits(), 3);
+
+    // Applying the previewed edit updates all occurrences.
+    let apply_task = cx.update_editor(|_, _, cx| {
+        project.update(cx, |project, cx| {
+            project.apply_workspace_edit(edit, server_id, true, cx)
+        })
+    });
+    apply_task.await.expect("apply_workspace_edit failed");
+    cx.run_until_parked();
+    cx.assert_editor_state(indoc! {"
+        struct Barˇ {}
+        fn make() -> Bar { Bar {} }
+    "});
+}
+
+#[gpui::test]
 async fn test_rename_with_out_of_order_document_highlights(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let capabilities = lsp::ServerCapabilities {
