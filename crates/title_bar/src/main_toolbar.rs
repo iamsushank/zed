@@ -193,7 +193,11 @@ impl TitleBar {
             .is_some_and(|panel| !panel.read(cx).running_task_terminals(cx).is_empty())
     }
 
-    fn run_current_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_current_configuration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -301,7 +305,11 @@ impl TitleBar {
         });
     }
 
-    fn debug_current_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn debug_current_configuration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -491,9 +499,10 @@ impl TitleBar {
                                 run_configurations::open_edit_configurations(
                                     workspace, selected, window, cx,
                                 );
-                                if let Some(dialog) =
-                                    workspace.active_modal::<run_configurations::EditConfigurationsDialog>(cx)
-                                {
+                                if let Some(dialog) = workspace
+                                    .active_modal::<run_configurations::EditConfigurationsDialog>(
+                                    cx,
+                                ) {
                                     dialog.update(cx, |dialog, _| {
                                         dialog.set_on_saved_selection(move |chosen, cx| {
                                             if let Some(chosen) = chosen {
@@ -626,7 +635,11 @@ fn group_configurations(
     order.sort_by_key(|config_type| config_type.sort_order());
     order
         .into_iter()
-        .filter_map(|config_type| groups.remove(&config_type).map(|items| (config_type, items)))
+        .filter_map(|config_type| {
+            groups
+                .remove(&config_type)
+                .map(|items| (config_type, items))
+        })
         .collect()
 }
 
@@ -644,8 +657,14 @@ mod tests {
             SharedString::from("Debug Server"),
         ];
         let mut types = collections::HashMap::default();
-        types.insert(SharedString::from("Make All"), RunConfigurationType::Generic);
-        types.insert(SharedString::from("Cargo Test"), RunConfigurationType::Cargo);
+        types.insert(
+            SharedString::from("Make All"),
+            RunConfigurationType::Generic,
+        );
+        types.insert(
+            SharedString::from("Cargo Test"),
+            RunConfigurationType::Cargo,
+        );
         types.insert(
             SharedString::from("Run Server"),
             RunConfigurationType::GoBuild,

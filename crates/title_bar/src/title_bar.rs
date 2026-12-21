@@ -86,6 +86,16 @@ actions!(
     ]
 );
 
+actions!(
+    title_bar,
+    [
+        /// Runs the configuration selected in the main toolbar.
+        RunSelectedConfiguration,
+        /// Debugs the configuration selected in the main toolbar.
+        DebugSelectedConfiguration,
+    ]
+);
+
 pub fn init(cx: &mut App) {
     platform_title_bar::PlatformTitleBar::init(cx);
 
@@ -123,6 +133,38 @@ pub fn init(cx: &mut App) {
                 titlebar.update(cx, |titlebar, cx| {
                     titlebar.toggle_update_simulation(cx);
                 });
+            }
+        });
+
+        workspace.register_action(|workspace, _: &RunSelectedConfiguration, window, cx| {
+            if let Some(titlebar) = workspace
+                .titlebar_item()
+                .and_then(|item| item.downcast::<TitleBar>().ok())
+            {
+                titlebar.update(cx, |titlebar, cx| {
+                    titlebar.run_current_configuration(window, cx);
+                });
+            } else {
+                window.dispatch_action(
+                    zed_actions::Spawn::ViaModal {
+                        reveal_target: None,
+                    }
+                    .boxed_clone(),
+                    cx,
+                );
+            }
+        });
+
+        workspace.register_action(|workspace, _: &DebugSelectedConfiguration, window, cx| {
+            if let Some(titlebar) = workspace
+                .titlebar_item()
+                .and_then(|item| item.downcast::<TitleBar>().ok())
+            {
+                titlebar.update(cx, |titlebar, cx| {
+                    titlebar.debug_current_configuration(window, cx);
+                });
+            } else if let Some(action) = cx.build_action("debugger::Start", None).log_err() {
+                window.dispatch_action(action, cx);
             }
         });
 
@@ -231,7 +273,8 @@ pub struct TitleBar {
     _diagnostics_subscription: Option<gpui::Subscription>,
     run_configurations: Vec<SharedString>,
     run_configuration_display_labels: collections::HashMap<SharedString, SharedString>,
-    run_configuration_types: collections::HashMap<SharedString, run_configurations::RunConfigurationType>,
+    run_configuration_types:
+        collections::HashMap<SharedString, run_configurations::RunConfigurationType>,
     current_run_configuration: Option<SharedString>,
     build_task_label: Option<SharedString>,
     run_configuration_refresh: Task<anyhow::Result<()>>,

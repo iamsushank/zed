@@ -281,6 +281,19 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action(
+                    "Run Selected Configuration",
+                    title_bar::RunSelectedConfiguration,
+                ),
+                MenuItem::action(
+                    "Debug Selected Configuration",
+                    title_bar::DebugSelectedConfiguration,
+                ),
+                MenuItem::action(
+                    "Edit Configurations…",
+                    run_configurations::EditConfigurations,
+                ),
+                MenuItem::separator(),
+                MenuItem::action(
                     "Spawn Task",
                     zed_actions::Spawn::ViaModal {
                         reveal_target: None,
