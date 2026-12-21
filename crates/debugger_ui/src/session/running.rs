@@ -1854,31 +1854,77 @@ impl RunningState {
     }
 
     pub fn rerun_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((scenario, context)) = self.scenario.take().zip(self.scenario_context.take())
-            && scenario.build.is_some()
-        {
-            let DebugScenarioContext {
-                task_context,
-                active_buffer,
-                worktree_id,
-            } = context;
-            let active_buffer = active_buffer.and_then(|buffer| buffer.upgrade());
+        let terminated = self.session().read(cx).is_terminated();
+        let should_relaunch = terminated
+            || self
+                .scenario
+                .as_ref()
+                .is_some_and(|scenario| scenario.build.is_some());
 
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    workspace.start_debug_session(
-                        scenario,
-                        task_context,
-                        active_buffer,
-                        worktree_id,
-                        window,
-                        cx,
-                    )
-                })
-                .ok();
-        } else {
-            self.restart_session(cx);
+        if should_relaunch {
+            if let Some(scenario) = self.scenario.clone()
+                && let Some(context) = self.scenario_context.clone()
+            {
+                self.start_scenario(scenario, context, window, cx);
+                return;
+            }
+            if terminated && self.rerun_last_scheduled_scenario(window, cx) {
+                return;
+            }
         }
+
+        self.restart_session(cx);
+    }
+
+    fn start_scenario(
+        &self,
+        scenario: DebugScenario,
+        context: DebugScenarioContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DebugScenarioContext {
+            task_context,
+            active_buffer,
+            worktree_id,
+        } = context;
+        let active_buffer = active_buffer.and_then(|buffer| buffer.upgrade());
+
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.start_debug_session(
+                    scenario,
+                    task_context,
+                    active_buffer,
+                    worktree_id,
+                    window,
+                    cx,
+                )
+            })
+            .ok();
+    }
+
+    fn rerun_last_scheduled_scenario(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return false;
+        };
+        let Some(task_inventory) = workspace
+            .read(cx)
+            .project()
+            .read(cx)
+            .task_store()
+            .read(cx)
+            .task_inventory()
+            .cloned()
+        else {
+            return false;
+        };
+        let Some((scenario, context)) = task_inventory.read(cx).last_scheduled_scenario().cloned()
+        else {
+            return false;
+        };
+        self.start_scenario(scenario, context, window, cx);
+        true
     }
 
     pub fn restart_session(&self, cx: &mut Context<Self>) {

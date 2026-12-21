@@ -247,16 +247,14 @@ impl DebugPanel {
                 let definition = debug_session
                     .update_in(cx, |debug_session, window, cx| {
                         debug_session.running_state().update(cx, |running, cx| {
-                            if scenario.build.is_some() {
-                                running.scenario = Some(scenario.clone());
-                                running.scenario_context = Some(DebugScenarioContext {
-                                    active_buffer: active_buffer
-                                        .as_ref()
-                                        .map(|entity| entity.downgrade()),
-                                    task_context: task_context.clone(),
-                                    worktree_id,
-                                });
-                            };
+                            running.scenario = Some(scenario.clone());
+                            running.scenario_context = Some(DebugScenarioContext {
+                                active_buffer: active_buffer
+                                    .as_ref()
+                                    .map(|entity| entity.downgrade()),
+                                task_context: task_context.clone(),
+                                worktree_id,
+                            });
                             running.resolve_scenario(
                                 scenario,
                                 task_context,

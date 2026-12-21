@@ -3075,3 +3075,64 @@ async fn test_set_breakpoint_properties_preserves_breakpoint_when_cleared(
     assert_eq!(bps[0].message, None);
     assert_eq!(bps[0].hit_condition, None);
 }
+
+#[gpui::test]
+async fn test_rerun_starts_a_new_session_after_termination(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({
+            "main.rs": "fn main() {}",
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+    let _subscription = project::debugger::test::intercept_debug_sessions(cx, |_| {});
+    let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
+    let original_session_id = session.read_with(cx, |session, _| session.session_id());
+
+    let shutdown_session = project.update(cx, |project, cx| {
+        project.dap_store().update(cx, |dap_store, cx| {
+            dap_store.shutdown_session(original_session_id, cx)
+        })
+    });
+    shutdown_session.await.unwrap();
+    cx.run_until_parked();
+
+    session.read_with(cx, |session, _| {
+        assert!(session.is_terminated());
+    });
+
+    workspace
+        .update(cx, |workspace, window, cx| {
+            let debug_panel = workspace.panel::<DebugPanel>(cx).unwrap();
+            let running_state = debug_panel
+                .read(cx)
+                .active_session()
+                .unwrap()
+                .read(cx)
+                .running_state()
+                .clone();
+            running_state.update(cx, |running_state, cx| {
+                running_state.rerun_session(window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let new_session = active_debug_session_panel(workspace, cx)
+        .update(cx, |debug_session, cx| debug_session.session(cx));
+    new_session.read_with(cx, |session, _| {
+        assert_ne!(session.session_id(), original_session_id);
+        assert!(!session.is_terminated());
+    });
+}
