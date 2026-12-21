@@ -1,5 +1,12 @@
 [
   {
+    "context": "MergeEditor || MergeEditorDiff",
+    "bindings": {
+      "f7": "merge_editor::NextDifference",
+      "shift-f7": "merge_editor::PreviousDifference",
+    },
+  },
+  {
     "context": "Editor && showing_completions",
     "use_key_equivalents": true,
     "bindings": {
