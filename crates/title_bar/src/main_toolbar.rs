@@ -573,6 +573,8 @@ impl TitleBar {
         let has_running_task = self.has_running_task(cx);
 
         h_flex()
+            .id("main-toolbar")
+            .debug_selector(|| "main-toolbar".into())
             .gap_0p5()
             .child(
                 IconButton::new("main-toolbar-build", IconName::ToolHammer)

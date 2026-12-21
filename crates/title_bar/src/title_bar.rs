@@ -296,6 +296,14 @@ impl Render for TitleBar {
             }
         }
 
+        if self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).shows_welcome_window(cx))
+        {
+            return self.render_welcome_title_bar(window, cx);
+        }
+
         let title_bar_settings = *TitleBarSettings::get_global(cx);
         let button_layout = title_bar_settings.button_layout;
         let is_git_enabled = ProjectSettings::get_global(cx).git.enabled.status;
@@ -523,6 +531,54 @@ impl Render for TitleBar {
 }
 
 impl TitleBar {
+    fn render_welcome_title_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title_bar_settings = *TitleBarSettings::get_global(cx);
+        let button_layout = title_bar_settings.button_layout;
+        let show_menus = show_menus(cx);
+        let title = h_flex()
+            .id("welcome-window-title")
+            .debug_selector(|| "welcome-window-title".into())
+            .w_full()
+            .h_full()
+            .justify_center()
+            .child(Label::new("Welcome to One IDE").size(LabelSize::Small))
+            .into_any_element();
+
+        if show_menus {
+            self.platform_titlebar.update(cx, |this, _| {
+                this.set_button_layout(button_layout);
+                this.set_children(Vec::<AnyElement>::new());
+            });
+
+            let height = TitleBarSettings::height(window, cx);
+            let title_bar_color = self.platform_titlebar.update(cx, |platform_titlebar, cx| {
+                platform_titlebar.title_bar_color(window, cx)
+            });
+
+            v_flex()
+                .w_full()
+                .child(self.platform_titlebar.clone().into_any_element())
+                .child(
+                    h_flex()
+                        .bg(title_bar_color)
+                        .h(height)
+                        .w_full()
+                        .child(title),
+                )
+                .into_any_element()
+        } else {
+            self.platform_titlebar.update(cx, |this, _| {
+                this.set_button_layout(button_layout);
+                this.set_children([title]);
+            });
+            self.platform_titlebar.clone().into_any_element()
+        }
+    }
+
     pub fn new(
         id: impl Into<ElementId>,
         workspace: &Workspace,
@@ -1727,6 +1783,57 @@ mod tests {
         left: false,
         right: false,
     };
+
+    #[gpui::test]
+    async fn test_welcome_window_hides_main_toolbar_until_worktree_added(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut settings = SettingsStore::test(cx);
+            settings.update_user_settings(cx, |settings| {
+                settings.title_bar.get_or_insert_default().show = Some(TitleBarVisibility::Always);
+            });
+            cx.set_global(settings);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            command_palette_hooks::init(cx);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.create_dir(Path::new("/root")).await.unwrap();
+        fs.insert_file(Path::new("/root/file.rs"), b"".to_vec())
+            .await;
+        let project = Project::test(fs, [], cx).await;
+        cx.update(|cx| {
+            let project = project.read(cx);
+            call::init(project.client(), project.user_store(), cx);
+            init(cx);
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.shows_welcome_window(cx));
+        });
+        assert!(cx.debug_bounds("main-toolbar").is_none());
+        assert!(cx.debug_bounds("welcome-window-title").is_some());
+
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(Path::new("/root"), true, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.shows_welcome_window(cx));
+        });
+        assert!(cx.debug_bounds("main-toolbar").is_some());
+        assert!(cx.debug_bounds("welcome-window-title").is_none());
+    }
 
     #[gpui::test]
     async fn test_delta_checkout_identity(cx: &mut TestAppContext) {

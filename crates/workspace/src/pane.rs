@@ -894,6 +894,10 @@ impl Pane {
         self.should_display_welcome_page = should_display_welcome_page;
     }
 
+    pub fn displays_welcome_page(&self) -> bool {
+        self.should_display_welcome_page
+    }
+
     pub fn set_can_split(
         &mut self,
         can_split_predicate: Option<

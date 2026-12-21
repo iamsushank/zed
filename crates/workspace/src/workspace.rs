@@ -3024,7 +3024,23 @@ impl Workspace {
     }
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
-        StatusBarSettings::get_global(cx).show
+        StatusBarSettings::get_global(cx).show && !self.shows_welcome_window(cx)
+    }
+
+    /// True when this window is the standalone Welcome screen: no project is
+    /// open and the center is showing the Welcome page.
+    pub fn shows_welcome_window(&self, cx: &App) -> bool {
+        if self.visible_worktrees(cx).next().is_some() {
+            return false;
+        }
+        if self
+            .active_item_as::<crate::welcome::WelcomePage>(cx)
+            .is_some()
+        {
+            return true;
+        }
+        let pane = self.active_pane().read(cx);
+        pane.active_item().is_none() && pane.displays_welcome_page()
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -7106,6 +7122,20 @@ impl Workspace {
     }
 
     fn apply_window_title(&mut self, window: &mut Window, cx: &mut App) {
+        if self.shows_welcome_window(cx) {
+            let title = "Welcome to One IDE".to_string();
+            if self.last_window_title.as_ref() == Some(&title) {
+                return;
+            }
+            window.set_window_title(&title);
+            SystemWindowTabController::update_tab_title(
+                cx,
+                window.window_handle().window_id(),
+                SharedString::from(&title),
+            );
+            self.last_window_title = Some(title);
+            return;
+        }
         let project = self.project().read(cx);
         let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
         let settings = WorkspaceSettings::get_global(cx);
@@ -9175,7 +9205,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Stateful<Div>> {
-        if self.zoomed_position == Some(position) {
+        if self.zoomed_position == Some(position) || self.shows_welcome_window(cx) {
             return None;
         }
 
@@ -9202,6 +9232,7 @@ impl Workspace {
 
         let mut container = div()
             .id(dock_element_id)
+            .debug_selector(|| dock_element_id.into())
             .when(dock_is_open, |this| {
                 this.role(gpui::Role::Complementary)
                     .aria_label(dock_label)
@@ -9292,6 +9323,10 @@ impl Workspace {
                 DockPosition::Right => "right-stripe",
                 _ => "left-stripe",
             })
+            .debug_selector(|| match position {
+                DockPosition::Right => "right-stripe".into(),
+                _ => "left-stripe".into(),
+            })
             .flex_none()
             .h_full()
             .w(STRIPE_WIDTH)
@@ -9344,10 +9379,13 @@ impl Workspace {
             // its first control rather than the toolbar container.
             parts.push(FocusablePart::toolbar(self.titlebar_focus_handle.clone()));
         }
-        parts.extend(dock_part(
-            &self.left_dock,
-            &self.region_focus_handles.left_dock,
-        ));
+        let welcome_window = self.shows_welcome_window(cx);
+        if !welcome_window {
+            parts.extend(dock_part(
+                &self.left_dock,
+                &self.region_focus_handles.left_dock,
+            ));
+        }
 
         let center_pane = self
             .last_active_center_pane
@@ -9359,19 +9397,21 @@ impl Workspace {
             center_pane.read(cx).focus_handle(cx),
         ));
 
-        parts.extend(dock_part(
-            &self.right_dock,
-            &self.region_focus_handles.right_dock,
-        ));
-        parts.extend(dock_part(
-            &self.bottom_dock,
-            &self.region_focus_handles.bottom_dock,
-        ));
-        // The status bar is an ARIA toolbar, so region navigation lands on its
-        // first control rather than the toolbar container.
-        parts.push(FocusablePart::toolbar(
-            self.status_bar.read(cx).focus_handle(cx),
-        ));
+        if !welcome_window {
+            parts.extend(dock_part(
+                &self.right_dock,
+                &self.region_focus_handles.right_dock,
+            ));
+            parts.extend(dock_part(
+                &self.bottom_dock,
+                &self.region_focus_handles.bottom_dock,
+            ));
+            // The status bar is an ARIA toolbar, so region navigation lands on its
+            // first control rather than the toolbar container.
+            parts.push(FocusablePart::toolbar(
+                self.status_bar.read(cx).focus_handle(cx),
+            ));
+        }
         parts
     }
 
@@ -9464,7 +9504,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let islands = WorkspaceSettings::get_global(cx).islands_layout;
+        let islands =
+            WorkspaceSettings::get_global(cx).islands_layout && !self.shows_welcome_window(cx);
         let editor_background = cx.theme().colors().editor_background;
         div()
             .id("editor-region")
@@ -10471,9 +10512,10 @@ impl Render for Workspace {
             .iter()
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
+        let welcome_window = self.shows_welcome_window(cx);
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
-        let islands = WorkspaceSettings::get_global(cx).islands_layout;
-        let stripes = WorkspaceSettings::get_global(cx).tool_window_stripes;
+        let islands = WorkspaceSettings::get_global(cx).islands_layout && !welcome_window;
+        let stripes = WorkspaceSettings::get_global(cx).tool_window_stripes && !welcome_window;
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -10564,7 +10606,9 @@ impl Render for Workspace {
                                     .flex_col()
                                     .overflow_hidden()
                                     .when(islands, |this| this.p(dock::ISLAND_EDGE))
-                                    .when(!islands, |this| this.border_t_1().border_b_1())
+                                    .when(!islands && !welcome_window, |this| {
+                                        this.border_t_1().border_b_1()
+                                    })
                                     .border_color(colors.border)
                                     .child({
                                         let this = cx.entity();
@@ -14709,7 +14753,7 @@ mod tests {
             });
         });
         cx.executor().run_until_parked();
-        assert_eq!(cx.window_title().as_deref(), Some("empty project"));
+        assert_eq!(cx.window_title().as_deref(), Some("Welcome to One IDE"));
     }
 
     #[gpui::test]
@@ -16471,9 +16515,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
 
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
 
@@ -16875,8 +16918,7 @@ mod tests {
     #[gpui::test]
     async fn test_toggle_all_docks_after_dock_move(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
@@ -18442,9 +18484,8 @@ mod tests {
     #[gpui::test]
     async fn test_panels(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
 
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
@@ -18681,8 +18722,7 @@ mod tests {
     #[gpui::test]
     async fn test_dock_panel_activation(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |multi_workspace, _cx| {
@@ -18783,9 +18823,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
 
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
@@ -19586,8 +19625,7 @@ mod tests {
     #[gpui::test]
     async fn test_move_focused_panel_to_next_position(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
@@ -20777,7 +20815,9 @@ mod tests {
         init_test(cx);
 
         let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        fs.insert_tree(path!("/root"), json!({ "file.rs": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
         let (workspace, _cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
@@ -20810,6 +20850,54 @@ mod tests {
             let visible = workspace.status_bar_visible(cx);
             assert!(visible, "Status bar should be visible when show is true");
         });
+    }
+
+    #[gpui::test]
+    async fn test_welcome_window_hides_chrome_until_worktree_added(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), json!({ "file.rs": "" }))
+            .await;
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let left_panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(left_panel, window, cx);
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            assert!(workspace.left_dock().read(cx).is_open());
+            assert!(workspace.shows_welcome_window(cx));
+            assert!(!workspace.status_bar_visible(cx));
+        });
+
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("left-stripe").is_none());
+        assert!(cx.debug_bounds("right-stripe").is_none());
+        assert!(cx.debug_bounds("status-bar").is_none());
+        assert!(cx.debug_bounds("left-dock").is_none());
+
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path!("/root"), true, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        workspace.update(cx, |workspace, cx| {
+            assert!(!workspace.shows_welcome_window(cx));
+            assert!(workspace.status_bar_visible(cx));
+            assert!(workspace.left_dock().read(cx).is_open());
+        });
+
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("left-stripe").is_some());
+        assert!(cx.debug_bounds("right-stripe").is_some());
+        assert!(cx.debug_bounds("status-bar").is_some());
+        assert!(cx.debug_bounds("left-dock").is_some());
     }
 
     #[gpui::test]
@@ -20929,9 +21017,13 @@ mod tests {
     async fn test_panel_zoom_preserved_across_workspace_switch(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root-a"), json!({ "file.rs": "" }))
+            .await;
+        fs.insert_tree(path!("/root-b"), json!({ "file.rs": "" }))
+            .await;
 
-        let project_a = Project::test(fs.clone(), [], cx).await;
-        let project_b = Project::test(fs, [], cx).await;
+        let project_a = Project::test(fs.clone(), [path!("/root-a").as_ref()], cx).await;
+        let project_b = Project::test(fs, [path!("/root-b").as_ref()], cx).await;
 
         let multi_workspace_handle =
             cx.add_window(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
@@ -21135,6 +21227,13 @@ mod tests {
             cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
+    }
+
+    async fn project_with_worktree(cx: &mut TestAppContext) -> Entity<Project> {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), json!({ "file.rs": "" }))
+            .await;
+        Project::test(fs, [path!("/root").as_ref()], cx).await
     }
 
     #[gpui::test]
@@ -22315,8 +22414,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
 
@@ -22370,8 +22468,7 @@ mod tests {
     #[gpui::test]
     async fn test_panel_buttons_work_while_dock_is_zoomed(cx: &mut gpui::TestAppContext) {
         init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+        let project = project_with_worktree(cx).await;
         // Workspace actions are registered on the `MultiWorkspace` root, so a bare `Workspace`
         // window wouldn't route dispatched actions to the workspace.
         let (multi_workspace, cx) =
