@@ -4,17 +4,17 @@ use std::sync::Arc;
 use collections::{HashMap, HashSet};
 use fs::Fs;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
-    WeakEntity, Window, actions, div, px,
+    App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::Project;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Color, ElevationIndex,
-    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleButtonGroup,
-    ToggleButtonGroupStyle, ToggleButtonSimple, ToggleState, Tooltip, h_flex, prelude::*, v_flex,
+    Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, ElevationIndex, Icon,
+    IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleButtonGroup,
+    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, h_flex, prelude::*, v_flex,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
@@ -91,6 +91,7 @@ struct FormEditors {
     config_id: usize,
     name: Entity<InputField>,
     cwd: Entity<InputField>,
+    env: Entity<InputField>,
     // Go Build
     go_target: Entity<InputField>,
     go_program_args: Entity<InputField>,
@@ -112,7 +113,7 @@ struct FormEditors {
     // Generic
     generic_command: Entity<InputField>,
     generic_args: Entity<InputField>,
-    // Shared env table
+    // Shared env table (shown inside EnvDialog)
     env_rows: Vec<EnvRowEditors>,
     _subscriptions: Vec<Subscription>,
 }
@@ -156,6 +157,12 @@ pub struct EditConfigurationsDialog {
     npm_scripts: Option<Vec<String>>,
     npm_load_task: Option<Task<()>>,
     add_popup: Option<AddPopupState>,
+    modify_menu_open: bool,
+    before_launch_expanded: bool,
+    env_dialog_open: bool,
+    env_selected_row: Option<usize>,
+    system_env: Option<Vec<(String, String)>>,
+    suppress_env_sync: bool,
     form_editors: Option<FormEditors>,
     tree_focus_handle: FocusHandle,
     tree_scroll_handle: ScrollHandle,
@@ -220,6 +227,12 @@ impl EditConfigurationsDialog {
             npm_scripts: None,
             npm_load_task: None,
             add_popup: None,
+            modify_menu_open: false,
+            before_launch_expanded: false,
+            env_dialog_open: false,
+            env_selected_row: None,
+            system_env: None,
+            suppress_env_sync: false,
             form_editors: None,
             tree_focus_handle: cx.focus_handle(),
             tree_scroll_handle: ScrollHandle::new(),
@@ -364,24 +377,26 @@ impl EditConfigurationsDialog {
             field
         });
         let subscriptions = vec![
-            subscribe_input(&key, window, cx, move |this, text, cx| {
+            subscribe_input_with_window(&key, window, cx, move |this, text, window, cx| {
                 if let Some(cfg) = this.selected_config_mut() {
                     if let Some((k, _)) = cfg.env.get_mut(index) {
                         *k = text;
                     }
                 }
+                this.sync_env_summary_text(window, cx);
                 this.recompute_validation();
                 if let Some(id) = this.selected_id {
                     this.apply_errors_to_editors(id, cx);
                 }
                 cx.notify();
             }),
-            subscribe_input(&value, window, cx, move |this, text, cx| {
+            subscribe_input_with_window(&value, window, cx, move |this, text, window, cx| {
                 if let Some(cfg) = this.selected_config_mut() {
                     if let Some((_, v)) = cfg.env.get_mut(index) {
                         *v = text;
                     }
                 }
+                this.sync_env_summary_text(window, cx);
                 cx.notify();
             }),
         ];
@@ -389,6 +404,93 @@ impl EditConfigurationsDialog {
             key,
             value,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn sync_env_summary_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.selected_config().map(|c| format_env(&c.env)) else {
+            return;
+        };
+        let Some(env_field) = self.form_editors.as_ref().map(|e| e.env.clone()) else {
+            return;
+        };
+        self.suppress_env_sync = true;
+        env_field.update(cx, |field, cx| {
+            field.set_text(&text, window, cx);
+        });
+        self.suppress_env_sync = false;
+    }
+
+    fn open_env_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.system_env.is_none() {
+            let mut vars: Vec<(String, String)> = std::env::vars().collect();
+            vars.sort_by(|a, b| a.0.cmp(&b.0));
+            self.system_env = Some(vars);
+        }
+        self.env_selected_row = None;
+        self.modify_menu_open = false;
+        self.env_dialog_open = true;
+        self.rebuild_env_editors(window, cx);
+        cx.notify();
+    }
+
+    fn close_env_dialog(&mut self, cx: &mut Context<Self>) {
+        self.env_dialog_open = false;
+        self.env_selected_row = None;
+        cx.notify();
+    }
+
+    fn paste_env_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let pasted = parse_env(&text);
+        if pasted.is_empty() {
+            return;
+        }
+        if let Some(cfg) = self.selected_config_mut() {
+            for (k, v) in pasted {
+                if let Some((_, existing)) = cfg.env.iter_mut().find(|(ek, _)| ek == &k) {
+                    *existing = v;
+                } else {
+                    cfg.env.push((k, v));
+                }
+            }
+        }
+        self.recompute_validation();
+        self.rebuild_env_editors(window, cx);
+        self.sync_env_summary_text(window, cx);
+        cx.notify();
+    }
+
+    fn copy_env_rows(&self, only_selected: bool, cx: &mut Context<Self>) {
+        let Some(cfg) = self.selected_config() else {
+            return;
+        };
+        let text = if only_selected {
+            if let Some(index) = self.env_selected_row {
+                cfg.env
+                    .get(index)
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .unwrap_or_default()
+            } else {
+                cfg.env
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        } else {
+            self.system_env
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -436,6 +538,12 @@ impl EditConfigurationsDialog {
         let cwd = cx.new(|cx| {
             let field = InputField::new(window, cx, "Project root").tab_index(10);
             field.set_text(config.cwd.as_deref().unwrap_or(""), window, cx);
+            field
+        });
+        let env_text = format_env(&config.env);
+        let env = cx.new(|cx| {
+            let field = InputField::new(window, cx, "VAR=value; VAR1=value1").tab_index(11);
+            field.set_text(&env_text, window, cx);
             field
         });
 
@@ -550,6 +658,20 @@ impl EditConfigurationsDialog {
                     } else {
                         Some(text)
                     };
+                }
+                cx.notify();
+            }),
+            subscribe_input(&env, window, cx, |this, text, cx| {
+                if this.suppress_env_sync {
+                    return;
+                }
+                let parsed = parse_env(&text);
+                if let Some(cfg) = this.selected_config_mut() {
+                    cfg.env = parsed;
+                }
+                this.recompute_validation();
+                if let Some(id) = this.selected_id {
+                    this.apply_errors_to_editors(id, cx);
                 }
                 cx.notify();
             }),
@@ -679,6 +801,7 @@ impl EditConfigurationsDialog {
             config_id: config.id,
             name,
             cwd,
+            env,
             go_target,
             go_program_args,
             go_tool_args,
@@ -1008,8 +1131,11 @@ impl EditConfigurationsDialog {
             return;
         };
         cfg.env.push((String::new(), String::new()));
+        let new_index = cfg.env.len() - 1;
+        self.env_selected_row = Some(new_index);
         self.recompute_validation();
         self.rebuild_env_editors(window, cx);
+        self.sync_env_summary_text(window, cx);
         if let Some(editors) = &self.form_editors {
             if let Some(last) = editors.env_rows.last() {
                 let focus_handle = last.key.focus_handle(cx);
@@ -1026,8 +1152,10 @@ impl EditConfigurationsDialog {
         if index < cfg.env.len() {
             cfg.env.remove(index);
         }
+        self.env_selected_row = None;
         self.recompute_validation();
         self.rebuild_env_editors(window, cx);
+        self.sync_env_summary_text(window, cx);
         cx.notify();
     }
 
@@ -1159,11 +1287,41 @@ impl EditConfigurationsDialog {
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.env_dialog_open {
+            self.close_env_dialog(cx);
+            return;
+        }
+        if self.modify_menu_open {
+            self.modify_menu_open = false;
+            cx.notify();
+            return;
+        }
         if self.add_popup.is_some() {
             self.close_add_popup(window, cx);
             return;
         }
         cx.emit(DismissEvent);
+    }
+
+    fn on_dialog_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.alt
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.platform
+            && keystroke.key.eq_ignore_ascii_case("m")
+            && self
+                .selected_config()
+                .is_some_and(|c| !c.config_type().is_debug())
+        {
+            self.modify_menu_open = !self.modify_menu_open;
+            cx.notify();
+            cx.stop_propagation();
+        }
     }
 
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -1519,152 +1677,769 @@ impl EditConfigurationsDialog {
             }))
     }
 
+    fn render_input_box(
+        &self,
+        field: &Entity<InputField>,
+        error: Option<SharedString>,
+        _mono: bool,
+        window: &mut Window,
+        cx: &App,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let error_color = cx.theme().status().error;
+        let editor = field.read(cx).editor().clone();
+        let focused = editor.focus_handle(cx).contains_focused(window, cx);
+        let has_error = error.is_some();
+        let border_color = if has_error {
+            error_color
+        } else if focused {
+            colors.border_focused
+        } else {
+            colors.border
+        };
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(CONTROL_HEIGHT))
+                    .px(px(8.))
+                    .items_center()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(colors.element_background)
+                    .border_1()
+                    .border_color(border_color)
+                    .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+            )
+            .when_some(error, |this, err| {
+                this.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(error_color)
+                        .child(err),
+                )
+            })
+    }
+
+    fn render_checkbox_control(
+        id: &'static str,
+        checked: bool,
+        disabled: bool,
+        label: &'static str,
+        cx: &App,
+        on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let box_bg = if disabled {
+            if checked {
+                colors.border_variant
+            } else {
+                gpui::transparent_black()
+            }
+        } else if checked {
+            colors.border_focused
+        } else {
+            colors.element_background
+        };
+        let box_border = if disabled {
+            colors.border_variant
+        } else if checked {
+            colors.border_focused
+        } else {
+            colors.text_disabled
+        };
+        let label_color = if disabled {
+            colors.text_disabled
+        } else {
+            colors.text
+        };
+
+        h_flex()
+            .id(id)
+            .gap(px(8.))
+            .items_center()
+            .whitespace_nowrap()
+            .when(!disabled, |this| {
+                this.cursor_pointer()
+                    .on_click(move |_, window, cx| on_toggle(!checked, window, cx))
+            })
+            .child(
+                h_flex()
+                    .size(px(16.))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .bg(box_bg)
+                    .when(!checked || disabled, |this| {
+                        this.border_1().border_color(box_border)
+                    })
+                    .when(checked, |this| {
+                        this.child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Custom(rems_from_px(11_f32)))
+                                .color(if disabled {
+                                    Color::Disabled
+                                } else {
+                                    Color::Custom(gpui::white())
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(label_color)
+                    .child(label),
+            )
+    }
+
     fn render_form_row(
         &self,
         label: impl Into<SharedString>,
         content: impl IntoElement,
+        cx: &App,
     ) -> impl IntoElement {
         h_flex()
             .w_full()
             .items_start()
-            .gap_3()
+            .gap(px(12.))
             .child(
                 div()
                     .w(px(FORM_LABEL_WIDTH))
                     .flex_none()
-                    .pt_1p5()
-                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+                    .pt(px(5.))
+                    .text_size(px(13.))
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(label.into()),
             )
             .child(div().flex_1().min_w_0().child(content))
     }
 
-    fn render_env_editor(&self, editors: &FormEditors, cx: &mut Context<Self>) -> impl IntoElement {
-        let border_color = cx.theme().colors().border_variant;
+    fn render_env_field(
+        &self,
+        config_id: usize,
+        editors: &FormEditors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let env_err = (0..editors.env_rows.len())
+            .find_map(|i| self.error_for(config_id, &ValidationField::EnvKey(i)));
+        let hint_color = cx.theme().colors().text_disabled;
+
         v_flex()
             .w_full()
-            .gap_1p5()
-            .children(editors.env_rows.iter().enumerate().map(|(index, row)| {
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(row.key.clone()))
-                    .child(
-                        div()
-                            .pt_1p5()
-                            .child(Label::new("=").size(LabelSize::Small).color(Color::Muted)),
-                    )
-                    .child(div().flex_1().min_w_0().child(row.value.clone()))
-                    .child(
-                        div().pt_1().child(
-                            IconButton::new(
-                                SharedString::from(format!("env-remove-{index}")),
-                                IconName::SquareMinus,
-                            )
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Remove variable"))
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.remove_env_row(index, window, cx);
-                                },
-                            )),
-                        ),
-                    )
-            }))
+            .min_w_0()
+            .gap(px(4.))
             .child(
                 h_flex()
                     .w_full()
-                    .pt_0p5()
-                    .when(editors.env_rows.is_empty(), |this| {
-                        this.border_t_1().border_color(border_color)
-                    })
+                    .min_w_0()
+                    .items_start()
+                    .gap(px(6.))
                     .child(
-                        Button::new("env-add-row", "Add variable")
-                            .size(ButtonSize::Compact)
-                            .style(ButtonStyle::Subtle)
-                            .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_env_row(window, cx);
-                            })),
+                        div().flex_1().min_w_0().child(self.render_input_box(
+                            &editors.env,
+                            env_err,
+                            true,
+                            window,
+                            cx,
+                        )),
+                    )
+                    .child(
+                        div().pt(px(4.)).flex_none().child(
+                            IconButton::new("env-open-dialog", IconName::ListFiles)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Edit Environment Variables"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_env_dialog(window, cx);
+                                })),
+                        ),
                     ),
             )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(hint_color)
+                    .child("Separate variables with semicolon: VAR=value; VAR1=value1"),
+            )
+    }
+
+    fn render_modify_options_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.modify_menu_open {
+            return None;
+        }
+        let allow_multiple = self
+            .selected_config()
+            .is_some_and(|c| c.allow_concurrent_runs);
+        let colors = cx.theme().colors();
+        let bg = colors.elevated_surface_background;
+        let border = colors.border;
+        let header_fg = colors.text_placeholder;
+        let hover_bg = colors.element_selected;
+        let fg = colors.text;
+        let fg_disabled = colors.text_disabled;
+
+        Some(
+            v_flex()
+                .id("modify-options-menu")
+                .occlude()
+                .w(px(270.))
+                .py(px(6.))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .rounded(px(10.))
+                .shadow(ElevationIndex::ModalSurface.shadow(cx))
+                .child(
+                    h_flex()
+                        .h(px(24.))
+                        .px(px(14.))
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(header_fg)
+                        .child("Operating System"),
+                )
+                .child(
+                    h_flex()
+                        .id("modify-opt-allow-multiple")
+                        .mx(px(6.))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(fg)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            if let Some(cfg) = this.selected_config_mut() {
+                                cfg.allow_concurrent_runs = !cfg.allow_concurrent_runs;
+                            }
+                            this.modify_menu_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div().w(px(14.)).flex_none().when(allow_multiple, |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Default),
+                                )
+                            }),
+                        )
+                        .child("Allow multiple instances"),
+                )
+                .child(
+                    h_flex()
+                        .h(px(24.))
+                        .px(px(14.))
+                        .mt(px(4.))
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(header_fg)
+                        .child("Before Launch"),
+                )
+                .child(
+                    h_flex()
+                        .id("modify-opt-before-launch")
+                        .mx(px(6.))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(4.))
+                        .text_size(px(13.))
+                        .text_color(fg_disabled)
+                        .tooltip(Tooltip::text(
+                            "Before launch tasks are not supported in tasks.json",
+                        ))
+                        .child(div().w(px(14.)).flex_none())
+                        .child("Add before launch task"),
+                ),
+        )
+    }
+
+    fn render_env_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.env_dialog_open {
+            return None;
+        }
+        let config_id = self.selected_id?;
+        let editors = self.form_editors.as_ref()?;
+        let colors = cx.theme().colors();
+        let bg = colors.surface_background;
+        let border = colors.border;
+        let divider = colors.border_variant;
+        let fg = colors.text;
+        let fg_muted = colors.text_muted;
+        let fg_subtle = colors.text_placeholder;
+        let selected_bg = colors.element_selected;
+        let error_color = cx.theme().status().error;
+        let user_keys: HashSet<String> = self
+            .selected_config()
+            .map(|c| c.env.iter().map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default();
+        let env_error = (0..editors.env_rows.len())
+            .find_map(|i| self.error_for(config_id, &ValidationField::EnvKey(i)));
+        let has_selected_row = self.env_selected_row.is_some();
+        let has_user_rows = !editors.env_rows.is_empty();
+        let system_vars = self.system_env.as_deref().unwrap_or(&[]);
+
+        let close_dialog = cx.weak_entity();
+        let ok_dialog = cx.weak_entity();
+        let cancel_btn = Self::render_dialog_button(
+            "env-dialog-cancel",
+            "Cancel",
+            None,
+            false,
+            false,
+            cx,
+            move |_, cx| {
+                close_dialog
+                    .update(cx, |this, cx| this.close_env_dialog(cx))
+                    .log_err();
+            },
+        );
+        let ok_btn = Self::render_dialog_button(
+            "env-dialog-ok",
+            "OK",
+            None,
+            true,
+            env_error.is_some(),
+            cx,
+            move |_, cx| {
+                ok_dialog
+                    .update(cx, |this, cx| this.close_env_dialog(cx))
+                    .log_err();
+            },
+        );
+        let env_footer_buttons = if cfg!(target_os = "macos") {
+            h_flex().gap(px(12.)).child(cancel_btn).child(ok_btn)
+        } else {
+            h_flex().gap(px(12.)).child(ok_btn).child(cancel_btn)
+        };
+
+        Some(
+            div()
+                .id("env-dialog-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(0.25))
+                .child(
+                    v_flex()
+                        .id("env-dialog-window")
+                        .w(px(560.))
+                        .h(px(460.))
+                        .max_w_full()
+                        .max_h_full()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .rounded(px(DIALOG_RADIUS))
+                        .shadow(ElevationIndex::ModalSurface.shadow(cx))
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(px(DIALOG_TITLE_BAR_HEIGHT))
+                                .px(px(16.))
+                                .items_center()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child("Environment Variables"),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .px(px(16.))
+                                .py(px(8.))
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(fg_muted)
+                                        .child("User environment variables:"),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_h(px(90.))
+                                        .border_1()
+                                        .border_color(divider)
+                                        .rounded(px(4.))
+                                        .bg(colors.element_background)
+                                        .overflow_hidden()
+                                        .child(
+                                            h_flex()
+                                                .px(px(6.))
+                                                .py(px(4.))
+                                                .gap(px(2.))
+                                                .border_b_1()
+                                                .border_color(divider)
+                                                .bg(bg)
+                                                .child(
+                                                    IconButton::new("env-add-row", IconName::Plus)
+                                                        .icon_size(IconSize::Small)
+                                                        .tooltip(Tooltip::text("Add"))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.add_env_row(window, cx);
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "env-remove-selected",
+                                                        IconName::Minus,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .disabled(!has_selected_row)
+                                                    .tooltip(Tooltip::text("Remove"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            if let Some(index) =
+                                                                this.env_selected_row
+                                                            {
+                                                                this.remove_env_row(
+                                                                    index, window, cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "env-copy-rows",
+                                                        IconName::Copy,
+                                                    )
+                                                    .icon_size(IconSize::Custom(rems_from_px(
+                                                        13_f32,
+                                                    )))
+                                                    .disabled(!has_user_rows)
+                                                    .tooltip(Tooltip::text("Copy"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, _window, cx| {
+                                                            this.copy_env_rows(true, cx);
+                                                        },
+                                                    )),
+                                                )
+                                                .child(
+                                                    IconButton::new(
+                                                        "env-paste-rows",
+                                                        IconName::Paste,
+                                                    )
+                                                    .icon_size(IconSize::Custom(rems_from_px(
+                                                        13_f32,
+                                                    )))
+                                                    .tooltip(Tooltip::text("Paste"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.paste_env_rows(window, cx);
+                                                        },
+                                                    )),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .h(px(24.))
+                                                .px(px(8.))
+                                                .gap(px(8.))
+                                                .items_center()
+                                                .border_b_1()
+                                                .border_color(divider)
+                                                .bg(colors.elevated_surface_background)
+                                                .text_size(px(13.))
+                                                .text_color(fg_subtle)
+                                                .child(div().w(px(180.)).flex_none().child("Name"))
+                                                .child(div().flex_1().child("Value")),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .id("env-user-grid")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .overflow_y_scroll()
+                                                .children(editors.env_rows.iter().enumerate().map(
+                                                    |(index, row)| {
+                                                        let selected =
+                                                            self.env_selected_row == Some(index);
+                                                        h_flex()
+                                                            .id(SharedString::from(format!(
+                                                                "env-row-{index}"
+                                                            )))
+                                                            .h(px(24.))
+                                                            .px(px(8.))
+                                                            .gap(px(8.))
+                                                            .items_center()
+                                                            .when(selected, |this| {
+                                                                this.bg(selected_bg)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _window, cx| {
+                                                                    this.env_selected_row =
+                                                                        Some(index);
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .w(px(180.))
+                                                                    .flex_none()
+                                                                    .min_w_0()
+                                                                    .child(
+                                                                        row.key
+                                                                            .read(cx)
+                                                                            .editor()
+                                                                            .render(window, cx),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div().flex_1().min_w_0().child(
+                                                                    row.value
+                                                                        .read(cx)
+                                                                        .editor()
+                                                                        .render(window, cx),
+                                                                ),
+                                                            )
+                                                    },
+                                                )),
+                                        ),
+                                )
+                                .when_some(env_error, |this, err| {
+                                    this.child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(error_color)
+                                            .child(err),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("env-include-system-wrap")
+                                        .tooltip(Tooltip::text(
+                                            "tasks.json configurations always inherit system environment variables",
+                                        ))
+                                        .child(Self::render_checkbox_control(
+                                            "env-include-system",
+                                            true,
+                                            true,
+                                            "Include system environment variables",
+                                            cx,
+                                            |_, _, _| {},
+                                        )),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_h(px(90.))
+                                        .border_1()
+                                        .border_color(divider)
+                                        .rounded(px(4.))
+                                        .bg(colors.element_background)
+                                        .overflow_hidden()
+                                        .child(
+                                            h_flex()
+                                                .px(px(6.))
+                                                .py(px(4.))
+                                                .border_b_1()
+                                                .border_color(divider)
+                                                .bg(bg)
+                                                .child(
+                                                    IconButton::new(
+                                                        "env-copy-system",
+                                                        IconName::Copy,
+                                                    )
+                                                    .icon_size(IconSize::Custom(rems_from_px(
+                                                        13_f32,
+                                                    )))
+                                                    .disabled(system_vars.is_empty())
+                                                    .tooltip(Tooltip::text("Copy"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, _window, cx| {
+                                                            this.copy_env_rows(false, cx);
+                                                        },
+                                                    )),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .h(px(24.))
+                                                .px(px(8.))
+                                                .gap(px(8.))
+                                                .items_center()
+                                                .border_b_1()
+                                                .border_color(divider)
+                                                .bg(colors.elevated_surface_background)
+                                                .text_size(px(13.))
+                                                .text_color(fg_subtle)
+                                                .child(div().w(px(180.)).flex_none().child("Name"))
+                                                .child(div().flex_1().child("Value")),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .id("env-system-grid")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .overflow_y_scroll()
+                                                .children(system_vars.iter().map(|(k, v)| {
+                                                    let overridden = user_keys.contains(k);
+                                                    h_flex()
+                                                        .h(px(24.))
+                                                        .px(px(8.))
+                                                        .gap(px(8.))
+                                                        .items_center()
+                                                        .text_size(px(13.))
+                                                        .text_color(fg_subtle)
+                                                        .when(overridden, |this| {
+                                                            this.line_through()
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .w(px(180.))
+                                                                .flex_none()
+                                                                .truncate()
+                                                                .child(k.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(v.clone()),
+                                                        )
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px(px(16.))
+                                .pt(px(10.))
+                                .pb(px(if cfg!(target_os = "macos") { 16. } else { 12. }))
+                                .justify_end()
+                                .child(env_footer_buttons),
+                        ),
+                ),
+        )
     }
 
     fn render_kind_fields(
         &self,
         config: &RunConfiguration,
         editors: &FormEditors,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut container = v_flex().w_full().gap_2p5();
+    ) -> impl IntoElement + use<> {
+        let mut container = v_flex().w_full().gap(px(8.));
         match &config.kind {
             RunConfigurationKind::GoBuild(go) => {
                 let current_kind = go.run_kind;
                 let dialog = cx.weak_entity();
                 container = container
-                    .child(
-                        self.render_form_row(
-                            "Run kind:",
-                            ToggleButtonGroup::single_row(
-                                "go-run-kind",
-                                [
-                                    go_run_kind_button(GoRunKind::Package, dialog.clone()),
-                                    go_run_kind_button(GoRunKind::File, dialog.clone()),
-                                    go_run_kind_button(GoRunKind::Directory, dialog),
-                                ],
-                            )
-                            .selected_index(
-                                GoRunKind::ALL
-                                    .iter()
-                                    .position(|kind| *kind == current_kind)
-                                    .unwrap_or(0),
-                            )
-                            .style(ToggleButtonGroupStyle::Outlined)
-                            .auto_width(),
+                    .child(self.render_form_row(
+                        "Run kind",
+                        ToggleButtonGroup::single_row(
+                            "go-run-kind",
+                            [
+                                go_run_kind_button(GoRunKind::Package, dialog.clone()),
+                                go_run_kind_button(GoRunKind::File, dialog.clone()),
+                                go_run_kind_button(GoRunKind::Directory, dialog),
+                            ],
+                        )
+                        .selected_index(
+                            GoRunKind::ALL
+                                .iter()
+                                .position(|kind| *kind == current_kind)
+                                .unwrap_or(0),
+                        )
+                        .style(ToggleButtonGroupStyle::Outlined)
+                        .auto_width(),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Package path / file",
+                        self.render_input_box(
+                            &editors.go_target,
+                            self.error_for(config.id, &ValidationField::Target),
+                            true,
+                            window,
+                            cx,
                         ),
-                    )
-                    .child(self.render_form_row("Package path / file:", editors.go_target.clone()))
-                    .child(
-                        self.render_form_row("Program arguments:", editors.go_program_args.clone()),
-                    )
-                    .child(
-                        self.render_form_row("Go tool arguments:", editors.go_tool_args.clone()),
-                    );
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Program arguments",
+                        self.render_input_box(&editors.go_program_args, None, true, window, cx),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Go tool arguments",
+                        self.render_input_box(&editors.go_tool_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::GoTest(go_test) => {
                 let current_kind = go_test.test_kind;
                 let dialog = cx.weak_entity();
                 container = container
-                    .child(
-                        self.render_form_row(
-                            "Test kind:",
-                            ToggleButtonGroup::single_row(
-                                "go-test-kind",
-                                [
-                                    go_test_kind_button(GoTestKind::Package, dialog.clone()),
-                                    go_test_kind_button(GoTestKind::Directory, dialog.clone()),
-                                    go_test_kind_button(GoTestKind::File, dialog.clone()),
-                                    go_test_kind_button(GoTestKind::Function, dialog),
-                                ],
-                            )
-                            .selected_index(
-                                GoTestKind::ALL
-                                    .iter()
-                                    .position(|kind| *kind == current_kind)
-                                    .unwrap_or(0),
-                            )
-                            .style(ToggleButtonGroupStyle::Outlined)
-                            .auto_width(),
+                    .child(self.render_form_row(
+                        "Test kind",
+                        ToggleButtonGroup::single_row(
+                            "go-test-kind",
+                            [
+                                go_test_kind_button(GoTestKind::Package, dialog.clone()),
+                                go_test_kind_button(GoTestKind::Directory, dialog.clone()),
+                                go_test_kind_button(GoTestKind::File, dialog.clone()),
+                                go_test_kind_button(GoTestKind::Function, dialog),
+                            ],
+                        )
+                        .selected_index(
+                            GoTestKind::ALL
+                                .iter()
+                                .position(|kind| *kind == current_kind)
+                                .unwrap_or(0),
+                        )
+                        .style(ToggleButtonGroupStyle::Outlined)
+                        .auto_width(),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Target",
+                        self.render_input_box(
+                            &editors.go_test_target,
+                            self.error_for(config.id, &ValidationField::Target),
+                            true,
+                            window,
+                            cx,
                         ),
-                    )
-                    .child(self.render_form_row("Target:", editors.go_test_target.clone()))
-                    .child(self.render_form_row("Pattern (-run):", editors.go_test_pattern.clone()))
-                    .child(
-                        self.render_form_row(
-                            "Extra arguments:",
-                            editors.go_test_extra_args.clone(),
-                        ),
-                    );
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Pattern (-run)",
+                        self.render_input_box(&editors.go_test_pattern, None, true, window, cx),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Extra arguments",
+                        self.render_input_box(&editors.go_test_extra_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::Cargo(cargo) => {
                 let is_custom = matches!(cargo.subcommand, CargoCommand::Custom(_));
@@ -1677,128 +2452,169 @@ impl EditConfigurationsDialog {
                 };
                 let dialog = cx.weak_entity();
                 container = container
-                    .child(
-                        self.render_form_row(
-                            "Command:",
-                            ToggleButtonGroup::single_row(
-                                "cargo-cmd",
-                                [
-                                    cargo_command_button("run", CargoCommand::Run, dialog.clone()),
-                                    cargo_command_button(
-                                        "test",
-                                        CargoCommand::Test,
-                                        dialog.clone(),
-                                    ),
-                                    cargo_command_button(
-                                        "build",
-                                        CargoCommand::Build,
-                                        dialog.clone(),
-                                    ),
-                                    cargo_command_button(
-                                        "check",
-                                        CargoCommand::Check,
-                                        dialog.clone(),
-                                    ),
-                                    cargo_command_button(
-                                        "custom",
-                                        CargoCommand::Custom(String::new()),
-                                        dialog,
-                                    ),
-                                ],
-                            )
-                            .selected_index(selected_index)
-                            .style(ToggleButtonGroupStyle::Outlined)
-                            .auto_width(),
-                        ),
-                    )
+                    .child(self.render_form_row(
+                        "Command",
+                        ToggleButtonGroup::single_row(
+                            "cargo-cmd",
+                            [
+                                cargo_command_button("run", CargoCommand::Run, dialog.clone()),
+                                cargo_command_button("test", CargoCommand::Test, dialog.clone()),
+                                cargo_command_button("build", CargoCommand::Build, dialog.clone()),
+                                cargo_command_button("check", CargoCommand::Check, dialog.clone()),
+                                cargo_command_button(
+                                    "custom",
+                                    CargoCommand::Custom(String::new()),
+                                    dialog,
+                                ),
+                            ],
+                        )
+                        .selected_index(selected_index)
+                        .style(ToggleButtonGroupStyle::Outlined)
+                        .auto_width(),
+                        cx,
+                    ))
                     .when(is_custom, |this| {
                         this.child(self.render_form_row(
-                            "Custom subcommand:",
-                            editors.cargo_custom_subcommand.clone(),
+                            "Custom subcommand",
+                            self.render_input_box(
+                                &editors.cargo_custom_subcommand,
+                                self.error_for(config.id, &ValidationField::Subcommand),
+                                true,
+                                window,
+                                cx,
+                            ),
+                            cx,
                         ))
                     })
-                    .child(self.render_form_row("Arguments:", editors.cargo_args.clone()));
+                    .child(self.render_form_row(
+                        "Arguments",
+                        self.render_input_box(&editors.cargo_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::ShellScript(shell) => {
                 let current_mode = shell.mode;
                 let script_label = match current_mode {
-                    ShellScriptMode::Text => "Script text:",
-                    ShellScriptMode::File => "Script path:",
+                    ShellScriptMode::Text => "Script text",
+                    ShellScriptMode::File => "Script path",
                 };
                 let dialog = cx.weak_entity();
                 container = container
-                    .child(
-                        self.render_form_row(
-                            "Execute:",
-                            ToggleButtonGroup::single_row(
-                                "shell-mode",
-                                [
-                                    shell_mode_button(ShellScriptMode::Text, dialog.clone()),
-                                    shell_mode_button(ShellScriptMode::File, dialog),
-                                ],
-                            )
-                            .selected_index(
-                                ShellScriptMode::ALL
-                                    .iter()
-                                    .position(|mode| *mode == current_mode)
-                                    .unwrap_or(0),
-                            )
-                            .style(ToggleButtonGroupStyle::Outlined)
-                            .auto_width(),
+                    .child(self.render_form_row(
+                        "Execute",
+                        ToggleButtonGroup::single_row(
+                            "shell-mode",
+                            [
+                                shell_mode_button(ShellScriptMode::Text, dialog.clone()),
+                                shell_mode_button(ShellScriptMode::File, dialog),
+                            ],
+                        )
+                        .selected_index(
+                            ShellScriptMode::ALL
+                                .iter()
+                                .position(|mode| *mode == current_mode)
+                                .unwrap_or(0),
+                        )
+                        .style(ToggleButtonGroupStyle::Outlined)
+                        .auto_width(),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        script_label,
+                        self.render_input_box(
+                            &editors.shell_script,
+                            self.error_for(config.id, &ValidationField::Script),
+                            true,
+                            window,
+                            cx,
                         ),
-                    )
-                    .child(self.render_form_row(script_label, editors.shell_script.clone()))
-                    .child(self.render_form_row("Interpreter:", editors.shell_interpreter.clone()))
-                    .child(self.render_form_row("Arguments:", editors.shell_args.clone()));
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Interpreter",
+                        self.render_input_box(
+                            &editors.shell_interpreter,
+                            self.error_for(config.id, &ValidationField::Command),
+                            true,
+                            window,
+                            cx,
+                        ),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Arguments",
+                        self.render_input_box(&editors.shell_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::Npm(_) => {
                 let scripts = self.npm_scripts.clone().unwrap_or_default();
                 container = container
-                    .child(self.render_form_row("Script:", editors.npm_script.clone()))
+                    .child(self.render_form_row(
+                        "Script",
+                        self.render_input_box(
+                            &editors.npm_script,
+                            self.error_for(config.id, &ValidationField::Script),
+                            true,
+                            window,
+                            cx,
+                        ),
+                        cx,
+                    ))
                     .when(!scripts.is_empty(), |this| {
-                        this.child(
-                            self.render_form_row(
-                                "From package.json:",
-                                h_flex()
-                                    .gap_1p5()
-                                    .flex_wrap()
-                                    .children(scripts.into_iter().map(|script| {
-                                        let script_for_click = script.clone();
-                                        Button::new(
-                                            SharedString::from(format!("npm-script-{script}")),
-                                            script,
-                                        )
-                                        .size(ButtonSize::Compact)
-                                        .style(ButtonStyle::Outlined)
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                if let Some(RunConfigurationKind::Npm(npm)) =
-                                                    this.selected_config_mut().map(|c| &mut c.kind)
-                                                {
-                                                    npm.script = script_for_click.clone();
-                                                }
-                                                if let Some(editors) = &this.form_editors {
-                                                    editors.npm_script.update(cx, |field, cx| {
-                                                        field.set_text(
-                                                            &script_for_click,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                                this.refresh_validation_and_notify(cx);
-                                            }),
-                                        )
-                                    })),
-                            ),
-                        )
+                        this.child(self.render_form_row(
+                            "From package.json",
+                            h_flex().gap(px(6.)).flex_wrap().children(scripts.into_iter().map(
+                                |script| {
+                                    let script_for_click = script.clone();
+                                    Button::new(
+                                        SharedString::from(format!("npm-script-{script}")),
+                                        script,
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(ButtonStyle::Outlined)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(RunConfigurationKind::Npm(npm)) =
+                                            this.selected_config_mut().map(|c| &mut c.kind)
+                                        {
+                                            npm.script = script_for_click.clone();
+                                        }
+                                        if let Some(editors) = &this.form_editors {
+                                            editors.npm_script.update(cx, |field, cx| {
+                                                field.set_text(&script_for_click, window, cx);
+                                            });
+                                        }
+                                        this.refresh_validation_and_notify(cx);
+                                    }))
+                                },
+                            )),
+                            cx,
+                        ))
                     })
-                    .child(self.render_form_row("Arguments:", editors.npm_args.clone()));
+                    .child(self.render_form_row(
+                        "Arguments",
+                        self.render_input_box(&editors.npm_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::Generic(_) => {
                 container = container
-                    .child(self.render_form_row("Command:", editors.generic_command.clone()))
-                    .child(self.render_form_row("Arguments:", editors.generic_args.clone()));
+                    .child(self.render_form_row(
+                        "Command",
+                        self.render_input_box(
+                            &editors.generic_command,
+                            self.error_for(config.id, &ValidationField::Command),
+                            true,
+                            window,
+                            cx,
+                        ),
+                        cx,
+                    ))
+                    .child(self.render_form_row(
+                        "Arguments",
+                        self.render_input_box(&editors.generic_args, None, true, window, cx),
+                        cx,
+                    ));
             }
             RunConfigurationKind::Debug(_) => {}
         }
@@ -1811,77 +2627,107 @@ impl EditConfigurationsDialog {
         debug: &DebugConfig,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let colors = cx.theme().colors();
         v_flex()
             .id("run-config-debug-form")
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
-            .gap_3()
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
             .child(
                 h_flex()
-                    .gap_2()
-                    .pb_2()
+                    .gap(px(8.))
+                    .pb(px(10.))
+                    .mb(px(4.))
                     .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
+                    .border_color(colors.border_variant)
                     .child(config_type_icon(
                         RunConfigurationType::Debug,
                         IconSize::Medium,
                     ))
                     .child(
-                        Label::new(config.name.clone())
-                            .size(LabelSize::Default)
-                            .weight(FontWeight::SEMIBOLD),
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text)
+                            .child(config.name.clone()),
                     ),
             )
             .child(self.render_form_row(
-                "Adapter:",
-                Label::new(debug.adapter.clone()).size(LabelSize::Small),
+                "Adapter",
+                div()
+                    .pt(px(5.))
+                    .text_size(px(13.))
+                    .text_color(colors.text)
+                    .child(debug.adapter.clone()),
+                cx,
             ))
             .child(self.render_form_row(
-                "Request:",
-                Label::new(debug.request_summary.clone()).size(LabelSize::Small),
+                "Request",
+                div()
+                    .pt(px(5.))
+                    .text_size(px(13.))
+                    .text_color(colors.text)
+                    .child(debug.request_summary.clone()),
+                cx,
             ))
             .when_some(config.cwd.clone(), |this, cwd| {
-                this.child(
-                    self.render_form_row(
-                        "Working directory:",
-                        Label::new(cwd).size(LabelSize::Small),
-                    ),
-                )
+                this.child(self.render_form_row(
+                    "Working directory",
+                    div()
+                        .pt(px(5.))
+                        .text_size(px(13.))
+                        .text_color(colors.text)
+                        .child(cwd),
+                    cx,
+                ))
             })
-            .child(
-                self.render_form_row(
-                    "",
-                    Label::new("Debug scenarios are configured in debug.json.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
-            )
-            .child(
-                self.render_form_row(
-                    "",
-                    Button::new("open-debug-json", "Open debug.json")
-                        .style(ButtonStyle::Outlined)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_debug_json(window, cx);
-                        })),
-                ),
-            )
+            .child(self.render_form_row(
+                "",
+                div()
+                    .text_size(px(12.))
+                    .text_color(colors.text_placeholder)
+                    .child("Debug scenarios are configured in debug.json."),
+                cx,
+            ))
+            .child(self.render_form_row(
+                "",
+                Button::new("open-debug-json", "Open debug.json")
+                    .style(ButtonStyle::Outlined)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_debug_json(window, cx);
+                    })),
+                cx,
+            ))
     }
 
-    fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(config) = self.selected_config() else {
+            let link_color = cx.theme().colors().text_accent;
+            let muted = cx.theme().colors().text_placeholder;
             return v_flex()
                 .flex_1()
+                .h_full()
                 .items_center()
                 .justify_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .text_color(muted)
                 .child(
-                    Label::new("Select a configuration or click + to create one.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    div()
+                        .id("empty-form-add-link")
+                        .cursor_pointer()
+                        .text_color(link_color)
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_add_popup(window, cx);
+                        }))
+                        .child("Add new run configuration…"),
                 )
+                .child("or select run configuration to edit")
                 .into_any_element();
         };
 
@@ -1898,6 +2744,23 @@ impl EditConfigurationsDialog {
         let store_as_project = config.scope == ConfigurationScope::Project;
         let allow_multiple = config.allow_concurrent_runs;
         let has_project_dir = self.project_tasks_path.is_some();
+        let config_id = config.id;
+        let type_label = config.config_type().label();
+        let preview = command_line_preview(config);
+        let name_error = self.error_for(config_id, &ValidationField::Name);
+        let modify_menu = self.render_modify_options_menu(cx);
+        let colors = cx.theme().colors();
+        let divider = colors.border_variant;
+        let fg_strong = colors.text;
+        let fg_muted = colors.text_muted;
+        let link_color = colors.text_accent;
+        let muted_color = colors.text_disabled;
+        let preview_bg = colors.background;
+        let chip_bg = colors.element_hover;
+        let store_dialog = cx.weak_entity();
+        let before_launch_expanded = self.before_launch_expanded;
+        let kind_fields = self.render_kind_fields(config, editors, window, cx);
+        let env_field = self.render_env_field(config_id, editors, window, cx);
 
         v_flex()
             .id("run-config-form")
@@ -1905,79 +2768,208 @@ impl EditConfigurationsDialog {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4()
-            .gap_3()
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
+            // OpenIDEA .formHeader: Name input + Store as project file inline, bottom border.
+            .child(
+                div()
+                    .w_full()
+                    .pb(px(10.))
+                    .mb(px(4.))
+                    .border_b_1()
+                    .border_color(divider)
+                    .child(self.render_form_row(
+                        "Name",
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(16.))
+                            .items_start()
+                            .child(div().flex_1().min_w(px(160.)).child(self.render_input_box(
+                                &editors.name,
+                                name_error,
+                                false,
+                                window,
+                                cx,
+                            )))
+                            .child(div().pt(px(6.)).flex_none().child(
+                                Self::render_checkbox_control(
+                                    "store-as-project-file",
+                                    store_as_project,
+                                    !has_project_dir && !store_as_project,
+                                    "Store as project file",
+                                    cx,
+                                    move |shared, _, cx| {
+                                        store_dialog
+                                            .update(cx, |this, cx| {
+                                                if let Some(cfg) = this.selected_config_mut() {
+                                                    cfg.scope = if shared {
+                                                        ConfigurationScope::Project
+                                                    } else {
+                                                        ConfigurationScope::Global
+                                                    };
+                                                }
+                                                cx.notify();
+                                            })
+                                            .log_err();
+                                    },
+                                ),
+                            )),
+                        cx,
+                    )),
+            )
+            // OpenIDEA .formSection: bold type title + Modify options link + ⌥M hint.
             .child(
                 h_flex()
-                    .gap_2()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(config_type_icon(config.config_type(), IconSize::Medium))
+                    .relative()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
                     .child(
-                        Label::new(config.config_type().label())
-                            .size(LabelSize::Default)
-                            .weight(FontWeight::SEMIBOLD),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg_strong)
+                            .child(type_label),
+                    )
+                    .child(
+                        h_flex()
+                            .id("modify-options-trigger")
+                            .flex_none()
+                            .gap(px(2.))
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(link_color)
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.modify_menu_open = !this.modify_menu_open;
+                                cx.notify();
+                            }))
+                            .child("Modify options")
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(muted_color)
+                            .child(if cfg!(target_os = "macos") {
+                                "⌥M"
+                            } else {
+                                "Alt+M"
+                            }),
+                    )
+                    .when_some(modify_menu, |this, menu| {
+                        this.child(div().absolute().top(px(22.)).right_0().child(menu))
+                    }),
+            )
+            .child(kind_fields)
+            .child(self.render_form_row(
+                "Working directory",
+                self.render_input_box(&editors.cwd, None, true, window, cx),
+                cx,
+            ))
+            .child(self.render_form_row("Environment variables", env_field, cx))
+            // Collapsible read-only Before launch section (tasks.json cannot express pre-launch tasks).
+            .child(
+                v_flex()
+                    .w_full()
+                    .pt(px(2.))
+                    .gap(px(4.))
+                    .child(
+                        h_flex()
+                            .id("before-launch-toggle")
+                            .gap(px(4.))
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(fg_muted)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.before_launch_expanded = !this.before_launch_expanded;
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(if before_launch_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                            )
+                            .child("Before launch"),
+                    )
+                    .when(before_launch_expanded, |this| {
+                        this.child(
+                            div()
+                                .pl(px(16.))
+                                .text_size(px(12.))
+                                .text_color(muted_color)
+                                .child("Not supported by tasks.json run configurations."),
+                        )
+                    }),
+            )
+            // Option chips (OpenIDEA .chips / .chip).
+            .when(allow_multiple, |this| {
+                this.child(
+                    h_flex().w_full().flex_wrap().gap(px(6.)).child(
+                        h_flex()
+                            .px(px(10.))
+                            .pr(px(4.))
+                            .py(px(2.))
+                            .gap(px(4.))
+                            .items_center()
+                            .rounded_full()
+                            .bg(chip_bg)
+                            .text_size(px(12.))
+                            .text_color(fg_strong)
+                            .child("Allow multiple instances")
+                            .child(
+                                IconButton::new("chip-remove-allow-multiple", IconName::Close)
+                                    .icon_size(IconSize::Custom(rems_from_px(10_f32)))
+                                    .tooltip(Tooltip::text("Remove 'Allow multiple instances'"))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if let Some(cfg) = this.selected_config_mut() {
+                                            cfg.allow_concurrent_runs = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+                )
+            })
+            // Command line preview (OpenIDEA .editPreview).
+            .child(
+                v_flex()
+                    .w_full()
+                    .mt(px(8.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .gap(px(4.))
+                    .rounded(px(4.))
+                    .bg(preview_bg)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted_color)
+                            .child("Command line"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(fg_strong)
+                            .child(if preview.is_empty() { "—" } else { preview.as_str() }.to_string()),
                     ),
             )
-            .child(self.render_form_row("Name:", editors.name.clone()))
-            .child(
-                self.render_form_row(
-                    "",
-                    h_flex()
-                        .gap_4()
-                        .child(
-                            Checkbox::new(
-                                "store-as-project-file",
-                                if store_as_project {
-                                    ToggleState::Selected
-                                } else {
-                                    ToggleState::Unselected
-                                },
-                            )
-                            .label("Store as project file")
-                            .disabled(!has_project_dir && !store_as_project)
-                            .on_click(cx.listener(
-                                |this, state, _window, cx| {
-                                    if let Some(cfg) = this.selected_config_mut() {
-                                        cfg.scope = if matches!(state, ToggleState::Selected) {
-                                            ConfigurationScope::Project
-                                        } else {
-                                            ConfigurationScope::Global
-                                        };
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            Checkbox::new(
-                                "allow-multiple-instances",
-                                if allow_multiple {
-                                    ToggleState::Selected
-                                } else {
-                                    ToggleState::Unselected
-                                },
-                            )
-                            .label("Allow multiple instances")
-                            .on_click(cx.listener(
-                                |this, state, _window, cx| {
-                                    if let Some(cfg) = this.selected_config_mut() {
-                                        cfg.allow_concurrent_runs =
-                                            matches!(state, ToggleState::Selected);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                ),
-            )
-            .child(self.render_kind_fields(config, editors, cx))
-            .child(self.render_form_row("Working directory:", editors.cwd.clone()))
-            .child(self.render_form_row(
-                "Environment variables:",
-                self.render_env_editor(editors, cx),
-            ))
             .into_any_element()
     }
 
@@ -2190,20 +3182,23 @@ impl EditConfigurationsDialog {
 }
 
 impl Render for EditConfigurationsDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border_color = cx.theme().colors().border;
         let divider_color = cx.theme().colors().border_variant;
         let bg_color = cx.theme().colors().surface_background;
         let title_color = cx.theme().colors().text;
         let add_popup = self.render_add_popup(cx);
+        let env_dialog = self.render_env_dialog(window, cx);
 
         v_flex()
             .id("edit-configurations-dialog")
+            .relative()
             .key_context("EditConfigurationsDialog")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
+            .on_key_down(cx.listener(Self::on_dialog_key_down))
             .w(px(DIALOG_WIDTH))
             .max_w_full()
             .max_h_full()
@@ -2279,11 +3274,12 @@ impl Render for EditConfigurationsDialog {
                             .h_full()
                             .min_w_0()
                             .bg(bg_color)
-                            .child(self.render_form(cx)),
+                            .child(self.render_form(window, cx)),
                     )
                     .when_some(add_popup, |this, popup| this.child(popup)),
             )
             .child(self.render_footer(cx))
+            .when_some(env_dialog, |this, dialog| this.child(dialog))
     }
 }
 
@@ -2379,6 +3375,137 @@ fn new_input(
         field.set_text(value, window, cx);
         field
     })
+}
+
+fn subscribe_input_with_window(
+    input: &Entity<InputField>,
+    window: &mut Window,
+    cx: &mut Context<EditConfigurationsDialog>,
+    mut on_change: impl FnMut(
+        &mut EditConfigurationsDialog,
+        String,
+        &mut Window,
+        &mut Context<EditConfigurationsDialog>,
+    ) + 'static,
+) -> Subscription {
+    let entity = cx.weak_entity();
+    let input_weak = input.downgrade();
+    let editor = input.read(cx).editor().clone();
+    editor.subscribe(
+        Box::new(move |event, window, cx| {
+            if !matches!(event, ErasedEditorEvent::BufferEdited) {
+                return;
+            }
+            let Some(text) = input_weak.read_with(cx, |field, cx| field.text(cx)).ok() else {
+                return;
+            };
+            entity
+                .update(cx, |this, cx| on_change(this, text, window, cx))
+                .log_err();
+        }),
+        window,
+        cx,
+    )
+}
+
+/// Formats environment variables as semicolon-delimited `KEY=value` pairs (matching OpenIDEA).
+fn format_env(env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(k, v)| {
+            let mut escaped = String::with_capacity(v.len());
+            for ch in v.chars() {
+                if ch == '\\' || ch == ';' {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
+            format!("{k}={escaped}")
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Parses semicolon-delimited or newline-delimited `KEY=value` pairs (matching OpenIDEA).
+fn parse_env(text: &str) -> Vec<(String, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let multiline = trimmed.contains('\n');
+    let entries: Vec<String> = if multiline {
+        trimmed.lines().map(ToOwned::to_owned).collect()
+    } else {
+        let mut out = Vec::new();
+        let mut current = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                if let Some(&next) = chars.peek() {
+                    if next == ';' || next == '\\' {
+                        current.push(next);
+                        chars.next();
+                        continue;
+                    }
+                }
+            }
+            if ch == ';' {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.push(ch);
+            }
+        }
+        out.push(current);
+        out
+    };
+
+    let mut result = Vec::new();
+    for raw in entries {
+        let line = if multiline {
+            raw.trim()
+        } else {
+            raw.trim_start()
+        };
+        if line.is_empty() || (multiline && line.starts_with('#')) {
+            continue;
+        }
+        let line = if multiline {
+            line.strip_prefix("export ")
+                .map(str::trim_start)
+                .unwrap_or(line)
+        } else {
+            line
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_string();
+        let value = if multiline {
+            let v = value.trim();
+            if (v.starts_with('"') && v.ends_with('"') && v.len() >= 2)
+                || (v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2)
+            {
+                v[1..v.len() - 1].to_string()
+            } else {
+                v.to_string()
+            }
+        } else {
+            value.to_string()
+        };
+        result.push((key, value));
+    }
+    result
+}
+
+fn command_line_preview(config: &RunConfiguration) -> String {
+    let (command, args) = config.kind.to_command_and_args();
+    if command.trim().is_empty() {
+        return String::new();
+    }
+    if args.is_empty() {
+        command
+    } else {
+        format!("{command} {}", join_args(&args))
+    }
 }
 
 fn subscribe_input(
