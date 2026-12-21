@@ -213,11 +213,7 @@ async fn test_basic_fetch_initial_scope_and_variables(
                     variable_list.variables()
                 );
 
-                variable_list.assert_visual_entries(vec![
-                    "v Scope 1",
-                    "    > variable1",
-                    "    > variable2",
-                ]);
+                variable_list.assert_visual_entries(vec!["> variable1", "> variable2"]);
             });
     });
 }
@@ -2275,7 +2271,6 @@ async fn test_add_and_remove_watcher(executor: BackgroundExecutor, cx: &mut Test
     running_state.update(cx, |running_state, cx| {
         running_state.variable_list().update(cx, |_, cx| {
             cx.dispatch_action(&SelectFirst);
-            cx.dispatch_action(&SelectNext);
         });
     });
     cx.run_until_parked();
@@ -2292,9 +2287,8 @@ async fn test_add_and_remove_watcher(executor: BackgroundExecutor, cx: &mut Test
         running_state.variable_list().update(cx, |list, _| {
             list.assert_visual_entries(vec![
                 "> variable1",
-                "v Scope 1",
-                "    > variable1 <=== selected",
-                "    > variable2",
+                "> variable1 <=== selected",
+                "> variable2",
             ]);
         });
     });
@@ -2328,7 +2322,7 @@ async fn test_add_and_remove_watcher(executor: BackgroundExecutor, cx: &mut Test
     // assert watcher for variable1 was removed
     running_state.update(cx, |running_state, cx| {
         running_state.variable_list().update(cx, |list, _| {
-            list.assert_visual_entries(vec!["v Scope 1", "    > variable1", "    > variable2"]);
+            list.assert_visual_entries(vec!["> variable1", "> variable2"]);
         });
     });
 }
@@ -2527,7 +2521,6 @@ async fn test_refresh_watchers(executor: BackgroundExecutor, cx: &mut TestAppCon
     running_state.update(cx, |running_state, cx| {
         running_state.variable_list().update(cx, |_, cx| {
             cx.dispatch_action(&SelectFirst);
-            cx.dispatch_action(&SelectNext);
         });
     });
     cx.run_until_parked();

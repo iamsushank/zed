@@ -56,10 +56,18 @@ pub(crate) struct EntryState {
     parent_reference: VariableReference,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+enum EntryPathKind {
+    Variable,
+    Watcher,
+    Scope,
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub(crate) struct EntryPath {
     pub leaf_name: Option<SharedString>,
     pub indices: Arc<[SharedString]>,
+    kind: EntryPathKind,
 }
 
 impl EntryPath {
@@ -67,6 +75,7 @@ impl EntryPath {
         Self {
             leaf_name: Some(expression.into()),
             indices: Arc::new([]),
+            kind: EntryPathKind::Watcher,
         }
     }
 
@@ -74,6 +83,15 @@ impl EntryPath {
         Self {
             leaf_name: Some(scope_name.into()),
             indices: Arc::new([]),
+            kind: EntryPathKind::Scope,
+        }
+    }
+
+    fn for_variable() -> Self {
+        Self {
+            leaf_name: None,
+            indices: Arc::new([]),
+            kind: EntryPathKind::Variable,
         }
     }
 
@@ -81,6 +99,7 @@ impl EntryPath {
         Self {
             leaf_name: Some(name),
             indices: self.indices.clone(),
+            kind: self.kind,
         }
     }
 
@@ -94,6 +113,7 @@ impl EntryPath {
                 .cloned()
                 .chain(std::iter::once(name))
                 .collect(),
+            kind: self.kind,
         }
     }
 }
@@ -127,7 +147,6 @@ impl DapEntry {
         }
     }
 
-    #[cfg(test)]
     fn name(&self) -> &str {
         match self {
             DapEntry::Watcher(watcher) => &watcher.expression,
@@ -186,7 +205,6 @@ impl ListEntry {
 
 struct VariableColor {
     name: Option<Hsla>,
-    value: Option<Hsla>,
 }
 
 pub struct VariableList {
@@ -204,6 +222,8 @@ pub struct VariableList {
     disabled: bool,
     memory_view: Entity<MemoryView>,
     weak_running: WeakEntity<RunningState>,
+    loaded_scopes: Vec<dap::Scope>,
+    expanded_value: Option<(SharedString, SharedString)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -276,6 +296,8 @@ impl VariableList {
             entry_states: Default::default(),
             weak_running,
             memory_view,
+            loaded_scopes: Vec::new(),
+            expanded_value: None,
         }
     }
 
@@ -380,6 +402,8 @@ impl VariableList {
     pub(crate) fn clear_terminated_variables(&mut self, cx: &mut Context<Self>) {
         self.entries.clear();
         self.entry_states.clear();
+        self.loaded_scopes.clear();
+        self.expanded_value = None;
         self.selection.take();
         self.edited_path.take();
         self.selected_stack_frame_id.take();
@@ -404,9 +428,8 @@ impl VariableList {
 
         let mut contains_local_scope = false;
 
-        let mut stack = scopes
+        let visible_scopes = scopes
             .into_iter()
-            .rev()
             .filter(|scope| {
                 if scope
                     .presentation_hint
@@ -422,15 +445,43 @@ impl VariableList {
                         !session.variables(scope.variables_reference, cx).is_empty()
                     })
             })
-            .map(|scope| {
-                (
-                    scope.variables_reference,
-                    scope.variables_reference,
-                    EntryPath::for_scope(&scope.name),
-                    DapEntry::Scope(scope),
-                )
-            })
             .collect::<Vec<_>>();
+        self.loaded_scopes = visible_scopes.clone();
+        let flatten_single_scope = visible_scopes
+            .first()
+            .is_some_and(|scope| visible_scopes.len() == 1 && !scope.expensive);
+
+        let mut stack = if let Some(scope) = visible_scopes.first().filter(|_| flatten_single_scope)
+        {
+            self.session
+                .update(cx, |session, cx| {
+                    session.variables(scope.variables_reference, cx)
+                })
+                .into_iter()
+                .rev()
+                .map(|variable| {
+                    (
+                        scope.variables_reference,
+                        variable.variables_reference,
+                        EntryPath::for_variable(),
+                        DapEntry::Variable(variable),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            visible_scopes
+                .into_iter()
+                .rev()
+                .map(|scope| {
+                    (
+                        scope.variables_reference,
+                        scope.variables_reference,
+                        EntryPath::for_scope(&scope.name),
+                        DapEntry::Scope(scope),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
 
         let watches = self.session.read(cx).watchers().clone();
         stack.extend(
@@ -453,7 +504,13 @@ impl VariableList {
         {
             match &dap_kind {
                 DapEntry::Watcher(watcher) => path = path.with_child(watcher.expression.clone()),
-                DapEntry::Variable(dap) => path = path.with_name(dap.name.clone().into()),
+                DapEntry::Variable(dap) => {
+                    if path.indices.is_empty() {
+                        path = path.with_child(dap.name.clone().into());
+                    } else {
+                        path = path.with_name(dap.name.clone().into());
+                    }
+                }
                 DapEntry::Scope(dap) => path = path.with_child(dap.name.clone().into()),
             }
 
@@ -1142,6 +1199,9 @@ impl VariableList {
     #[track_caller]
     #[cfg(test)]
     pub(crate) fn scopes(&self) -> Vec<dap::Scope> {
+        if !self.loaded_scopes.is_empty() {
+            return self.loaded_scopes.clone();
+        }
         self.entries
             .iter()
             .filter_map(|entry| match &entry.entry {
@@ -1158,10 +1218,26 @@ impl VariableList {
         let mut scopes: Vec<(dap::Scope, Vec<_>)> = Vec::new();
         let mut idx = 0;
 
+        if self.entries.iter().all(|entry| entry.as_scope().is_none()) {
+            if let Some(scope) = self.loaded_scopes.first() {
+                return vec![(
+                    scope.clone(),
+                    self.entries
+                        .iter()
+                        .filter_map(|entry| entry.as_variable().cloned())
+                        .collect(),
+                )];
+            }
+        }
+
         for entry in self.entries.iter() {
             match &entry.entry {
                 DapEntry::Watcher { .. } => continue,
-                DapEntry::Variable(dap) => scopes[idx].1.push(dap.clone()),
+                DapEntry::Variable(dap) => {
+                    if let Some((_, variables)) = scopes.get_mut(idx) {
+                        variables.push(dap.clone());
+                    }
+                }
                 DapEntry::Scope(scope) => {
                     if !scopes.is_empty() {
                         idx += 1;
@@ -1213,8 +1289,8 @@ impl VariableList {
     fn variable_color(
         &self,
         presentation_hint: Option<&VariablePresentationHint>,
-        value: &str,
-        type_hint: Option<&str>,
+        _value: &str,
+        _type_hint: Option<&str>,
         cx: &Context<Self>,
     ) -> VariableColor {
         let syntax_color_for = |name| {
@@ -1239,52 +1315,24 @@ impl VariableList {
                 VariablePresentationHintKind::Unknown | _ => syntax_color_for("variable"),
             }
         };
-        let value = self
-            .disabled
-            .then(|| Color::Disabled.color(cx))
-            .or_else(|| {
-                syntax_color_for(Self::syntax_token_for_value(value, type_hint))
-                    .or_else(|| syntax_color_for("variable.special"))
-            });
-
-        VariableColor { name, value }
+        VariableColor { name }
     }
 
-    // pattern match by variable value as types are called different things
-    fn syntax_token_for_value(value: &str, type_hint: Option<&str>) -> &'static str {
-        if let Some(hint) = type_hint {
-            match hint.trim().to_ascii_lowercase().as_str() {
-                "bool" | "boolean" => return "boolean",
-                "nonetype" | "null" | "nil" | "none" | "undefined" | "void" => return "comment",
-                "str" | "string" | "char" | "&str" | "string_view" | "std::string" => {
-                    return "string";
-                }
-                "int" | "integer" | "long" | "short" | "byte" | "float" | "double" | "number"
-                | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32"
-                | "uint64" | "usize" | "isize" | "size_t" | "f32" | "f64" => return "number",
-                _ => {}
-            }
-        }
-
-        let trimmed = value.trim();
-        let is_quoted = |quote: char| {
-            trimmed.len() >= 2 && trimmed.starts_with(quote) && trimmed.ends_with(quote)
-        };
-        if is_quoted('"') || is_quoted('\'') {
-            return "string";
-        }
-        match trimmed {
-            "true" | "false" | "True" | "False" | "TRUE" | "FALSE" => "boolean",
-            "nil" | "null" | "None" | "NULL" | "nullptr" | "undefined" | "NoneType" => "comment",
-            _ if !trimmed.is_empty() && trimmed.parse::<f64>().is_ok() => "number",
-            _ => "variable.special",
+    fn is_top_level_variable(&self, path: &EntryPath) -> bool {
+        match path.indices.as_ref() {
+            [_] => true,
+            [parent, _] => self
+                .loaded_scopes
+                .iter()
+                .any(|scope| scope.name.as_str() == parent.as_ref()),
+            _ => false,
         }
     }
 
     fn variable_icon_path(
         presentation_hint: Option<&VariablePresentationHint>,
         type_hint: Option<&str>,
-        depth: usize,
+        is_top_level: bool,
         is_dark: bool,
     ) -> &'static str {
         let kind = presentation_hint.and_then(|hint| hint.kind.as_ref());
@@ -1347,7 +1395,7 @@ impl VariableList {
             }
         }
 
-        if depth <= 1 {
+        if is_top_level {
             pick(
                 "icons/symbols/variable.svg",
                 "icons/symbols/variable_dark.svg",
@@ -1360,14 +1408,13 @@ impl VariableList {
     fn render_variable_value(
         &self,
         entry: &ListEntry,
-        variable_color: &VariableColor,
+        _variable_color: &VariableColor,
         value: String,
         type_hint: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let display_type = type_hint
-            .map(str::trim)
-            .filter(|hint| !hint.is_empty() && !value.starts_with(hint));
+        let display_type = type_hint.map(str::trim).filter(|hint| !hint.is_empty());
+        let show_full_value = value.contains('\n') || value.chars().count() > 60;
         if !value.is_empty() || display_type.is_some() {
             let tooltip_text = match display_type {
                 Some(hint) if !value.is_empty() => format!("{{{hint}}} {value}"),
@@ -1375,7 +1422,9 @@ impl VariableList {
                 None => value.clone(),
             };
             div()
-                .w_full()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .id(entry.item_value_id())
                 .map(|this| {
                     if let Some((_, editor)) = self
@@ -1385,71 +1434,88 @@ impl VariableList {
                     {
                         this.child(div().size_full().px_2().child(editor.clone()))
                     } else {
-                        this.text_color(cx.theme().colors().text_muted)
-                            .when(
-                                !self.disabled
-                                    && self
-                                        .session
-                                        .read(cx)
-                                        .capabilities()
-                                        .supports_set_variable
-                                        .unwrap_or_default(),
-                                |this| {
-                                    let path = entry.path.clone();
-                                    let variable_value = value.clone();
-                                    this.on_click(cx.listener(
-                                        move |this, click: &ClickEvent, window, cx| {
-                                            if click.click_count() < 2 {
-                                                return;
-                                            }
-                                            let editor = Self::create_variable_editor(
-                                                &variable_value,
-                                                window,
-                                                cx,
-                                            );
-                                            this.edited_path = Some((path.clone(), editor));
+                        this.when(
+                            !self.disabled
+                                && self
+                                    .session
+                                    .read(cx)
+                                    .capabilities()
+                                    .supports_set_variable
+                                    .unwrap_or_default(),
+                            |this| {
+                                let path = entry.path.clone();
+                                let variable_value = value.clone();
+                                this.on_click(cx.listener(
+                                    move |this, click: &ClickEvent, window, cx| {
+                                        if click.click_count() < 2 {
+                                            return;
+                                        }
+                                        let editor = Self::create_variable_editor(
+                                            &variable_value,
+                                            window,
+                                            cx,
+                                        );
+                                        this.edited_path = Some((path.clone(), editor));
 
-                                            cx.notify();
-                                        },
-                                    ))
-                                },
-                            )
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        Label::new("=")
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        )
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .gap_1()
+                                .child(
+                                    Label::new("=")
+                                        .single_line()
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .flex_shrink_0(),
+                                )
+                                .when_some(display_type, |this, hint| {
+                                    this.child(
+                                        Label::new(format!("{{{hint}}}"))
                                             .single_line()
-                                            .size(LabelSize::Small)
+                                            .truncate()
+                                            .size(LabelSize::XSmall)
                                             .color(Color::Muted)
                                             .flex_shrink_0(),
                                     )
-                                    .when_some(display_type, |this, hint| {
-                                        this.child(
-                                            Label::new(format!("{{{hint}}}"))
-                                                .single_line()
-                                                .truncate()
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted)
-                                                .flex_shrink_0(),
-                                        )
-                                    })
-                                    .when(!value.is_empty(), |this| {
-                                        this.child(
-                                            Label::new(value.clone())
-                                                .single_line()
-                                                .truncate()
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .when_some(variable_color.value, |this, color| {
-                                                    this.color(Color::from(color))
-                                                })
-                                                .flex_1(),
-                                        )
-                                    }),
-                            )
-                            .tooltip(Tooltip::text(tooltip_text))
+                                })
+                                .when(!value.is_empty(), |this| {
+                                    this.child(
+                                        Label::new(value.clone())
+                                            .single_line()
+                                            .truncate()
+                                            .size(LabelSize::Small)
+                                            .buffer_font(cx)
+                                            .color(Color::Default)
+                                            .flex_1(),
+                                    )
+                                })
+                                .when(show_full_value, |this| {
+                                    let name = entry.entry.name().to_string();
+                                    let full_value = value.clone();
+                                    this.child(
+                                        Button::new(entry.item_value_id(), "Show")
+                                            .label_size(LabelSize::Small)
+                                            .style(ButtonStyle::Transparent)
+                                            .color(Color::Accent)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.expanded_value = Some((
+                                                    name.clone().into(),
+                                                    full_value.clone().into(),
+                                                ));
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .tooltip(Tooltip::text(tooltip_text))
                     }
                 })
                 .into_any_element()
@@ -1758,7 +1824,7 @@ impl VariableList {
         let icon_path = Self::variable_icon_path(
             dap.presentation_hint.as_ref(),
             dap.type_.as_deref(),
-            state.depth,
+            self.is_top_level_variable(&variable.path),
             is_dark,
         );
         let selected_bg = if is_selected && self.focus_handle.contains_focused(window, cx) {
@@ -1826,6 +1892,8 @@ impl VariableList {
                         .gap_1()
                         .text_ui_sm(cx)
                         .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .child(
                             img(ImageSource::Resource(Resource::Embedded(icon_path.into())))
                                 .size(px(14.0))
@@ -1892,11 +1960,7 @@ impl Render for VariableList {
                         }),
                     )
                     .track_scroll(&self.list_handle)
-                    .with_width_from_item(self.max_width_index)
                     .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
-                    .with_horizontal_sizing_behavior(
-                        gpui::ListHorizontalSizingBehavior::Unconstrained,
-                    )
                     .gap_1_5()
                     .size_full()
                     .flex_grow_1(),
@@ -1920,6 +1984,39 @@ impl Render for VariableList {
                 )
                 .with_priority(1)
             }))
+            .when_some(self.expanded_value.clone(), |this, (name, value)| {
+                this.child(
+                    deferred(
+                        anchored().anchor(gpui::Anchor::TopRight).child(
+                            div()
+                                .occlude()
+                                .w(px(420.0))
+                                .max_h(px(280.0))
+                                .p_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().colors().border)
+                                .bg(cx.theme().colors().elevated_surface_background)
+                                .shadow_md()
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.expanded_value = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    v_flex()
+                                        .gap_1()
+                                        .child(Label::new(name).size(LabelSize::Small))
+                                        .child(
+                                            Label::new(value)
+                                                .buffer_font(cx)
+                                                .size(LabelSize::Small),
+                                        ),
+                                ),
+                        ),
+                    )
+                    .with_priority(2),
+                )
+            })
             // .vertical_scrollbar_for(&self.list_handle, window, cx)
             .custom_scrollbars(
                 ui::Scrollbars::new(ScrollAxes::Both)
