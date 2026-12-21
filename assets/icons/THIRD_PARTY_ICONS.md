@@ -17,6 +17,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - copy.svg (from general/copy.svg)
 - debug.svg (from toolwindows/debug.svg)
 - debug_pause.svg (from run/pause.svg)
+- debug_resume.svg (from run/resume.svg)
 - debug_step_into.svg (from run/stepInto.svg)
 - debug_step_out.svg (from run/stepOut.svg)
 - debug_step_over.svg (from run/stepOver.svg)

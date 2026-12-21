@@ -34,8 +34,8 @@ use std::sync::Arc;
 use task::{DebugScenario, SharedTaskContext};
 
 use ui::{
-    ButtonLike, ContextMenu, Divider, ElevationIndex, PopoverMenu, PopoverMenuHandle, SplitButton,
-    Tab, TintColor, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, ContextMenuEntry, Divider, ElevationIndex, PopoverMenu,
+    PopoverMenuHandle, SplitButton, Tab, TintColor, Tooltip, prelude::*,
 };
 use util::redact::redact_command;
 use util::rel_path::RelPath;
@@ -69,6 +69,7 @@ pub struct DebugPanel {
         IndexMap<Entity<DebugSession>, Vec<WeakEntity<DebugSession>>>,
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     header_more_menu_handle: PopoverMenuHandle<ContextMenu>,
+    toolbar_more_menu_handle: PopoverMenuHandle<ContextMenu>,
     fs: Arc<dyn Fs>,
     is_zoomed: bool,
     _subscriptions: [Subscription; 2],
@@ -86,6 +87,7 @@ impl DebugPanel {
             let focus_handle = cx.focus_handle();
             let session_picker_menu_handle = PopoverMenuHandle::default();
             let header_more_menu_handle = PopoverMenuHandle::default();
+            let toolbar_more_menu_handle = PopoverMenuHandle::default();
 
             let focus_subscription = cx.on_focus(
                 &focus_handle,
@@ -117,6 +119,7 @@ impl DebugPanel {
                 fs: workspace.app_state().fs.clone(),
                 session_picker_menu_handle,
                 header_more_menu_handle,
+                toolbar_more_menu_handle,
                 is_zoomed: false,
                 _subscriptions: [focus_subscription, breakpoint_subscription],
                 debug_scenario_scheduled_last: true,
@@ -962,13 +965,8 @@ impl DebugPanel {
                         )
                         .child(Divider::vertical())
                         .child(
-                            IconButton::new("debug-continue", IconName::PlayFilled)
+                            IconButton::new("debug-continue", IconName::DebugResume)
                                 .icon_size(IconSize::Small)
-                                .icon_color(if is_stopped {
-                                    Color::Success
-                                } else {
-                                    Color::Disabled
-                                })
                                 .disabled(!is_stopped)
                                 .on_click(window.listener_for(
                                     &running_state,
@@ -1108,34 +1106,6 @@ impl DebugPanel {
                                     }
                                 }),
                         )
-                        .child(
-                            IconButton::new("debug-run-to-cursor", IconName::DebugRunToCursor)
-                                .icon_size(IconSize::Small)
-                                .disabled(!is_stopped)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.run_to_cursor(cx);
-                                }))
-                                .tooltip(Tooltip::text("Run to Cursor")),
-                        )
-                        .child(
-                            IconButton::new("debug-evaluate", IconName::DebugEvaluate)
-                                .icon_size(IconSize::Small)
-                                .disabled(!is_stopped)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus_expression_input(None, window, cx);
-                                }))
-                                .tooltip({
-                                    let focus_handle = focus_handle.clone();
-                                    move |_window, cx| {
-                                        Tooltip::for_action_in(
-                                            "Evaluate Expression",
-                                            &Evaluate,
-                                            &focus_handle,
-                                            cx,
-                                        )
-                                    }
-                                }),
-                        )
                         .child(Divider::vertical())
                         .child(
                             IconButton::new(
@@ -1230,7 +1200,53 @@ impl DebugPanel {
                                 )
                                 .style(ui::SplitButtonStyle::Outlined),
                             )
-                        }),
+                        })
+                        .child(
+                            PopoverMenu::new("debug-toolbar-more")
+                                .with_handle(self.toolbar_more_menu_handle.clone())
+                                .anchor(Anchor::TopRight)
+                                .trigger_with_tooltip(
+                                    IconButton::new(
+                                        "debug-toolbar-more-button",
+                                        IconName::Ellipsis,
+                                    )
+                                    .icon_size(IconSize::Small),
+                                    Tooltip::text("More"),
+                                )
+                                .menu({
+                                    let is_stopped = is_stopped;
+                                    let this = cx.weak_entity();
+                                    move |window, cx| {
+                                        let this = this.clone();
+                                        Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                                            menu.item(
+                                                ContextMenuEntry::new("Run to Cursor")
+                                                    .disabled(!is_stopped)
+                                                    .handler({
+                                                        let this = this.clone();
+                                                        move |_, cx| {
+                                                            this.update(cx, |this, cx| {
+                                                                this.run_to_cursor(cx);
+                                                            })
+                                                            .ok();
+                                                        }
+                                                    }),
+                                            )
+                                            .item(
+                                                ContextMenuEntry::new("Evaluate Expression")
+                                                    .disabled(!is_stopped)
+                                                    .action(Evaluate.boxed_clone())
+                                                    .handler(|window, cx| {
+                                                        window.dispatch_action(
+                                                            Evaluate.boxed_clone(),
+                                                            cx,
+                                                        );
+                                                    }),
+                                            )
+                                        }))
+                                    }
+                                }),
+                        ),
                 )
                 .child(Divider::vertical())
                 .child(self.render_content_tabs(&running_state, window, cx)),
