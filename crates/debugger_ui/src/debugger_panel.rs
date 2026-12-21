@@ -68,6 +68,7 @@ pub struct DebugPanel {
     pub(crate) sessions_with_children:
         IndexMap<Entity<DebugSession>, Vec<WeakEntity<DebugSession>>>,
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
+    header_more_menu_handle: PopoverMenuHandle<ContextMenu>,
     fs: Arc<dyn Fs>,
     is_zoomed: bool,
     _subscriptions: [Subscription; 2],
@@ -84,6 +85,7 @@ impl DebugPanel {
             let project = workspace.project().clone();
             let focus_handle = cx.focus_handle();
             let session_picker_menu_handle = PopoverMenuHandle::default();
+            let header_more_menu_handle = PopoverMenuHandle::default();
 
             let focus_subscription = cx.on_focus(
                 &focus_handle,
@@ -114,6 +116,7 @@ impl DebugPanel {
                 context_menu: None,
                 fs: workspace.app_state().fs.clone(),
                 session_picker_menu_handle,
+                header_more_menu_handle,
                 is_zoomed: false,
                 _subscriptions: [focus_subscription, breakpoint_subscription],
                 debug_scenario_scheduled_last: true,
@@ -644,7 +647,6 @@ impl DebugPanel {
         cx: &mut Context<Self>,
     ) -> Div {
         let active_session = self.active_session.clone();
-        let focus_handle = self.focus_handle.clone();
         let (
             tab_active_bg,
             tab_active_text,
@@ -664,42 +666,64 @@ impl DebugPanel {
             )
         };
 
-        let new_session_button = IconButton::new("debug-new-session", IconName::Plus)
+        let hide_action = match self.position(window, cx) {
+            DockPosition::Left => workspace::ToggleLeftDock.boxed_clone(),
+            DockPosition::Right => workspace::ToggleRightDock.boxed_clone(),
+            DockPosition::Bottom => workspace::ToggleBottomDock.boxed_clone(),
+        };
+        let hide_button = IconButton::new("debug-hide-panel", IconName::Dash)
             .icon_size(IconSize::Small)
-            .on_click(|_, window, cx| window.dispatch_action(crate::Start.boxed_clone(), cx))
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Start Debug Session", &crate::Start, &focus_handle, cx)
+            .on_click({
+                let hide_action = hide_action.boxed_clone();
+                move |_, window, cx| window.dispatch_action(hide_action.boxed_clone(), cx)
+            })
+            .tooltip(Tooltip::text("Hide"));
+
+        let header_more_menu = PopoverMenu::new("debug-header-more")
+            .with_handle(self.header_more_menu_handle.clone())
+            .anchor(Anchor::TopRight)
+            .trigger_with_tooltip(
+                IconButton::new("debug-header-more-button", IconName::Ellipsis)
+                    .icon_size(IconSize::Small),
+                Tooltip::text("More"),
+            )
+            .menu(move |window, cx| {
+                Some(ContextMenu::build(window, cx, |menu, _, _| {
+                    menu.entry("New Session", Some(crate::Start.boxed_clone()), |window, cx| {
+                        window.dispatch_action(crate::Start.boxed_clone(), cx);
+                    })
+                    .entry(
+                        "Edit debug.json",
+                        Some(zed_actions::OpenProjectDebugTasks.boxed_clone()),
+                        |window, cx| {
+                            window.dispatch_action(
+                                zed_actions::OpenProjectDebugTasks.boxed_clone(),
+                                cx,
+                            );
+                        },
+                    )
+                    .entry("Open Documentation", None, |_, cx| {
+                        cx.open_url("https://zed.dev/docs/debugger");
+                    })
+                    .entry(
+                        "Copy Debug Adapter Arguments",
+                        Some(CopyDebugAdapterArguments.boxed_clone()),
+                        |window, cx| {
+                            window.dispatch_action(CopyDebugAdapterArguments.boxed_clone(), cx);
+                        },
+                    )
+                    .entry(
+                        "Open Debug Adapter Logs",
+                        Some(debugger_tools::OpenDebugAdapterLogs.boxed_clone()),
+                        |window, cx| {
+                            window.dispatch_action(
+                                debugger_tools::OpenDebugAdapterLogs.boxed_clone(),
+                                cx,
+                            );
+                        },
+                    )
+                }))
             });
-
-        let edit_debug_json_button = IconButton::new("debug-edit-debug-json", IconName::Code)
-            .icon_size(IconSize::Small)
-            .on_click(|_, window, cx| {
-                window.dispatch_action(zed_actions::OpenProjectDebugTasks.boxed_clone(), cx);
-            })
-            .tooltip(Tooltip::text("Edit debug.json"));
-
-        let documentation_button =
-            IconButton::new("debug-open-documentation", IconName::CircleHelp)
-                .icon_size(IconSize::Small)
-                .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger"))
-                .tooltip(Tooltip::text("Open Documentation"));
-
-        let logs_button = IconButton::new("debug-open-logs", IconName::Notepad)
-            .icon_size(IconSize::Small)
-            .on_click(|_, window, cx| {
-                window.dispatch_action(debugger_tools::OpenDebugAdapterLogs.boxed_clone(), cx)
-            })
-            .tooltip(Tooltip::text("Open Debug Adapter Logs"));
-
-        let is_side = self.position(window, cx).axis() == gpui::Axis::Horizontal;
-        let close_bottom_panel_button = h_flex().pl_0p5().gap_1().child(Divider::vertical()).child(
-            IconButton::new("debug-close-panel", IconName::Close)
-                .icon_size(IconSize::Small)
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(workspace::ToggleBottomDock.boxed_clone(), cx)
-                })
-                .tooltip(Tooltip::text("Close Panel")),
-        );
 
         let mut session_tabs = Vec::new();
         let mut sessions_iter = self.sessions_with_children.iter();
@@ -814,13 +838,11 @@ impl DebugPanel {
                     .gap_1()
                     .min_w_0()
                     .overflow_x_hidden()
-                    .when(session_tabs.is_empty(), |this| {
-                        this.child(
-                            Label::new("Debug")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                    })
+                    .child(
+                        Label::new("Debug")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
                     .children(session_tabs),
             )
             .child(
@@ -835,11 +857,8 @@ impl DebugPanel {
                             cx,
                         ))
                     })
-                    .child(new_session_button)
-                    .child(edit_debug_json_button)
-                    .child(documentation_button)
-                    .child(logs_button)
-                    .when(!is_side, |this| this.child(close_bottom_panel_button)),
+                    .child(header_more_menu)
+                    .child(hide_button),
             )
     }
 
