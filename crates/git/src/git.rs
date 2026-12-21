@@ -56,7 +56,7 @@ actions!(
         /// next one.
         RestoreAndNext,
         // per-file
-        /// Shows git blame information for the current file.
+        /// Annotates the current file with Git Blame.
         #[action(deprecated_aliases = ["editor::ToggleGitBlame"])]
         Blame,
         /// Shows the git history for the selected file, folder, or project.

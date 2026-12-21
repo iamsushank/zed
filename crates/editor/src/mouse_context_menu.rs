@@ -337,6 +337,7 @@ pub fn deploy_context_menu(
                         "Show History for File",
                         Box::new(git::FileHistory),
                     )
+                    .action("Annotate with Git Blame", Box::new(git::Blame))
                     .action("Toggle Inline Blame", Box::new(ToggleGitBlameInline))
                     .action_disabled_when(
                         !has_git_repo,
