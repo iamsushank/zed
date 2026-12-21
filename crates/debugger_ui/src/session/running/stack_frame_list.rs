@@ -823,20 +823,19 @@ impl StackFrameList {
                             .min_w_0()
                             .flex_1()
                             .child(
-                                Label::new(stack_frame.name.clone())
-                                    .size(LabelSize::Small)
-                                    .single_line()
-                                    .truncate()
-                                    .when(should_deemphasize, |this| this.color(Color::Muted)),
+                                Label::new(if stack_frame.line > 0 {
+                                    format!("{}:{}", stack_frame.name, stack_frame.line)
+                                } else {
+                                    stack_frame.name.clone()
+                                })
+                                .size(LabelSize::Small)
+                                .single_line()
+                                .truncate()
+                                .when(should_deemphasize, |this| this.color(Color::Muted)),
                             )
                             .when_some(file_name, |this, name| {
-                                let location = if stack_frame.line > 0 {
-                                    format!(", {name}:{}", stack_frame.line)
-                                } else {
-                                    format!(", {name}")
-                                };
                                 this.child(
-                                    Label::new(location)
+                                    Label::new(format!(", {name}"))
                                         .size(LabelSize::Small)
                                         .single_line()
                                         .truncate()
@@ -933,19 +932,11 @@ impl StackFrameList {
             }))
             .hover(|style| style.bg(cx.theme().colors().element_hover).cursor_pointer())
             .child(
-                v_flex()
-                    .text_ui_sm(cx)
-                    .truncate()
-                    .text_color(cx.theme().colors().text_muted)
-                    .child(format!(
-                        "Show {} more{}",
-                        stack_frames.len(),
-                        first_stack_frame
-                            .source
-                            .as_ref()
-                            .and_then(|source| source.origin.as_ref())
-                            .map_or(String::new(), |origin| format!(": {}", origin))
-                    )),
+                Label::new(format!("{} library frames hidden", stack_frames.len()))
+                    .size(LabelSize::Small)
+                    .italic()
+                    .color(Color::Muted)
+                    .truncate(),
             )
             .into_any()
     }
