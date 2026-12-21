@@ -21,7 +21,10 @@ use project::debugger::{
 use settings::Settings;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use theme_settings::ThemeSettings;
-use ui::{ContextMenu, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    ContextMenu, DropdownMenu, DropdownStyle, ListItem, ScrollAxes, ScrollableHandle, Tooltip,
+    WithScrollbar, prelude::*,
+};
 use util::{debug_panic, maybe};
 
 static INDENT_STEP_SIZE: Pixels = px(10.0);
@@ -224,6 +227,7 @@ pub struct VariableList {
     weak_running: WeakEntity<RunningState>,
     loaded_scopes: Vec<dap::Scope>,
     expanded_value: Option<(SharedString, SharedString)>,
+    expression_history: Vec<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,7 +276,7 @@ impl VariableList {
 
         let expression_input = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Evaluate expression or add a watch", window, cx);
+            editor.set_placeholder_text("Evaluate expression", window, cx);
             editor.set_use_autoclose(false);
             editor.set_show_gutter(false, cx);
             editor.set_show_wrap_guides(false, cx);
@@ -298,6 +302,7 @@ impl VariableList {
             memory_view,
             loaded_scopes: Vec::new(),
             expanded_value: None,
+            expression_history: Vec::new(),
         }
     }
 
@@ -332,6 +337,7 @@ impl VariableList {
 
         self.expression_input
             .update(cx, |editor, cx| editor.clear(window, cx));
+        self.push_expression_history(expression.clone().into());
 
         let add_watcher_task = self.session.update(cx, |session, cx| {
             session.add_watcher(expression.into(), stack_frame_id, cx)
@@ -343,11 +349,25 @@ impl VariableList {
         .detach_and_log_err(cx);
     }
 
-    fn render_expression_input(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn push_expression_history(&mut self, expression: SharedString) {
+        self.expression_history
+            .retain(|existing| existing != &expression);
+        self.expression_history.insert(0, expression);
+        self.expression_history.truncate(20);
+    }
+
+    fn render_expression_input(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let settings = ThemeSettings::get_global(cx);
         let colors = cx.theme().colors();
+        let text_color = colors.text;
+        let border_color = colors.border_variant;
+        let editor_background = colors.editor_background;
         let text_style = TextStyle {
-            color: colors.text,
+            color: text_color,
             font_family: settings.buffer_font.family.clone(),
             font_features: settings.buffer_font.features.clone(),
             font_size: settings.buffer_font_size(cx).into(),
@@ -356,11 +376,33 @@ impl VariableList {
             ..Default::default()
         };
         let style = EditorStyle {
-            background: colors.editor_background,
+            background: editor_background,
             local_player: cx.theme().players().local(),
             text: text_style,
             ..Default::default()
         };
+
+        let can_add_watch = !self.disabled
+            && self.selected_stack_frame_id.is_some()
+            && !self.expression_input.read(cx).text(cx).trim().is_empty();
+        let history = self.expression_history.clone();
+        let expression_input = self.expression_input.clone();
+        let history_menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            if history.is_empty() {
+                menu = menu.label("No History");
+            } else {
+                for expression in history {
+                    let expression_input = expression_input.clone();
+                    menu = menu.entry(expression.clone(), None, move |window, cx| {
+                        expression_input.update(cx, |editor, cx| {
+                            editor.set_text(expression.clone(), window, cx);
+                            editor.focus_handle(cx).focus(window, cx);
+                        });
+                    });
+                }
+            }
+            menu
+        });
 
         h_flex()
             .id("variable-list-expression-input")
@@ -373,17 +415,29 @@ impl VariableList {
             .gap_1()
             .rounded_sm()
             .border_1()
-            .border_color(colors.border_variant)
-            .bg(colors.editor_background)
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
+            .border_color(border_color)
+            .bg(editor_background)
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .child(EditorElement::new(&self.expression_input, style)),
+            )
+            .child(
+                IconButton::new("add-watch-from-expression", IconName::Plus)
+                    .icon_size(IconSize::Small)
+                    .disabled(!can_add_watch)
+                    .tooltip(Tooltip::text("Add to Watches"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_expression(&menu::Confirm, window, cx);
+                    })),
+            )
+            .child(
+                DropdownMenu::new("evaluate-expression-history", "", history_menu)
+                    .style(DropdownStyle::Ghost)
+                    .trigger_icon(IconName::ChevronDown)
+                    .trigger_tooltip(Tooltip::text("History"))
+                    .disabled(self.selected_stack_frame_id.is_none()),
             )
     }
 
@@ -1951,7 +2005,7 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::toggle_data_breakpoint))
             .on_action(cx.listener(Self::jump_to_variable_memory))
             .when(!session_terminated, |this| {
-                this.child(self.render_expression_input(cx)).child(
+                this.child(self.render_expression_input(window, cx)).child(
                     uniform_list(
                         "variable-list",
                         self.entries.len(),
