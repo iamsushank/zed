@@ -9,9 +9,10 @@ pub use cargo_parser::CargoTestParser;
 pub use export::{ExportFormat, ExportInfo, export_html, export_results, export_xml};
 pub use go_parser::{GoEvent, GoTestParser, parse_go_json_event};
 pub use panel::{
-    CollapseAll, ExpandAll, ExportHtml, ExportXml, Rerun, RerunFailed, ResolvedLocation, Stop,
-    TestRun, TestRunnerPanel, TestSortMode, ToggleFocus, ToggleShowIgnored, ToggleShowPassed,
-    VisibleRow, WorkspaceTestRunnerProvider, init, resolve_test_location,
+    CollapseAll, ExpandAll, ExportHtml, ExportXml, OpenRawOutput, Rerun, RerunFailed,
+    ResolvedLocation, Stop, TestRun, TestRunnerPanel, TestSortMode, ToggleFocus,
+    ToggleShowIgnored, ToggleShowPassed, VisibleRow, WorkspaceTestRunnerProvider, init,
+    resolve_test_location,
 };
 pub use runner::{
     OutputLink, ProcessHandle, RunnerMessage, build_rerun_failed_task, classify_test_task,

@@ -12,10 +12,11 @@ use gpui::{
     Focusable, FontWeight, KeyDownEvent, Pixels, ScrollHandle, Task, WeakEntity, Window, actions,
     div, px, relative,
 };
+use multi_buffer::MultiBuffer;
 use project::{DirectoryLister, Project};
 use regex::Regex;
 use settings::Settings as _;
-use task::SpawnInTerminal;
+use task::{Shell, SpawnInTerminal};
 use text::Point;
 use ui::{
     ContextMenu, Icon, IconButton, IconName, IconSize, Label, LabelSize, PopoverMenu, Tooltip,
@@ -57,10 +58,14 @@ actions!(
         ExportHtml,
         /// Exports the active test results as an XML report.
         ExportXml,
+        /// Opens the full raw output of the active test run in an editor tab.
+        OpenRawOutput,
     ]
 );
 
 const TEST_RUNNER_PANEL_KEY: &str = "TestRunnerPanel";
+const MAX_RAW_LOG_LINES: usize = 50_000;
+const MAX_FALLBACK_LOG_LINES: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TestSortMode {
@@ -77,6 +82,7 @@ pub struct TestRun {
     pub base_task: SpawnInTerminal,
     pub results: TestResults,
     pub raw_log: Vec<String>,
+    pub fallback_log: Vec<String>,
     pub running: bool,
     pub exit_code: Option<i32>,
     pub started_at: Instant,
@@ -102,6 +108,7 @@ impl TestRun {
             base_task,
             results: TestResults::new(),
             raw_log: Vec::new(),
+            fallback_log: Vec::new(),
             running: true,
             exit_code: None,
             started_at: Instant::now(),
@@ -333,6 +340,16 @@ pub struct TestRunnerPanel {
     height: Pixels,
     active: bool,
     on_results_finished: Option<Arc<dyn Fn(&TestRun, &mut AsyncWindowContext) + Send + Sync>>,
+    #[cfg(test)]
+    env_resolver: Option<
+        Box<
+            dyn Fn(&Entity<Project>, Option<Arc<Path>>, &mut App) -> Task<Option<HashMap<String, String>>>,
+        >,
+    >,
+    #[cfg(test)]
+    spawn_override: Option<
+        Arc<dyn Fn(&SpawnInTerminal, TestFramework, &HashMap<String, String>)>,
+    >,
 }
 
 impl TestRunnerPanel {
@@ -359,7 +376,28 @@ impl TestRunnerPanel {
             height: px(280.0),
             active: false,
             on_results_finished: None,
+            #[cfg(test)]
+            env_resolver: None,
+            #[cfg(test)]
+            spawn_override: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_env_resolver_for_test(
+        &mut self,
+        resolver: impl Fn(&Entity<Project>, Option<Arc<Path>>, &mut App) -> Task<Option<HashMap<String, String>>>
+        + 'static,
+    ) {
+        self.env_resolver = Some(Box::new(resolver));
+    }
+
+    #[cfg(test)]
+    pub fn set_spawn_override_for_test(
+        &mut self,
+        override_fn: impl Fn(&SpawnInTerminal, TestFramework, &HashMap<String, String>) + 'static,
+    ) {
+        self.spawn_override = Some(Arc::new(override_fn));
     }
 
     pub fn load(
@@ -404,139 +442,228 @@ impl TestRunnerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Result<ExitStatus>>> {
-        let run_id = self.next_run_id;
-        self.next_run_id += 1;
-
-        let mut run = TestRun::new(run_id, framework, task.clone());
-        let extra_env = self.collect_project_env(cx);
-        let (tx, rx) = async_channel::unbounded::<RunnerMessage>();
-        let (process_handle, process_task) = spawn_test_process(task, framework, extra_env, tx);
-        run.process = Some(process_handle);
-
-        let panel_weak = cx.weak_entity();
-        let on_finished = self.on_results_finished.clone();
-        let pump_task = cx.spawn_in(window, async move |_, cx| {
-            while let Ok(message) = rx.recv().await {
-                let mut batch = vec![message];
-                while let Ok(more) = rx.try_recv() {
-                    batch.push(more);
-                    if batch.len() >= 128 {
-                        break;
-                    }
-                }
-                let mut did_finish = false;
-                let updated = panel_weak.update(cx, |panel, cx| {
-                    let Some(run) = panel.runs.iter_mut().find(|r| r.id == run_id) else {
-                        return false;
-                    };
-                    for msg in batch {
-                        match msg {
-                            RunnerMessage::Events(events) => {
-                                run.results.apply(&events);
-                            }
-                            RunnerMessage::RawLine(line) => {
-                                if run.raw_log.len() < 2000 {
-                                    run.raw_log.push(line);
-                                }
-                            }
-                            RunnerMessage::SpawnError(error) => {
-                                run.raw_log.push(error);
-                                run.running = false;
-                                run.elapsed_ms = Some(run.started_at.elapsed().as_secs_f64() * 1000.0);
-                                run.results.finish(None);
-                                did_finish = true;
-                            }
-                            RunnerMessage::Finished { exit_code } => {
-                                run.running = false;
-                                run.exit_code = exit_code;
-                                run.elapsed_ms = Some(run.started_at.elapsed().as_secs_f64() * 1000.0);
-                                run.results.finish(exit_code);
-                                did_finish = true;
-                            }
-                        }
-                    }
-                    if did_finish {
-                        if panel.selected_id.is_none() {
-                            panel.selected_id = run
-                                .results
-                                .first_failure_id()
-                                .or_else(|| run.results.roots.first().cloned());
-                        }
-                        let statuses = collect_gutter_statuses(run.framework, &run.results);
-                        if !statuses.is_empty()
-                            && let Some(workspace) = panel.workspace.upgrade()
-                        {
-                            let editors: Vec<Entity<Editor>> = workspace
-                                .read(cx)
-                                .items_of_type::<Editor>(cx)
-                                .collect();
-                            for editor in editors {
-                                editor.update(cx, |editor, cx| {
-                                    editor.apply_test_statuses_by_name(&statuses, cx);
-                                });
-                            }
-                        }
-                    }
-                    cx.notify();
-                    true
-                });
-                if !matches!(updated, Ok(true)) {
-                    break;
-                }
-                if did_finish && let Some(callback) = on_finished.as_ref() {
-                    let snapshot = panel_weak.read_with(cx, |panel, _| {
-                        panel
-                            .runs
-                            .iter()
-                            .find(|r| r.id == run_id)
-                            .map(|r| (r.framework, r.base_task.clone(), r.results.clone()))
-                    });
-                    if let Ok(Some((framework, base_task, results))) = snapshot {
-                        let synthetic = TestRun {
-                            id: run_id,
-                            label: base_task.label.clone(),
-                            framework,
-                            base_task,
-                            results,
-                            raw_log: Vec::new(),
-                            running: false,
-                            exit_code: None,
-                            started_at: Instant::now(),
-                            elapsed_ms: None,
-                            process: None,
-                            _pump_task: None,
-                        };
-                        callback(&synthetic, cx);
-                    }
-                }
-            }
-        });
-        run._pump_task = Some(pump_task);
-
-        self.push_run(run);
-        self.selected_id = None;
-        self.collapsed.clear();
-        self.has_manual_collapse = false;
-
-        if let Some(workspace) = self.workspace.upgrade() {
-            workspace.update(cx, |workspace, cx| {
-                workspace.focus_panel::<Self>(window, cx);
-            });
-        }
-        cx.notify();
+        let resolved_cwd = resolve_task_cwd(task.cwd.as_deref(), self.project.read(cx), cx);
+        let terminal_settings_env = self
+            .project
+            .read(cx)
+            .terminal_settings(&resolved_cwd.as_deref().map(Path::to_path_buf), cx)
+            .env
+            .clone();
+        let env_task = self.load_directory_env(resolved_cwd.clone(), cx);
 
         let (result_tx, result_rx) = oneshot::channel();
-        smol::spawn(async move {
-            let result = process_task.await;
-            result_tx.send(result).ok();
+        let panel_weak = cx.weak_entity();
+        let workspace_weak = self.workspace.clone();
+        let on_finished = self.on_results_finished.clone();
+
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(mut extra_env) = env_task.await else {
+                log::warn!(
+                    "Failed to load project environment for test task {:?}; falling back to terminal",
+                    task.label
+                );
+                let terminal_task = workspace_weak.update_in(cx, |workspace, window, cx| {
+                    workspace.spawn_in_terminal(task, window, cx)
+                });
+                let result = match terminal_task {
+                    Ok(terminal_task) => terminal_task.await,
+                    Err(_) => None,
+                };
+                result_tx.send(result).ok();
+                return;
+            };
+
+            extra_env.extend(terminal_settings_env);
+
+            let mut effective_task = task;
+            if let Some(cwd) = resolved_cwd {
+                effective_task.cwd = Some(cwd.to_path_buf());
+            }
+
+            let started = panel_weak.update_in(cx, |panel, window, cx| {
+                let run_id = panel.next_run_id;
+                panel.next_run_id += 1;
+
+                let mut run = TestRun::new(run_id, framework, effective_task.clone());
+                let (tx, rx) = async_channel::unbounded::<RunnerMessage>();
+                #[cfg(test)]
+                if let Some(override_fn) = &panel.spawn_override {
+                    override_fn(&effective_task, framework, &extra_env);
+                    run.running = false;
+                    run.exit_code = Some(0);
+                    panel.push_run(run);
+                    panel.selected_id = None;
+                    panel.collapsed.clear();
+                    panel.has_manual_collapse = false;
+                    cx.notify();
+                    return None;
+                }
+                let (process_handle, process_task) =
+                    spawn_test_process(effective_task, framework, extra_env, tx);
+                run.process = Some(process_handle);
+
+                let pump_panel_weak = cx.weak_entity();
+                let pump_on_finished = on_finished.clone();
+                let pump_task = cx.spawn_in(window, async move |_, cx| {
+                    while let Ok(message) = rx.recv().await {
+                        let mut batch = vec![message];
+                        while let Ok(more) = rx.try_recv() {
+                            batch.push(more);
+                            if batch.len() >= 128 {
+                                break;
+                            }
+                        }
+                        let mut did_finish = false;
+                        let updated = pump_panel_weak.update(cx, |panel, cx| {
+                            let Some(run) = panel.runs.iter_mut().find(|r| r.id == run_id) else {
+                                return false;
+                            };
+                            for msg in batch {
+                                match msg {
+                                    RunnerMessage::Events(events) => {
+                                        run.results.apply(&events);
+                                    }
+                                    RunnerMessage::RawLine {
+                                        line,
+                                        show_in_fallback,
+                                    } => {
+                                        if run.raw_log.len() < MAX_RAW_LOG_LINES {
+                                            run.raw_log.push(line.clone());
+                                        } else if run.raw_log.len() == MAX_RAW_LOG_LINES {
+                                            run.raw_log
+                                                .push("… raw output truncated …".to_string());
+                                        }
+                                        if show_in_fallback
+                                            && run.fallback_log.len() < MAX_FALLBACK_LOG_LINES
+                                        {
+                                            run.fallback_log.push(line);
+                                        }
+                                    }
+                                    RunnerMessage::SpawnError(error) => {
+                                        if run.raw_log.len() < MAX_RAW_LOG_LINES {
+                                            run.raw_log.push(error.clone());
+                                        }
+                                        run.fallback_log.push(error);
+                                        run.running = false;
+                                        run.elapsed_ms =
+                                            Some(run.started_at.elapsed().as_secs_f64() * 1000.0);
+                                        run.results.finish(None);
+                                        did_finish = true;
+                                    }
+                                    RunnerMessage::Finished { exit_code } => {
+                                        run.running = false;
+                                        run.exit_code = exit_code;
+                                        run.elapsed_ms =
+                                            Some(run.started_at.elapsed().as_secs_f64() * 1000.0);
+                                        run.results.finish(exit_code);
+                                        did_finish = true;
+                                    }
+                                }
+                            }
+                            if did_finish {
+                                if panel.selected_id.is_none() {
+                                    panel.selected_id = run
+                                        .results
+                                        .first_failure_id()
+                                        .or_else(|| run.results.roots.first().cloned());
+                                }
+                                let statuses = collect_gutter_statuses(run.framework, &run.results);
+                                if !statuses.is_empty()
+                                    && let Some(workspace) = panel.workspace.upgrade()
+                                {
+                                    let editors: Vec<Entity<Editor>> = workspace
+                                        .read(cx)
+                                        .items_of_type::<Editor>(cx)
+                                        .collect();
+                                    for editor in editors {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.apply_test_statuses_by_name(&statuses, cx);
+                                        });
+                                    }
+                                }
+                            }
+                            cx.notify();
+                            true
+                        });
+                        if !matches!(updated, Ok(true)) {
+                            break;
+                        }
+                        if did_finish && let Some(callback) = pump_on_finished.as_ref() {
+                            let snapshot = pump_panel_weak.read_with(cx, |panel, _| {
+                                panel
+                                    .runs
+                                    .iter()
+                                    .find(|r| r.id == run_id)
+                                    .map(|r| (r.framework, r.base_task.clone(), r.results.clone()))
+                            });
+                            if let Ok(Some((framework, base_task, results))) = snapshot {
+                                let synthetic = TestRun {
+                                    id: run_id,
+                                    label: base_task.label.clone(),
+                                    framework,
+                                    base_task,
+                                    results,
+                                    raw_log: Vec::new(),
+                                    fallback_log: Vec::new(),
+                                    running: false,
+                                    exit_code: None,
+                                    started_at: Instant::now(),
+                                    elapsed_ms: None,
+                                    process: None,
+                                    _pump_task: None,
+                                };
+                                callback(&synthetic, cx);
+                            }
+                        }
+                    }
+                });
+                run._pump_task = Some(pump_task);
+
+                panel.push_run(run);
+                panel.selected_id = None;
+                panel.collapsed.clear();
+                panel.has_manual_collapse = false;
+                cx.notify();
+
+                Some(process_task)
+            });
+
+            if started.is_ok() {
+                workspace_weak
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.focus_panel::<Self>(window, cx);
+                    })
+                    .ok();
+            }
+
+            match started {
+                Ok(Some(process_task)) => {
+                    let result = process_task.await;
+                    result_tx.send(result).ok();
+                }
+                Ok(None) => {
+                    result_tx.send(Some(Ok(ExitStatus::default()))).ok();
+                }
+                Err(_) => {
+                    result_tx.send(None).ok();
+                }
+            }
         })
         .detach();
 
         cx.background_spawn(async move { result_rx.await.ok().flatten() })
     }
 
-    fn collect_project_env(&self, _cx: &App) -> HashMap<String, String> {
-        HashMap::default()
+    fn load_directory_env(
+        &self,
+        cwd: Option<Arc<Path>>,
+        cx: &mut App,
+    ) -> Task<Option<HashMap<String, String>>> {
+        #[cfg(test)]
+        if let Some(resolver) = &self.env_resolver {
+            return resolver(&self.project, cwd, cx);
+        }
+        load_project_env(&self.project, cwd, cx)
     }
 
     pub fn push_run(&mut self, run: TestRun) {
@@ -804,10 +931,41 @@ impl TestRunnerPanel {
                 return lines;
             }
         }
-        if !run.raw_log.is_empty() {
-            return run.raw_log.clone();
+        if !run.fallback_log.is_empty() {
+            return run.fallback_log.clone();
         }
         Vec::new()
+    }
+
+    pub fn open_raw_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.active_run() else {
+            return;
+        };
+        if self.project.read(cx).is_remote() {
+            return;
+        }
+        let title = format!("Test Output: {}", run.label);
+        let text = if run.raw_log.is_empty() {
+            String::new()
+        } else {
+            run.raw_log.join("\n")
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let project = self.project.clone();
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer(&text, None, false, cx)
+        });
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(title));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::for_multibuffer(multi_buffer, Some(project), window, cx);
+            editor.set_read_only(true);
+            editor
+        });
+        workspace.update(cx, |workspace, cx| {
+            workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+        });
     }
 
     fn export_with_format(
@@ -1210,6 +1368,15 @@ impl TestRunnerPanel {
                 )
             })
             .child(
+                IconButton::new("test-open-raw-output", IconName::Terminal)
+                    .icon_size(IconSize::Small)
+                    .disabled(!has_run)
+                    .tooltip(Tooltip::text("Open Raw Output"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_raw_output(window, cx);
+                    })),
+            )
+            .child(
                 PopoverMenu::new("test-export-menu")
                     .trigger_with_tooltip(
                         IconButton::new("test-export", IconName::Download)
@@ -1567,6 +1734,32 @@ impl TestRunnerPanel {
     }
 }
 
+fn resolve_task_cwd(task_cwd: Option<&Path>, project: &Project, cx: &App) -> Option<Arc<Path>> {
+    if let Some(cwd) = task_cwd {
+        let cwd = cwd.to_string_lossy();
+        let tilde_substituted = shellexpand::tilde(&cwd);
+        Some(Arc::from(Path::new(tilde_substituted.as_ref())))
+    } else {
+        project.active_project_directory(cx)
+    }
+}
+
+fn load_project_env(
+    project: &Entity<Project>,
+    cwd: Option<Arc<Path>>,
+    cx: &mut App,
+) -> Task<Option<HashMap<String, String>>> {
+    let Some(cwd) = cwd else {
+        return Task::ready(None);
+    };
+    let shell = Shell::Program(util::get_system_shell());
+    let environment = project.read(cx).environment().clone();
+    let env_task = environment.update(cx, |project_env, cx| {
+        project_env.local_directory_environment(&shell, cwd, cx)
+    });
+    cx.background_spawn(env_task)
+}
+
 fn collect_gutter_statuses(
     framework: TestFramework,
     results: &TestResults,
@@ -1674,6 +1867,9 @@ impl Render for TestRunnerPanel {
             .on_action(cx.listener(|this, _: &ExportXml, window, cx| {
                 this.export_with_format(ExportFormat::Xml, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenRawOutput, window, cx| {
+                this.open_raw_output(window, cx)
+            }))
             .size_full()
             .bg(colors.panel_background)
             .child(self.render_toolbar(cx))
@@ -1750,6 +1946,13 @@ impl workspace::TestRunnerProvider for WorkspaceTestRunnerProvider {
     ) -> Option<Task<Option<Result<ExitStatus>>>> {
         let framework = classify_test_task(task)?;
         let workspace = self.workspace.upgrade()?;
+        if workspace.read(cx).project().read(cx).is_remote() {
+            log::debug!(
+                "TestRunnerProvider: skipping remote project for test task {:?}",
+                task.label
+            );
+            return None;
+        }
         let panel = workspace.read(cx).panel::<TestRunnerPanel>(cx)?;
         let task_clone = task.clone();
         Some(panel.update(cx, |panel, cx| {
@@ -1970,5 +2173,298 @@ mod tests {
         let statuses = collect_gutter_statuses(TestFramework::Go, &results);
         assert_eq!(statuses.get("TestMath"), Some(&RunnableTaskStatus::Failed));
         assert_eq!(statuses.get("TestOk"), Some(&RunnableTaskStatus::Passed));
+    }
+
+    async fn create_panel_with_workspace(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<Project>,
+        Entity<TestRunnerPanel>,
+        gpui::AnyWindowHandle,
+    ) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/project", json!({ "main_test.go": "package main\n" }))
+            .await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let panel = cx.new(|cx| TestRunnerPanel::new(workspace.downgrade(), project.clone(), cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_panel(panel.clone(), window, cx);
+        });
+        let handle = cx.window_handle();
+        (workspace, project, panel, handle)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_env_from_project_reaches_child_and_task_env_overrides(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (workspace, _project, panel, window) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script_path = dir.path().join("cargo");
+        std::fs::write(
+            &script_path,
+            r#"#!/bin/sh
+echo "running 1 test"
+echo "PROJECT_ONLY=$PROJECT_ONLY"
+echo "SETTINGS_OVERRIDE=$SETTINGS_OVERRIDE"
+echo "TASK_OVERRIDE=$TASK_OVERRIDE"
+echo "test env_check ... ok"
+echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+"#,
+        )
+        .expect("write script");
+        let mut perms = std::fs::metadata(&script_path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).expect("chmod");
+
+        cx.update(|_window, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{"terminal":{"env":{"SETTINGS_OVERRIDE":"from_settings","TASK_OVERRIDE":"from_settings"}}}"#,
+                        cx,
+                    )
+                    .expect("set terminal env settings");
+            });
+        });
+
+        let expected_cwd = dir.path().to_path_buf();
+        let observed_cwd = Arc::new(parking_lot::Mutex::new(None));
+        let observed_cwd_clone = observed_cwd.clone();
+        let captured_spawn = Arc::new(parking_lot::Mutex::new(None));
+        let captured_spawn_clone = captured_spawn.clone();
+        panel.update(cx, |panel, _| {
+            panel.set_env_resolver_for_test(move |_project, cwd, _cx| {
+                *observed_cwd_clone.lock() = cwd.map(|p| p.to_path_buf());
+                let mut env = HashMap::default();
+                env.insert("PROJECT_ONLY".to_string(), "from_project".to_string());
+                env.insert("SETTINGS_OVERRIDE".to_string(), "from_project".to_string());
+                env.insert("TASK_OVERRIDE".to_string(), "from_project".to_string());
+                Task::ready(Some(env))
+            });
+            panel.set_spawn_override_for_test(move |task, framework, extra_env| {
+                *captured_spawn_clone.lock() = Some((task.clone(), framework, extra_env.clone()));
+            });
+        });
+
+        let mut task_env = HashMap::default();
+        task_env.insert("TASK_OVERRIDE".to_string(), "from_task".to_string());
+
+        let task = SpawnInTerminal {
+            label: "cargo test".to_string(),
+            full_label: "cargo test".to_string(),
+            command: Some(script_path.to_string_lossy().into_owned()),
+            args: vec!["test".to_string()],
+            env: task_env,
+            cwd: Some(expected_cwd.clone()),
+            ..Default::default()
+        };
+
+        let _status_task = workspace.update_in(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.start_task(task, TestFramework::Cargo, window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(*observed_cwd.lock(), Some(expected_cwd));
+        let (effective_task, framework, extra_env) = captured_spawn
+            .lock()
+            .take()
+            .expect("start_task should spawn test process");
+
+        assert_eq!(
+            extra_env.get("PROJECT_ONLY").map(String::as_str),
+            Some("from_project")
+        );
+        assert_eq!(
+            extra_env.get("SETTINGS_OVERRIDE").map(String::as_str),
+            Some("from_settings")
+        );
+        assert_eq!(
+            effective_task.env.get("TASK_OVERRIDE").map(String::as_str),
+            Some("from_task")
+        );
+
+        let (tx, rx) = async_channel::unbounded();
+        let (_handle, process_task) = spawn_test_process(effective_task, framework, extra_env, tx);
+        let (status, raw_log) = smol::block_on(async {
+            let status = process_task.await;
+            let mut raw_log = Vec::new();
+            while let Ok(message) = rx.try_recv() {
+                if let RunnerMessage::RawLine { line, .. } = message {
+                    raw_log.push(line);
+                }
+            }
+            (status, raw_log)
+        });
+        assert!(status.expect("exit result").expect("exit ok").success());
+        assert!(
+            raw_log.iter().any(|line| line == "PROJECT_ONLY=from_project"),
+            "missing PROJECT_ONLY in {raw_log:?}"
+        );
+        assert!(
+            raw_log
+                .iter()
+                .any(|line| line == "SETTINGS_OVERRIDE=from_settings"),
+            "missing SETTINGS_OVERRIDE in {raw_log:?}"
+        );
+        assert!(
+            raw_log.iter().any(|line| line == "TASK_OVERRIDE=from_task"),
+            "missing TASK_OVERRIDE in {raw_log:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_falls_back_to_terminal_when_env_fails_to_load(cx: &mut TestAppContext) {
+        struct RecordingTerminalProvider {
+            spawned_labels: Arc<parking_lot::Mutex<Vec<String>>>,
+        }
+
+        impl workspace::TerminalProvider for RecordingTerminalProvider {
+            fn spawn(
+                &self,
+                task: SpawnInTerminal,
+                _window: &mut Window,
+                _cx: &mut App,
+            ) -> Task<Option<Result<ExitStatus>>> {
+                self.spawned_labels.lock().push(task.label);
+                Task::ready(Some(Ok(ExitStatus::default())))
+            }
+        }
+
+        let (workspace, _project, panel, window) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        let spawned_labels = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        workspace.update(cx, |workspace, _| {
+            workspace.set_terminal_provider(RecordingTerminalProvider {
+                spawned_labels: spawned_labels.clone(),
+            });
+        });
+
+        panel.update(cx, |panel, _| {
+            panel.set_env_resolver_for_test(|_project, _cwd, _cx| Task::ready(None));
+        });
+
+        let task = SpawnInTerminal {
+            label: "go test ./...".to_string(),
+            full_label: "go test ./...".to_string(),
+            command: Some("go".to_string()),
+            args: vec!["test".to_string(), "./...".to_string()],
+            cwd: Some(PathBuf::from("/project")),
+            ..Default::default()
+        };
+
+        let result_task = workspace.update_in(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.start_task(task, TestFramework::Go, window, cx)
+            })
+        });
+        cx.run_until_parked();
+
+        assert_eq!(panel.read_with(cx, |panel, _| panel.runs_len()), 0);
+        assert_eq!(*spawned_labels.lock(), vec!["go test ./..."]);
+        assert!(result_task.await.expect("result").expect("exit ok").success());
+    }
+
+    #[gpui::test]
+    async fn test_remote_project_is_not_intercepted(cx: &mut TestAppContext) {
+        use workspace::TestRunnerProvider as _;
+
+        let (workspace, project, _panel, window) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        let provider = WorkspaceTestRunnerProvider {
+            workspace: workspace.downgrade(),
+        };
+        let go_task = SpawnInTerminal {
+            label: "go test ./...".to_string(),
+            command: Some("go".to_string()),
+            args: vec!["test".to_string(), "./...".to_string()],
+            ..Default::default()
+        };
+        let cargo_task = SpawnInTerminal {
+            label: "cargo test".to_string(),
+            command: Some("cargo".to_string()),
+            args: vec!["test".to_string()],
+            ..Default::default()
+        };
+
+        project.update(cx, |project, _| {
+            project.mark_as_collab_for_testing();
+            assert!(project.is_remote());
+        });
+
+        let (go_intercepted, cargo_intercepted) = cx.update(|window, cx| {
+            (
+                provider.try_run(&go_task, window, cx).is_some(),
+                provider.try_run(&cargo_task, window, cx).is_some(),
+            )
+        });
+        assert!(!go_intercepted, "remote go test task must not be intercepted");
+        assert!(
+            !cargo_intercepted,
+            "remote cargo test task must not be intercepted"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_open_raw_output_opens_read_only_editor_with_full_log(cx: &mut TestAppContext) {
+        let (workspace, _project, panel, window) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        panel.update(cx, |panel, cx| {
+            panel.push_finished_results_for_test(
+                TestFramework::Go,
+                "go test ./pkg",
+                sample_results(),
+                cx,
+            );
+            if let Some(run) = panel.active_run_mut() {
+                run.raw_log = vec![
+                    r#"{"Action":"run","Test":"TestAlpha"}"#.to_string(),
+                    "stderr line".to_string(),
+                ];
+            }
+        });
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_raw_output(window, cx);
+            });
+        });
+
+        let (text, read_only, title) = workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace
+                .items_of_type::<Editor>(cx)
+                .next()
+                .expect("raw output editor opened");
+            let editor_ref = editor.read(cx);
+            let buffer = editor_ref.buffer().read(cx);
+            (
+                editor_ref.text(cx),
+                editor_ref.read_only(cx),
+                buffer.title(cx).to_string(),
+            )
+        });
+
+        assert!(read_only);
+        assert_eq!(title, "Test Output: go test ./pkg");
+        assert_eq!(
+            text,
+            "{\"Action\":\"run\",\"Test\":\"TestAlpha\"}\nstderr line"
+        );
     }
 }

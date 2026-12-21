@@ -28,8 +28,13 @@ pub struct OutputLink {
 #[derive(Debug)]
 pub enum RunnerMessage {
     Events(Vec<TestEvent>),
-    RawLine(String),
-    Finished { exit_code: Option<i32> },
+    RawLine {
+        line: String,
+        show_in_fallback: bool,
+    },
+    Finished {
+        exit_code: Option<i32>,
+    },
     SpawnError(String),
 }
 
@@ -453,11 +458,17 @@ pub fn spawn_test_process(
                     };
                     let cleaned = strip_ansi(&raw_line);
                     let events = parser.feed(&cleaned);
+                    let show_in_fallback =
+                        events.is_empty() && (is_stderr || framework == TestFramework::Cargo);
                     if !events.is_empty() {
                         tx.send(RunnerMessage::Events(events)).await.ok();
-                    } else if is_stderr || framework == TestFramework::Cargo {
-                        tx.send(RunnerMessage::RawLine(cleaned)).await.ok();
                     }
+                    tx.send(RunnerMessage::RawLine {
+                        line: cleaned,
+                        show_in_fallback,
+                    })
+                    .await
+                    .ok();
                 }
             }
         }
@@ -603,5 +614,83 @@ mod tests {
         assert_eq!(links[1].path, "src/lib.rs");
         assert_eq!(links[1].line, 42);
         assert_eq!(links[1].col, Some(9));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_test_process_captures_full_go_json_raw_log_and_respects_env_order() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script_path = dir.path().join("go");
+        std::fs::write(
+            &script_path,
+            r#"#!/bin/sh
+echo '{"Action":"output","Package":"example.com/pkg","Test":"TestEnv","Output":"PROJECT='"$PROJECT_ONLY"' OVERRIDE='"$OVERRIDE_VAR"'\n"}'
+echo '{"Action":"pass","Package":"example.com/pkg","Test":"TestEnv","Elapsed":0.01}'
+echo 'diagnostic on stderr' >&2
+"#,
+        )
+        .expect("write script");
+        let mut perms = std::fs::metadata(&script_path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).expect("chmod");
+
+        let mut task_env = HashMap::default();
+        task_env.insert("OVERRIDE_VAR".to_string(), "from_task".to_string());
+
+        let mut extra_env = HashMap::default();
+        extra_env.insert("PROJECT_ONLY".to_string(), "from_project".to_string());
+        extra_env.insert("OVERRIDE_VAR".to_string(), "from_project".to_string());
+
+        let spawn_task = SpawnInTerminal {
+            label: "go test ./...".to_string(),
+            full_label: "go test ./...".to_string(),
+            command: Some(script_path.to_string_lossy().into_owned()),
+            args: vec!["test".to_string(), "./...".to_string()],
+            env: task_env,
+            cwd: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+
+        let (tx, rx) = async_channel::unbounded();
+        let (_handle, process_task) =
+            spawn_test_process(spawn_task, TestFramework::Go, extra_env, tx);
+
+        let (status, messages) = smol::block_on(async {
+            let status = process_task.await;
+            let mut messages = Vec::new();
+            while let Ok(message) = rx.try_recv() {
+                messages.push(message);
+            }
+            (status, messages)
+        });
+
+        assert!(status.expect("exit result").expect("exit ok").success());
+
+        let mut raw_lines = Vec::new();
+        let mut fallback_lines = Vec::new();
+        for message in messages {
+            if let RunnerMessage::RawLine {
+                line,
+                show_in_fallback,
+            } = message
+            {
+                raw_lines.push(line.clone());
+                if show_in_fallback {
+                    fallback_lines.push(line);
+                }
+            }
+        }
+
+        assert!(
+            raw_lines
+                .iter()
+                .any(|line| line.contains("PROJECT=from_project OVERRIDE=from_task")),
+            "expected merged env in raw_log, got: {raw_lines:?}"
+        );
+        assert!(raw_lines.iter().any(|line| line.contains(r#""Action":"pass""#)));
+        assert!(raw_lines.iter().any(|line| line == "diagnostic on stderr"));
+        assert_eq!(fallback_lines, vec!["diagnostic on stderr"]);
     }
 }
