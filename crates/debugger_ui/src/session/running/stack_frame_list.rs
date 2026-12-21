@@ -622,36 +622,33 @@ impl StackFrameList {
             .read_with(cx, |state, _| state.thread_id())
             .ok()
             .flatten();
-        let (selected_label, selected_status) = threads
+        let selected_label = threads
             .iter()
             .find(|(thread, _)| selected_thread_id.map(|id| id.0) == Some(thread.id))
             .or_else(|| threads.first())
-            .map(|(thread, status)| {
+            .map(|(thread, _)| {
                 let label = if thread.name.is_empty() {
                     format!("Tid: {}", thread.id)
                 } else {
                     thread.name.clone()
                 };
-                (truncate_and_trailoff(&label, 80), *status)
+                truncate_and_trailoff(&label, 80)
             })?;
 
-        let (dot_color, status_text) = Self::thread_status_display(selected_status);
         let trigger = h_flex()
             .w_full()
             .min_w_0()
             .gap_1p5()
-            .child(Indicator::dot().color(dot_color))
+            .child(
+                Icon::new(IconName::DebugThread)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
             .child(
                 Label::new(selected_label)
                     .size(LabelSize::Small)
                     .truncate()
                     .flex_1(),
-            )
-            .child(
-                Label::new(status_text)
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted)
-                    .flex_shrink_0(),
             )
             .into_any_element();
 

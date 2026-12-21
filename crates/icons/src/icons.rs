@@ -103,6 +103,7 @@ pub enum IconName {
     DebugStepInto,
     DebugStepOut,
     DebugStepOver,
+    DebugThread,
     DebugViewBreakpoints,
     Delete,
     Diff,
