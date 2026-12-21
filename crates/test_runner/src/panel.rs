@@ -1230,7 +1230,7 @@ impl TestRunnerPanel {
                                 }
                             })
                             .entry("Export as XML…", None, {
-                                let panel = panel_for_xml.clone();
+                                let panel = panel_for_xml;
                                 move |window, cx| {
                                     panel.update(cx, |this, cx| {
                                         this.export_with_format(ExportFormat::Xml, window, cx);
