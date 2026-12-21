@@ -1357,13 +1357,13 @@ impl Panel for TodoPanel {
         self.is_visible = active;
         if active {
             match self.tab {
-                TodoTab::Project => self.scan_project(cx),
+                TodoTab::Project => {
+                    if !self.has_scanned_project && !self.is_scanning_project {
+                        self.scan_project(cx);
+                    }
+                }
                 TodoTab::CurrentFile => self.scan_current_file(cx),
             }
-        } else {
-            self.project_scan_generation = self.project_scan_generation.wrapping_add(1);
-            self.project_scan_task = None;
-            self.is_scanning_project = false;
         }
     }
 
@@ -1742,6 +1742,67 @@ mod tests {
         cx.run_until_parked();
         panel.read_with(cx, |panel, _| {
             assert!(!panel.is_scanning_project());
+            assert_eq!(panel.project_item_count, 2);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_project_scan_runs_once_until_refresh(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let root = path!("/project");
+        fs.insert_tree(
+            root,
+            json!({
+                "main.rs": "// TODO initial\n",
+            }),
+        )
+        .await;
+
+        let project = Project::test(fs.clone(), [Path::new(root)], cx).await;
+        let (window, panel) = create_panel(&project, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(true, window, cx);
+        });
+        cx.run_until_parked();
+
+        let first_generation = panel.read_with(cx, |panel, _| {
+            assert!(panel.has_scanned_project);
+            assert!(!panel.is_scanning_project());
+            assert_eq!(panel.project_item_count, 1);
+            panel.project_scan_generation()
+        });
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(false, window, cx);
+        });
+        fs.save(
+            Path::new(path!("/project/main.rs")),
+            &"// TODO initial\n// FIXME added\n".into(),
+            language::LineEnding::Unix,
+        )
+        .await
+        .expect("save updated file");
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(true, window, cx);
+        });
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.project_scan_generation(), first_generation);
+            assert!(panel.has_scanned_project);
+            assert_eq!(panel.project_item_count, 1);
+        });
+
+        panel.update(cx, |panel, cx| {
+            panel.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.project_scan_generation() > first_generation);
             assert_eq!(panel.project_item_count, 2);
         });
     }
