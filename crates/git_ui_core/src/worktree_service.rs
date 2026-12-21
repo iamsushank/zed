@@ -224,6 +224,10 @@ impl ToastView for WorktreeFetchFailedToast {
     fn auto_dismiss(&self) -> bool {
         false
     }
+
+    fn message(&self) -> Option<gpui::SharedString> {
+        Some(format!("git fetch failed for {}", self.remote_branch_name).into())
+    }
 }
 
 impl Render for WorktreeFetchFailedToast {

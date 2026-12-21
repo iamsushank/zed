@@ -254,7 +254,15 @@ impl Focusable for AnnouncementToastNotification {
 
 impl EventEmitter<DismissEvent> for AnnouncementToastNotification {}
 impl EventEmitter<SuppressEvent> for AnnouncementToastNotification {}
-impl Notification for AnnouncementToastNotification {}
+impl Notification for AnnouncementToastNotification {
+    fn session_title(&self, _cx: &gpui::App) -> gpui::SharedString {
+        self.content.heading.clone()
+    }
+
+    fn session_message(&self, _cx: &gpui::App) -> Option<gpui::SharedString> {
+        Some(self.content.description.clone())
+    }
+}
 
 impl Render for AnnouncementToastNotification {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -131,6 +131,10 @@ impl ToastView for StatusToast {
     fn auto_dismiss(&self) -> bool {
         self.auto_dismiss
     }
+
+    fn message(&self) -> Option<SharedString> {
+        Some(self.text.clone())
+    }
 }
 
 impl Focusable for StatusToast {

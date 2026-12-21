@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    AnyView, DismissEvent, Entity, EntityId, FocusHandle, ManagedView, MouseButton, Subscription,
-    Task,
+    AnyView, DismissEvent, Entity, EntityId, FocusHandle, ManagedView, MouseButton, SharedString,
+    Subscription, Task,
 };
 use ui::{animation::DefaultAnimations, prelude::*};
 use zed_actions::toast;
@@ -47,6 +47,10 @@ pub trait ToastView: ManagedView {
 
     fn auto_dismiss(&self) -> bool {
         true
+    }
+
+    fn message(&self) -> Option<SharedString> {
+        None
     }
 }
 
@@ -114,6 +118,10 @@ impl ToastLayer {
             duration_remaining: None,
             dismiss_timer: None,
         }
+    }
+
+    pub fn active_toast_id(&self) -> Option<EntityId> {
+        self.active_toast.as_ref().map(|toast| toast.id)
     }
 
     pub fn toggle_toast<V>(&mut self, cx: &mut Context<Self>, new_toast: Entity<V>)

@@ -11,6 +11,14 @@ use util::ResultExt;
 pub fn init(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut App) {
     let notification_store = cx.new(|cx| NotificationStore::new(client, user_store, cx));
     cx.set_global(GlobalNotificationStore(notification_store));
+    cx.observe_new(
+        |workspace: &mut workspace::Workspace,
+         _: Option<&mut gpui::Window>,
+         _: &mut gpui::Context<workspace::Workspace>| {
+            crate::session_panel::register(workspace);
+        },
+    )
+    .detach();
 }
 
 struct GlobalNotificationStore(Entity<NotificationStore>);

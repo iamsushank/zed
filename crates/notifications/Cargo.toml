@@ -26,6 +26,7 @@ component.workspace = true
 gpui.workspace = true
 rpc.workspace = true
 sum_tree.workspace = true
+theme.workspace = true
 time.workspace = true
 ui.workspace = true
 util.workspace = true
@@ -33,7 +34,11 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
 
 [package.metadata.cargo-shear]
 ignored = ["component"]

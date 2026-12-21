@@ -4,8 +4,8 @@ use crate::{
 use anyhow::Context as _;
 use gpui::{
     AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context, DismissEvent,
-    Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render, ScrollHandle, Task,
-    TextStyleRefinement, UnderlineStyle, WeakEntity,
+    Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render, ScrollHandle, SharedString,
+    Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
@@ -66,6 +66,24 @@ impl NotificationId {
 pub trait Notification:
     EventEmitter<DismissEvent> + EventEmitter<SuppressEvent> + Focusable + Render
 {
+    fn session_title(&self, _cx: &App) -> SharedString {
+        "Notification".into()
+    }
+
+    fn session_message(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    fn session_actions(
+        &self,
+        _this: WeakEntity<Self>,
+        _cx: &App,
+    ) -> Vec<crate::session_notifications::SessionNotificationAction>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
 }
 
 pub struct SuppressEvent;
@@ -89,7 +107,11 @@ pub(crate) struct ResourceApprovalNotification {
 
 impl EventEmitter<DismissEvent> for ResourceApprovalNotification {}
 impl EventEmitter<SuppressEvent> for ResourceApprovalNotification {}
-impl Notification for ResourceApprovalNotification {}
+impl Notification for ResourceApprovalNotification {
+    fn session_title(&self, _cx: &App) -> SharedString {
+        "Resource approval".into()
+    }
+}
 
 impl Focusable for ResourceApprovalNotification {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -567,8 +589,16 @@ impl Workspace {
         cx: &mut Context<Self>,
         build_notification: impl FnOnce(&mut Context<Self>) -> Entity<V>,
     ) {
+        let mut recorded = None;
         self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
             let notification = build_notification(cx);
+            recorded = Some((
+                notification.read(cx).session_title(cx),
+                notification.read(cx).session_message(cx),
+                notification
+                    .read(cx)
+                    .session_actions(notification.downgrade(), cx),
+            ));
             cx.subscribe(&notification, {
                 let id = id.clone();
                 move |this, _, _: &DismissEvent, cx| {
@@ -586,6 +616,9 @@ impl Workspace {
 
             notification.into()
         });
+        if let Some((title, message, actions)) = recorded {
+            self.record_session_notification(title, message, actions, cx);
+        }
     }
 
     /// Shows a notification in this workspace's window. Caller must handle dismiss.
@@ -682,9 +715,26 @@ impl Workspace {
             .cloned()
             .collect::<Vec<_>>();
         for (id, build_notification) in app_notifications {
+            let mut recorded = None;
             self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
-                build_notification(cx)
+                let notification = build_notification(cx);
+                if let Ok(message) = notification
+                    .clone()
+                    .downcast::<simple_message_notification::MessageNotification>()
+                {
+                    recorded = Some((
+                        message.read(cx).session_title(cx),
+                        message.read(cx).session_message(cx),
+                        message.read(cx).session_actions(message.downgrade(), cx),
+                    ));
+                } else {
+                    recorded = Some(("Notification".into(), None, Vec::new()));
+                }
+                notification
             });
+            if let Some((title, message, actions)) = recorded {
+                self.record_session_notification(title, message, actions, cx);
+            }
         }
     }
 
@@ -731,7 +781,51 @@ impl Focusable for LanguageServerPrompt {
     }
 }
 
-impl Notification for LanguageServerPrompt {}
+impl Notification for LanguageServerPrompt {
+    fn session_title(&self, _cx: &App) -> SharedString {
+        self.request
+            .as_ref()
+            .map(|request| request.lsp_name.clone().into())
+            .unwrap_or_else(|| "Language server".into())
+    }
+
+    fn session_message(&self, _cx: &App) -> Option<SharedString> {
+        self.request
+            .as_ref()
+            .map(|request| request.message.clone().into())
+    }
+
+    fn session_actions(
+        &self,
+        prompt: WeakEntity<Self>,
+        _cx: &App,
+    ) -> Vec<crate::session_notifications::SessionNotificationAction> {
+        let Some(request) = self.request.as_ref() else {
+            return Vec::new();
+        };
+        request
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let prompt = prompt.clone();
+                crate::session_notifications::SessionNotificationAction {
+                    label: action.title.clone().into(),
+                    run: Arc::new(move |window, cx| {
+                        let Some(prompt) = prompt.upgrade() else {
+                            return;
+                        };
+                        window
+                            .spawn(cx, async move |cx| {
+                                LanguageServerPrompt::select_option(prompt, index, cx).await
+                            })
+                            .detach();
+                    }),
+                }
+            })
+            .collect()
+    }
+}
 
 impl LanguageServerPrompt {
     pub fn new(request: project::LanguageServerPromptRequest, cx: &mut Context<Self>) -> Self {
@@ -960,8 +1054,8 @@ pub mod simple_message_notification {
     use std::time::{Duration, Instant};
 
     use gpui::{
-        AnyElement, DismissEvent, EventEmitter, FocusHandle, Focusable, ParentElement, Render,
-        ScrollHandle, SharedString, Styled, Task,
+        AnyElement, App, DismissEvent, EventEmitter, FocusHandle, Focusable, ParentElement, Render,
+        ScrollHandle, SharedString, Styled, Task, WeakEntity,
     };
     use ui::{
         ContextMenu, CopyButton, PopoverMenu, SplitButton, SplitButtonStyle, Tooltip,
@@ -1154,6 +1248,7 @@ pub mod simple_message_notification {
         show_close_button: bool,
         show_suppress_button: bool,
         title: Option<SharedString>,
+        logged_message: Option<SharedString>,
         scroll_handle: ScrollHandle,
         auto_hide: Option<AutoHideState>,
     }
@@ -1167,7 +1262,62 @@ pub mod simple_message_notification {
     impl EventEmitter<DismissEvent> for MessageNotification {}
     impl EventEmitter<SuppressEvent> for MessageNotification {}
 
-    impl Notification for MessageNotification {}
+    impl Notification for MessageNotification {
+        fn session_title(&self, _cx: &App) -> SharedString {
+            self.title
+                .clone()
+                .or_else(|| self.logged_message.clone())
+                .unwrap_or_else(|| "Notification".into())
+        }
+
+        fn session_message(&self, _cx: &App) -> Option<SharedString> {
+            if self.title.is_some() {
+                self.logged_message
+                    .clone()
+                    .or_else(|| self.secondary_content.clone())
+            } else {
+                self.secondary_content.clone()
+            }
+        }
+
+        fn session_actions(
+            &self,
+            notification: WeakEntity<Self>,
+            _cx: &App,
+        ) -> Vec<crate::session_notifications::SessionNotificationAction> {
+            let mut actions = Vec::new();
+            if let (Some(label), Some(_)) = (&self.primary_message, &self.primary_on_click) {
+                let notification = notification.clone();
+                actions.push(crate::session_notifications::SessionNotificationAction {
+                    label: label.clone(),
+                    run: Arc::new(move |window, cx| {
+                        notification
+                            .update(cx, |this, cx| {
+                                if let Some(on_click) = this.primary_on_click.clone() {
+                                    on_click(window, cx);
+                                }
+                            })
+                            .ok();
+                    }),
+                });
+            }
+            if let (Some(label), Some(_)) = (&self.secondary_message, &self.secondary_on_click) {
+                actions.push(crate::session_notifications::SessionNotificationAction {
+                    label: label.clone(),
+                    run: Arc::new(move |window, cx| {
+                        notification
+                            .update(cx, |this, cx| {
+                                if let Some(on_click) = this.secondary_on_click.clone() {
+                                    on_click(window, cx);
+                                }
+                            })
+                            .ok();
+                    }),
+                });
+            }
+            actions
+        }
+    }
 
     impl FluentBuilder for MessageNotification {}
 
@@ -1177,9 +1327,12 @@ pub mod simple_message_notification {
             S: Into<SharedString>,
         {
             let message = message.into();
-            Self::new_from_builder(cx, move |_, _| {
-                Label::new(message.clone()).into_any_element()
-            })
+            let mut notification = Self::new_from_builder(cx, {
+                let message = message.clone();
+                move |_, _| Label::new(message.clone()).into_any_element()
+            });
+            notification.logged_message = Some(message);
+            notification
         }
 
         pub fn new_from_builder<F>(cx: &mut App, content: F) -> MessageNotification
@@ -1207,6 +1360,7 @@ pub mod simple_message_notification {
                 show_close_button: true,
                 show_suppress_button: true,
                 title: None,
+                logged_message: None,
                 focus_handle: cx.focus_handle(),
                 scroll_handle: ScrollHandle::new(),
                 auto_hide: None,
@@ -2040,11 +2194,33 @@ pub fn show_app_notification<V: Notification + 'static>(
                     .update(cx, |multi_workspace, _window, cx| {
                         for workspace in multi_workspace.workspaces() {
                             workspace.update(cx, |workspace, cx| {
+                                let mut recorded = None;
                                 workspace.show_notification_without_handling_dismiss_events(
                                     &id,
                                     cx,
-                                    |cx| build_notification(cx),
+                                    |cx| {
+                                        let notification = build_notification(cx);
+                                        if let Ok(message) = notification.clone().downcast::<simple_message_notification::MessageNotification>() {
+                                            recorded = Some((
+                                                message.read(cx).session_title(cx),
+                                                message.read(cx).session_message(cx),
+                                                message.read(cx).session_actions(
+                                                    message.downgrade(),
+                                                    cx,
+                                                ),
+                                            ));
+                                        } else {
+                                            recorded =
+                                                Some(("Notification".into(), None, Vec::new()));
+                                        }
+                                        notification
+                                    },
                                 );
+                                if let Some((title, message, actions)) = recorded {
+                                    workspace.record_session_notification(
+                                        title, message, actions, cx,
+                                    );
+                                }
                             });
                         }
                     })

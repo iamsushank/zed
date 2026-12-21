@@ -10,6 +10,7 @@ mod multi_workspace_tests;
 pub mod notifications;
 pub mod pane;
 pub mod pane_group;
+pub mod session_notifications;
 pub mod path_list {
     pub use util::path_list::{PathList, SerializedPathList};
 }
@@ -1731,6 +1732,7 @@ pub struct Workspace {
     region_focus_handles: RegionFocusHandles,
     notifications: Notifications,
     suppressed_notifications: HashSet<NotificationId>,
+    session_notifications: Entity<session_notifications::SessionNotificationLog>,
     project: Entity<Project>,
     follower_states: HashMap<CollaboratorId, FollowerState>,
     last_leaders_by_pane: HashMap<WeakEntity<Pane>, CollaboratorId>,
@@ -2255,6 +2257,8 @@ impl Workspace {
             region_focus_handles: RegionFocusHandles::new(cx),
             notifications: Notifications::default(),
             suppressed_notifications: HashSet::default(),
+            session_notifications: cx
+                .new(|_| session_notifications::SessionNotificationLog::default()),
             left_dock,
             bottom_dock,
             right_dock,
@@ -9127,8 +9131,45 @@ impl Workspace {
     }
 
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
+        let hiding = self.toast_layer.read(cx).active_toast_id() == Some(entity.entity_id());
+        if !hiding {
+            let title = entity
+                .read(cx)
+                .message()
+                .unwrap_or_else(|| "Notification".into());
+            let actions = entity
+                .read(cx)
+                .action()
+                .and_then(|action| {
+                    action.on_click.map(|on_click| {
+                        session_notifications::SessionNotificationAction {
+                            label: action.label,
+                            run: Arc::new(move |window, cx| on_click(window, cx)),
+                        }
+                    })
+                })
+                .into_iter()
+                .collect();
+            self.record_session_notification(title, None, actions, cx);
+        }
         self.toast_layer
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))
+    }
+
+    pub fn session_notifications(&self) -> &Entity<session_notifications::SessionNotificationLog> {
+        &self.session_notifications
+    }
+
+    pub fn record_session_notification(
+        &mut self,
+        title: impl Into<SharedString>,
+        message: Option<SharedString>,
+        actions: Vec<session_notifications::SessionNotificationAction>,
+        cx: &mut App,
+    ) {
+        self.session_notifications.update(cx, |log, cx| {
+            log.record(title, message, actions, cx);
+        });
     }
 
     pub fn toggle_centered_layout(
