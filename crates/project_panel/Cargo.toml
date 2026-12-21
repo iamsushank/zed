@@ -24,6 +24,7 @@ external_libraries.workspace = true
 file_icons.workspace = true
 futures.workspace = true
 git_ui_core.workspace = true
+merge_editor.workspace = true
 git.workspace = true
 gpui.workspace = true
 itertools.workspace = true

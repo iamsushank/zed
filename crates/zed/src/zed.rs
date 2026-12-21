@@ -6445,6 +6445,7 @@ mod tests {
                 "lsp_tool",
                 "markdown",
                 "menu",
+                "merge_editor",
                 "multi_workspace",
                 "new_process_modal",
                 "notebook",

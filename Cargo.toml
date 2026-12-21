@@ -133,6 +133,7 @@ members = [
     "crates/markdown",
     "crates/markdown_preview",
     "crates/menu",
+    "crates/merge_editor",
     "crates/mermaid_render",
     "crates/migrator",
     "crates/miniprofiler_ui",
@@ -403,6 +404,7 @@ managed_resources = { path = "crates/managed_resources" }
 markdown = { path = "crates/markdown" }
 markdown_preview = { path = "crates/markdown_preview" }
 menu = { path = "crates/menu" }
+merge_editor = { path = "crates/merge_editor" }
 mermaid_render = { path = "crates/mermaid_render" }
 migrator = { path = "crates/migrator" }
 miniprofiler_ui = { path = "crates/miniprofiler_ui" }

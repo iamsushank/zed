@@ -172,6 +172,8 @@ actions!(
         ShowUncommittedChanges,
         /// Picks a base branch and shows the files changed since it.
         CompareAgainstBase,
+        /// Opens the selected file in the IntelliJ-style side-by-side diff viewer.
+        OpenSideBySideDiff,
     ]
 );
 
@@ -3183,12 +3185,177 @@ impl GitPanel {
         ));
     }
 
+    fn open_side_by_side_diff_action(
+        &mut self,
+        _: &OpenSideBySideDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_side_by_side_diff(window, cx);
+    }
+
+    pub fn open_side_by_side_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let rows = self.effective_file_rows();
+        let Some((selected_entry, selected_section)) = rows.first().cloned() else {
+            return;
+        };
+        let section_entries: Vec<(GitStatusEntry, Option<Section>)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| {
+                let entry = item.status_entry()?;
+                let section = self.section_for_entry_index(ix);
+                (section == selected_section && !entry.status.is_conflicted())
+                    .then(|| (entry.clone(), section))
+            })
+            .collect();
+
+        let chain_entries = if section_entries.is_empty() {
+            vec![(selected_entry.clone(), selected_section)]
+        } else {
+            section_entries
+        };
+        let initial_index = chain_entries
+            .iter()
+            .position(|(e, _)| e.repo_path == selected_entry.repo_path)
+            .unwrap_or(0);
+
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let project = workspace.read(cx).project().clone();
+        let workspace_weak = self.workspace.clone();
+
+        window
+            .spawn(cx, async move |cx| {
+                let mut chain = Vec::with_capacity(chain_entries.len());
+                for (entry, section) in chain_entries {
+                    let revision = match section {
+                        Some(Section::Unstaged) => String::new(),
+                        _ => "HEAD".to_string(),
+                    };
+                    let left_label: SharedString = match section {
+                        Some(Section::Unstaged) => "Index".into(),
+                        Some(Section::Staged) => "HEAD".into(),
+                        _ => "HEAD".into(),
+                    };
+                    let right_label: SharedString = match section {
+                        Some(Section::Staged) => "Staged".into(),
+                        _ => "Working Copy".into(),
+                    };
+                    let is_right_editable = section != Some(Section::Staged);
+                    let title: SharedString = entry
+                        .repo_path
+                        .as_std_path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned().into())
+                        .unwrap_or_else(|| entry.repo_path.as_unix_str().to_string().into());
+
+                    let left_text = cx
+                        .update(|_, cx| {
+                            merge_editor::git_ops::load_revision_text(
+                                &repository,
+                                revision,
+                                entry.repo_path.clone(),
+                                cx,
+                            )
+                        })?
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+
+                    let right_buffer = if section == Some(Section::Staged) {
+                        let staged_text = cx
+                            .update(|_, cx| {
+                                merge_editor::git_ops::load_revision_text(
+                                    &repository,
+                                    String::new(),
+                                    entry.repo_path.clone(),
+                                    cx,
+                                )
+                            })?
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        cx.update(|_, cx| {
+                            cx.new(|cx| {
+                                let mut buffer = language::Buffer::local(staged_text, cx);
+                                buffer.set_capability(language::Capability::ReadOnly, cx);
+                                buffer
+                            })
+                        })?
+                    } else if let Some(project_path) = cx.update(|_, cx| {
+                        repository
+                            .read(cx)
+                            .repo_path_to_project_path(&entry.repo_path, cx)
+                    })? {
+                        match project
+                            .update(cx, |project, cx| project.open_buffer(project_path, cx))
+                            .await
+                        {
+                            Ok(buffer) => buffer,
+                            Err(_) => cx.update(|_, cx| {
+                                cx.new(|cx| {
+                                    let mut buffer = language::Buffer::local(String::new(), cx);
+                                    buffer.set_capability(language::Capability::ReadOnly, cx);
+                                    buffer
+                                })
+                            })?,
+                        }
+                    } else {
+                        cx.update(|_, cx| {
+                            cx.new(|cx| {
+                                let mut buffer = language::Buffer::local(String::new(), cx);
+                                buffer.set_capability(language::Capability::ReadOnly, cx);
+                                buffer
+                            })
+                        })?
+                    };
+
+                    chain.push(merge_editor::DiffRequest {
+                        title,
+                        repo_path: Some(entry.repo_path),
+                        left_label,
+                        right_label,
+                        left_text,
+                        right_buffer,
+                        is_right_editable: is_right_editable
+                            && !entry.status.is_deleted(),
+                    });
+                }
+
+                if let Some(ws) = workspace_weak.upgrade() {
+                    ws.update_in(cx, |workspace, window, cx| {
+                        merge_editor::SideBySideDiffView::open_chain(
+                            chain,
+                            initial_index,
+                            workspace,
+                            window,
+                            cx,
+                        );
+                    })?;
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_notify_err(self.workspace.clone(), window, cx);
+    }
+
     fn open_selected_entry_on_click(
         &mut self,
         secondary: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if secondary {
+            self.open_side_by_side_diff(window, cx);
+            return;
+        }
         let entry_primary_click_action =
             GitPanelSettings::get_global(cx).entry_primary_click_action;
         let action = match (entry_primary_click_action, secondary) {
@@ -9283,8 +9450,10 @@ impl GitPanel {
                     context_menu
                         .separator()
                         .action(titles.open_diff, menu::Confirm.boxed_clone())
+                        .action("Open Side-by-Side Diff", OpenSideBySideDiff.boxed_clone())
                         .action(titles.open_file_diff, menu::SecondaryConfirm.boxed_clone())
                         .action(titles.view_file, ViewFile.boxed_clone())
+                        .action("Resolve Conflicts…", merge_editor::ResolveConflicts.boxed_clone())
                 })
                 .when(is_file_or_bulk && has_tracked, |context_menu| {
                     context_menu
@@ -10331,6 +10500,7 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::last_entry))
             .on_action(cx.listener(Self::close_panel))
             .on_action(cx.listener(Self::open_diff))
+            .on_action(cx.listener(Self::open_side_by_side_diff_action))
             .on_action(cx.listener(Self::open_solo_diff))
             .on_action(cx.listener(Self::view_file))
             .on_action(cx.listener(Self::view_file_history))

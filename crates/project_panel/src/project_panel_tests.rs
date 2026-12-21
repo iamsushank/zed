@@ -22,7 +22,7 @@ use serde_json::json;
 use settings::{FolderIndicator, ProjectPanelAutoOpenSettings, SettingsStore, SplicingVec};
 use smallvec::smallvec;
 use std::path::{Path, PathBuf};
-use util::{path, paths::PathStyle, rel_path::rel_path};
+use util::{path, rel_path::rel_path};
 use workspace::{
     AppState, ItemHandle, MultiWorkspace, Pane, Workspace,
     item::{Item, ProjectItem, test::TestItem},
@@ -11072,16 +11072,12 @@ async fn test_compare_selected_files(cx: &mut gpui::TestAppContext) {
             .into_iter()
             .next()
             .unwrap()
-            .downcast::<FileDiffView>()
-            .expect("Open item should be an FileDiffView");
+            .downcast::<merge_editor::SideBySideDiffView>()
+            .expect("Open item should be a SideBySideDiffView");
         assert_eq!(diff_view.tab_content_text(0, cx), "file1.txt ↔ file2.txt");
         assert_eq!(
             diff_view.tab_tooltip_text(cx).unwrap(),
-            format!(
-                "{} ↔ {}",
-                rel_path(file1_path).display(PathStyle::local()),
-                rel_path(file2_path).display(PathStyle::local())
-            )
+            "file1.txt ↔ file2.txt"
         );
     });
 
