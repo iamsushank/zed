@@ -329,6 +329,7 @@ impl TitleBar {
         let task_contexts = workspace.update(cx, |workspace, cx| {
             tasks_ui::task_contexts(workspace, window, cx)
         });
+        let project = self.project.clone();
 
         cx.spawn_in(window, async move |_, cx| {
             let task_contexts = Arc::new(task_contexts.await);
@@ -336,11 +337,40 @@ impl TitleBar {
                 inventory.list_debug_scenarios(&task_contexts, Vec::new(), Vec::new(), false, cx)
             });
             let (recent, configured) = scenarios.await;
-            let scenario = recent
+            let mut scenario = recent
                 .into_iter()
                 .map(|(scenario, _)| scenario)
                 .chain(configured.into_iter().map(|(_, scenario)| scenario))
                 .find(|scenario| scenario.label.as_ref() == label.as_ref());
+
+            if scenario.is_none() {
+                let resolved = inventory.update(cx, |inventory, cx| {
+                    inventory.used_and_current_resolved_tasks(task_contexts.clone(), cx)
+                });
+                let (used, current) = resolved.await;
+                if let Some(task) = used
+                    .iter()
+                    .chain(current.iter())
+                    .find(|(_, task)| task.original_task().label.as_str() == label.as_ref())
+                {
+                    let template = task.1.original_task().clone();
+                    if let Some(adapter) =
+                        debug_adapter_for_task(&RunConfigurationKind::from_template(&template))
+                    {
+                        let scenario_task = project.update(cx, |project, cx| {
+                            project.dap_store().update(cx, |dap_store, cx| {
+                                dap_store.debug_scenario_for_build_task(
+                                    template,
+                                    adapter.into(),
+                                    label.clone(),
+                                    cx,
+                                )
+                            })
+                        });
+                        scenario = scenario_task.await;
+                    }
+                }
+            }
 
             workspace.update_in(cx, |workspace, window, cx| {
                 let provider = workspace.debugger_provider();
@@ -615,6 +645,17 @@ impl TitleBar {
     }
 }
 
+fn debug_adapter_for_task(kind: &RunConfigurationKind) -> Option<&'static str> {
+    match kind {
+        RunConfigurationKind::GoBuild(_) | RunConfigurationKind::GoTest(_) => Some("Delve"),
+        RunConfigurationKind::Cargo(_) => Some("CodeLLDB"),
+        RunConfigurationKind::ShellScript(_)
+        | RunConfigurationKind::Npm(_)
+        | RunConfigurationKind::Debug(_)
+        | RunConfigurationKind::Generic(_) => None,
+    }
+}
+
 fn group_configurations(
     configurations: &[SharedString],
     config_types: &collections::HashMap<SharedString, RunConfigurationType>,
@@ -691,5 +732,45 @@ mod tests {
         assert_eq!(grouped[2].1, vec![SharedString::from("Debug Server")]);
         assert_eq!(grouped[3].0, RunConfigurationType::Generic);
         assert_eq!(grouped[3].1, vec![SharedString::from("Make All")]);
+    }
+
+    #[test]
+    fn debug_adapter_for_task_covers_go_and_cargo_only() {
+        assert_eq!(
+            debug_adapter_for_task(&RunConfigurationKind::from_template(&task::TaskTemplate {
+                label: "go run".into(),
+                command: "go".into(),
+                args: vec!["run".into(), ".".into()],
+                ..Default::default()
+            })),
+            Some("Delve")
+        );
+        assert_eq!(
+            debug_adapter_for_task(&RunConfigurationKind::from_template(&task::TaskTemplate {
+                label: "go test".into(),
+                command: "go".into(),
+                args: vec!["test".into(), "./...".into()],
+                ..Default::default()
+            })),
+            Some("Delve")
+        );
+        assert_eq!(
+            debug_adapter_for_task(&RunConfigurationKind::from_template(&task::TaskTemplate {
+                label: "cargo run".into(),
+                command: "cargo".into(),
+                args: vec!["run".into()],
+                ..Default::default()
+            })),
+            Some("CodeLLDB")
+        );
+        assert_eq!(
+            debug_adapter_for_task(&RunConfigurationKind::from_template(&task::TaskTemplate {
+                label: "go generate".into(),
+                command: "go".into(),
+                args: vec!["generate".into()],
+                ..Default::default()
+            })),
+            None
+        );
     }
 }
