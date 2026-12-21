@@ -7185,6 +7185,7 @@ dependencies = [
  "log",
  "markdown",
  "menu",
+ "merge_editor",
  "multi_buffer",
  "notifications",
  "picker",
@@ -11059,6 +11060,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "merge_editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "buffer_diff",
+ "collections",
+ "ctor",
+ "editor",
+ "file_icons",
+ "fs",
+ "futures 0.3.34",
+ "git",
+ "gpui",
+ "imara-diff",
+ "language",
+ "log",
+ "menu",
+ "multi_buffer",
+ "notifications",
+ "pretty_assertions",
+ "project",
+ "rope",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "watch",
+ "workspace",
+]
+
+[[package]]
 name = "mermaid_render"
 version = "0.1.0"
 dependencies = [
@@ -14763,6 +14800,7 @@ dependencies = [
  "markdown",
  "markdown_preview",
  "menu",
+ "merge_editor",
  "notifications",
  "pretty_assertions",
  "project",
@@ -23503,6 +23541,7 @@ dependencies = [
  "markdown",
  "markdown_preview",
  "menu",
+ "merge_editor",
  "migrator",
  "mimalloc",
  "miniprofiler_ui",

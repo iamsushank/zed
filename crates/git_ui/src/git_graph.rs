@@ -362,8 +362,65 @@ impl ChangedFileEntry {
             })
             .on_click({
                 let entry = self.clone();
-                move |_, window, cx| {
-                    entry.open_in_commit_view(&commit_sha, &repository, &workspace, window, cx);
+                move |event, window, cx| {
+                    if event.click_count() >= 2 {
+                        let Some(repo) = repository.upgrade() else {
+                            return;
+                        };
+                        let Some(ws) = workspace.upgrade() else {
+                            return;
+                        };
+                        let repo_path = entry.repo_path.clone();
+                        let sha = commit_sha.to_string();
+                        let parent_rev = format!("{sha}^");
+                        let short_sha: SharedString =
+                            sha.chars().take(7).collect::<String>().into();
+                        let title = entry.file_name.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                let (left_text, right_text) = cx.update(|_, cx| {
+                                    (
+                                        merge_editor::git_ops::load_revision_text(
+                                            &repo,
+                                            parent_rev.clone(),
+                                            repo_path.clone(),
+                                            cx,
+                                        ),
+                                        merge_editor::git_ops::load_revision_text(
+                                            &repo,
+                                            sha.clone(),
+                                            repo_path.clone(),
+                                            cx,
+                                        ),
+                                    )
+                                })?;
+                                let left_text = left_text.await.ok().flatten().unwrap_or_default();
+                                let right_text =
+                                    right_text.await.ok().flatten().unwrap_or_default();
+                                ws.update_in(cx, |workspace, window, cx| {
+                                    let req = merge_editor::DiffRequest::from_texts(
+                                        title,
+                                        Some(repo_path),
+                                        format!("{short_sha}^"),
+                                        short_sha,
+                                        left_text,
+                                        right_text,
+                                        cx,
+                                    );
+                                    merge_editor::SideBySideDiffView::open_chain(
+                                        vec![req],
+                                        0,
+                                        workspace,
+                                        window,
+                                        cx,
+                                    );
+                                })?;
+                                anyhow::Ok(())
+                            })
+                            .detach();
+                    } else {
+                        entry.open_in_commit_view(&commit_sha, &repository, &workspace, window, cx);
+                    }
                 }
             })
             .into_any_element()

@@ -761,6 +761,12 @@ impl ProjectPanel {
                             .and_then(|ws| ws.read(cx).active_item(cx))
                             .map(|item| {
                                 item.act_as_type(TypeId::of::<FileDiffView>(), cx).is_some()
+                                    || item
+                                        .act_as_type(
+                                            TypeId::of::<merge_editor::SideBySideDiffView>(),
+                                            cx,
+                                        )
+                                        .is_some()
                             })
                             .unwrap_or(false);
                         if !is_active_item_file_diff_view {
@@ -4198,19 +4204,46 @@ impl ProjectPanel {
     ) {
         let selected_files = self.file_abs_paths_to_diff(cx);
         if let Some((file_path1, file_path2)) = selected_files {
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    FileDiffView::open(
-                        file_path1,
-                        file_path2,
-                        None,
-                        workspace.weak_handle(),
-                        window,
-                        cx,
-                    )
-                    .detach_and_log_err(cx);
+            let workspace = self.workspace.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let project = workspace.update(cx, |workspace, _| workspace.project().clone())?;
+                    let left_buffer = project
+                        .update(cx, |project, cx| project.open_local_buffer(&file_path1, cx))
+                        .await?;
+                    let right_buffer = project
+                        .update(cx, |project, cx| project.open_local_buffer(&file_path2, cx))
+                        .await?;
+                    let left_text = cx.update(|_, cx| left_buffer.read(cx).text())?;
+                    let left_label = file_path1
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file_path1.display().to_string());
+                    let right_label = file_path2
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file_path2.display().to_string());
+                    let title = format!("{left_label} ↔ {right_label}");
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        merge_editor::SideBySideDiffView::open_chain(
+                            vec![merge_editor::DiffRequest {
+                                title: title.into(),
+                                repo_path: None,
+                                left_label: left_label.into(),
+                                right_label: right_label.into(),
+                                left_text,
+                                right_buffer,
+                                is_right_editable: true,
+                            }],
+                            0,
+                            workspace,
+                            window,
+                            cx,
+                        );
+                    })?;
+                    anyhow::Ok(())
                 })
-                .ok();
+                .detach_and_log_err(cx);
         }
     }
 
@@ -7384,7 +7417,12 @@ impl ProjectPanel {
             .workspace
             .upgrade()
             .and_then(|ws| ws.read(cx).active_item(cx))
-            .map(|item| item.act_as_type(TypeId::of::<FileDiffView>(), cx).is_some())
+            .map(|item| {
+                item.act_as_type(TypeId::of::<FileDiffView>(), cx).is_some()
+                    || item
+                        .act_as_type(TypeId::of::<merge_editor::SideBySideDiffView>(), cx)
+                        .is_some()
+            })
             .unwrap_or(false);
         if is_active_item_file_diff_view {
             return Ok(());
