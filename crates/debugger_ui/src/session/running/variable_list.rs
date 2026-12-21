@@ -16,7 +16,7 @@ use itertools::Itertools;
 use menu::{SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::debugger::{
     dap_command::DataBreakpointContext,
-    session::{Session, SessionEvent, Watcher},
+    session::{Session, SessionEvent, SessionStateEvent, Watcher},
 };
 use settings::Settings;
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -237,6 +237,11 @@ impl VariableList {
                 }
                 _ => {}
             }),
+            cx.subscribe(&session, |this, _, event: &SessionStateEvent, cx| {
+                if matches!(event, SessionStateEvent::Shutdown(_)) {
+                    this.clear_terminated_variables(cx);
+                }
+            }),
             cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
                 this.edited_path.take();
                 cx.notify();
@@ -372,7 +377,21 @@ impl VariableList {
         self.open_context_menu.is_some()
     }
 
+    pub(crate) fn clear_terminated_variables(&mut self, cx: &mut Context<Self>) {
+        self.entries.clear();
+        self.entry_states.clear();
+        self.selection.take();
+        self.edited_path.take();
+        self.selected_stack_frame_id.take();
+        self.max_width_index = None;
+        cx.notify();
+    }
+
     fn build_entries(&mut self, cx: &mut Context<Self>) {
+        if self.session.read(cx).is_terminated() {
+            self.clear_terminated_variables(cx);
+            return;
+        }
         let Some(stack_frame_id) = self.selected_stack_frame_id else {
             return;
         };
@@ -1841,6 +1860,7 @@ impl Focusable for VariableList {
 
 impl Render for VariableList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session_terminated = self.session.read(cx).is_terminated();
         v_flex()
             .track_focus(&self.focus_handle)
             .key_context("VariableList")
@@ -1862,23 +1882,35 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::remove_watcher))
             .on_action(cx.listener(Self::toggle_data_breakpoint))
             .on_action(cx.listener(Self::jump_to_variable_memory))
-            .child(self.render_expression_input(cx))
-            .child(
-                uniform_list(
-                    "variable-list",
-                    self.entries.len(),
-                    cx.processor(move |this, range: Range<usize>, window, cx| {
-                        this.render_entries(range, window, cx)
-                    }),
+            .when(!session_terminated, |this| {
+                this.child(self.render_expression_input(cx)).child(
+                    uniform_list(
+                        "variable-list",
+                        self.entries.len(),
+                        cx.processor(move |this, range: Range<usize>, window, cx| {
+                            this.render_entries(range, window, cx)
+                        }),
+                    )
+                    .track_scroll(&self.list_handle)
+                    .with_width_from_item(self.max_width_index)
+                    .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
+                    .with_horizontal_sizing_behavior(
+                        gpui::ListHorizontalSizingBehavior::Unconstrained,
+                    )
+                    .gap_1_5()
+                    .size_full()
+                    .flex_grow_1(),
                 )
-                .track_scroll(&self.list_handle)
-                .with_width_from_item(self.max_width_index)
-                .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
-                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
-                .gap_1_5()
-                .size_full()
-                .flex_grow_1(),
-            )
+            })
+            .when(session_terminated, |this| {
+                this.child(
+                    div().flex_1().min_h_0().p_2().child(
+                        Label::new("Variables are not available")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
             .children(self.open_context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()

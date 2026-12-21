@@ -480,6 +480,35 @@ impl DebugPanel {
         .detach_and_log_err(cx);
     }
 
+    fn clear_terminated_session_inspection_views(
+        &mut self,
+        session: Entity<Session>,
+        cx: &mut Context<Self>,
+    ) {
+        let session_id = session.read(cx).session_id();
+        let Some(debug_session) = self
+            .sessions_with_children
+            .keys()
+            .find(|debug_session| debug_session.read(cx).session_id(cx) == session_id)
+            .cloned()
+        else {
+            return;
+        };
+        debug_session.update(cx, |debug_session, cx| {
+            debug_session.running_state().update(cx, |running, cx| {
+                running
+                    .stack_frame_list()
+                    .update(cx, |stack_frame_list, cx| {
+                        stack_frame_list.clear_terminated_frames(cx);
+                    });
+                running.variable_list().update(cx, |variable_list, cx| {
+                    variable_list.clear_terminated_variables(cx);
+                });
+            });
+        });
+        cx.notify();
+    }
+
     pub(crate) fn close_session(
         &mut self,
         entity_id: EntityId,
@@ -1618,6 +1647,9 @@ async fn register_session_inner(
                 }
                 SessionStateEvent::SpawnChildSession { request } => {
                     this.handle_start_debugging_request(request, session.clone(), window, cx);
+                }
+                SessionStateEvent::Shutdown(_) => {
+                    this.clear_terminated_session_inspection_views(session.clone(), cx);
                 }
                 _ => {}
             },

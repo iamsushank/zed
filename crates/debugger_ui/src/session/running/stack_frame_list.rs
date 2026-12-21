@@ -15,7 +15,9 @@ use util::{debug_panic, paths::PathStyle, truncate_and_trailoff};
 use crate::ToggleUserFrames;
 use language::PointUtf16;
 use project::debugger::breakpoint_store::ActiveStackFrame;
-use project::debugger::session::{Session, SessionEvent, StackFrame, ThreadId, ThreadStatus};
+use project::debugger::session::{
+    Session, SessionEvent, SessionStateEvent, StackFrame, ThreadId, ThreadStatus,
+};
 use project::{ProjectItem, ProjectPath};
 use ui::{
     ContextMenu, DropdownMenu, Indicator, PopoverMenuHandle, Tooltip, WithScrollbar, prelude::*,
@@ -68,7 +70,7 @@ pub(crate) fn stack_frame_filter_key(
 
 pub struct StackFrameList {
     focus_handle: FocusHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
     session: Entity<Session>,
     state: WeakEntity<RunningState>,
     entries: Vec<StackFrameEntry>,
@@ -101,7 +103,7 @@ impl StackFrameList {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let _subscription =
+        let _subscriptions = vec![
             cx.subscribe_in(&session, window, |this, _, event, window, cx| match event {
                 SessionEvent::Threads => {
                     this.schedule_refresh(false, window, cx);
@@ -112,7 +114,13 @@ impl StackFrameList {
                     this.schedule_refresh(true, window, cx);
                 }
                 _ => {}
-            });
+            }),
+            cx.subscribe(&session, |this, _, event: &SessionStateEvent, cx| {
+                if matches!(event, SessionStateEvent::Shutdown(_)) {
+                    this.clear_terminated_frames(cx);
+                }
+            }),
+        ];
 
         let list_state = ListState::new(0, gpui::ListAlignment::Top, px(1000.));
 
@@ -135,7 +143,7 @@ impl StackFrameList {
             workspace,
             focus_handle,
             state,
-            _subscription,
+            _subscriptions,
             entries: Default::default(),
             filter_entries_indices: Vec::default(),
             error: None,
@@ -181,12 +189,26 @@ impl StackFrameList {
     }
 
     fn stack_frames(&self, cx: &mut App) -> Result<Vec<StackFrame>> {
+        if self.session.read(cx).is_terminated() {
+            return Ok(Vec::default());
+        }
         if let Ok(Some(thread_id)) = self.state.read_with(cx, |state, _| state.thread_id) {
             self.session
                 .update(cx, |this, cx| this.stack_frames(thread_id, cx))
         } else {
             Ok(Vec::default())
         }
+    }
+
+    pub(crate) fn clear_terminated_frames(&mut self, cx: &mut Context<Self>) {
+        self.entries.clear();
+        self.filter_entries_indices.clear();
+        self.selected_ix = None;
+        self.opened_stack_frame_id = None;
+        self.error = None;
+        self.list_state.reset(0);
+        cx.emit(StackFrameListEvent::BuiltEntries);
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -585,7 +607,7 @@ impl StackFrameList {
 
     fn render_thread_selector(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let session = self.session.clone();
-        if !session.read(cx).is_started() {
+        if !session.read(cx).is_started() || session.read(cx).is_terminated() {
             return None;
         }
         let session_id = session.read(cx).session_id();
@@ -1127,6 +1149,7 @@ impl StackFrameList {
 
 impl Render for StackFrameList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session_terminated = self.session.read(cx).is_terminated();
         let thread_selector = self.render_thread_selector(window, cx);
         v_flex()
             .track_focus(&self.focus_handle)
@@ -1153,7 +1176,18 @@ impl Render for StackFrameList {
                         ),
                 )
             })
-            .child(div().flex_1().min_h_0().child(self.render_list(window, cx)))
+            .when(session_terminated, |el| {
+                el.child(
+                    div().flex_1().min_h_0().p_2().child(
+                        Label::new("Frames are not available")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
+            .when(!session_terminated, |el| {
+                el.child(div().flex_1().min_h_0().child(self.render_list(window, cx)))
+            })
             .vertical_scrollbar_for(&self.list_state, window, cx)
     }
 }
