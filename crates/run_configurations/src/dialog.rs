@@ -1139,8 +1139,8 @@ impl EditConfigurationsDialog {
             }
             let mut sorted: Vec<RunConfiguration> =
                 slots.iter().map(|&i| self.draft[i].clone()).collect();
-            sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-            for (slot, config) in slots.into_iter().zip(sorted.into_iter()) {
+            sorted.sort_by_key(|a| a.name.to_lowercase());
+            for (slot, config) in slots.into_iter().zip(sorted) {
                 if self.draft[slot].id != config.id {
                     changed = true;
                 }
