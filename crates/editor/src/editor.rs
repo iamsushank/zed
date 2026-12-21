@@ -43,6 +43,7 @@ mod mouse_context_menu;
 pub mod movement;
 mod persistence;
 mod runnables;
+pub use runnables::RunnableTaskStatus;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -294,7 +295,7 @@ use crate::{
         InlineValueCache,
         inlay_hints::{LspInlayHintData, inlay_hint_settings},
     },
-    runnables::{ResolvedTasks, RunnableData, RunnableTaskStatus, RunnableTasks},
+    runnables::{ResolvedTasks, RunnableData, RunnableTasks},
     scroll::{ScrollOffset, ScrollPixelOffset},
     selections_collection::resolve_selections_wrapping_blocks,
     semantic_tokens::SemanticTokenState,

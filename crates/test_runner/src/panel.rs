@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
-use editor::Editor;
+use editor::{Editor, RunnableTaskStatus};
 use futures::channel::oneshot;
 use gpui::{
     Action, App, AsyncWindowContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
@@ -455,11 +455,27 @@ impl TestRunnerPanel {
                             }
                         }
                     }
-                    if did_finish && panel.selected_id.is_none() {
-                        panel.selected_id = run
-                            .results
-                            .first_failure_id()
-                            .or_else(|| run.results.roots.first().cloned());
+                    if did_finish {
+                        if panel.selected_id.is_none() {
+                            panel.selected_id = run
+                                .results
+                                .first_failure_id()
+                                .or_else(|| run.results.roots.first().cloned());
+                        }
+                        let statuses = collect_gutter_statuses(run.framework, &run.results);
+                        if !statuses.is_empty()
+                            && let Some(workspace) = panel.workspace.upgrade()
+                        {
+                            let editors: Vec<Entity<Editor>> = workspace
+                                .read(cx)
+                                .items_of_type::<Editor>(cx)
+                                .collect();
+                            for editor in editors {
+                                editor.update(cx, |editor, cx| {
+                                    editor.apply_test_statuses_by_name(&statuses, cx);
+                                });
+                            }
+                        }
                     }
                     cx.notify();
                     true
@@ -1551,6 +1567,42 @@ impl TestRunnerPanel {
     }
 }
 
+fn collect_gutter_statuses(
+    framework: TestFramework,
+    results: &TestResults,
+) -> HashMap<String, RunnableTaskStatus> {
+    let mut out = HashMap::default();
+    for node in results.all_nodes() {
+        if !node.is_leaf() {
+            continue;
+        }
+        let Some(status) = node.own else {
+            continue;
+        };
+        let mapped = match status {
+            TestStatus::Passed => RunnableTaskStatus::Passed,
+            TestStatus::Failed => RunnableTaskStatus::Failed,
+            TestStatus::Running => RunnableTaskStatus::Running,
+            TestStatus::Skipped => continue,
+        };
+        let name = match framework {
+            TestFramework::Go => node.path.get(1).cloned(),
+            TestFramework::Cargo => Some(node.name.clone()),
+        };
+        if let Some(name) = name {
+            out.entry(name)
+                .and_modify(|existing| {
+                    if *existing != RunnableTaskStatus::Failed && mapped == RunnableTaskStatus::Failed
+                    {
+                        *existing = RunnableTaskStatus::Failed;
+                    }
+                })
+                .or_insert(mapped);
+        }
+    }
+    out
+}
+
 async fn open_abs_path_at_location(
     workspace: WeakEntity<Workspace>,
     resolved: ResolvedLocation,
@@ -1893,5 +1945,30 @@ mod tests {
         .expect("resolve rust test");
         assert_eq!(resolved_rs.path, rs_file);
         assert_eq!(resolved_rs.line, 2);
+    }
+
+    #[test]
+    fn collects_gutter_statuses_with_sticky_failures() {
+        let mut results = TestResults::new();
+        results.apply(&[
+            TestEvent::Result {
+                path: vec!["pkg".into(), "TestMath".into(), "add".into()],
+                status: TestStatus::Passed,
+                duration_ms: Some(1.0),
+            },
+            TestEvent::Result {
+                path: vec!["pkg".into(), "TestMath".into(), "sub".into()],
+                status: TestStatus::Failed,
+                duration_ms: Some(2.0),
+            },
+            TestEvent::Result {
+                path: vec!["pkg".into(), "TestOk".into()],
+                status: TestStatus::Passed,
+                duration_ms: Some(1.0),
+            },
+        ]);
+        let statuses = collect_gutter_statuses(TestFramework::Go, &results);
+        assert_eq!(statuses.get("TestMath"), Some(&RunnableTaskStatus::Failed));
+        assert_eq!(statuses.get("TestOk"), Some(&RunnableTaskStatus::Passed));
     }
 }
