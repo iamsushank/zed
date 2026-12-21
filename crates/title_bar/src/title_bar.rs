@@ -62,6 +62,9 @@ use workspace::{
 
 use zed_actions::OpenRemote;
 
+pub use main_toolbar::{
+    ListedRunConfiguration, debug_labeled_configuration, list_run_configurations,
+};
 pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
@@ -562,13 +565,7 @@ impl TitleBar {
             v_flex()
                 .w_full()
                 .child(self.platform_titlebar.clone().into_any_element())
-                .child(
-                    h_flex()
-                        .bg(title_bar_color)
-                        .h(height)
-                        .w_full()
-                        .child(title),
-                )
+                .child(h_flex().bg(title_bar_color).h(height).w_full().child(title))
                 .into_any_element()
         } else {
             self.platform_titlebar.update(cx, |this, _| {

@@ -160,6 +160,7 @@
       "cmd-n": "project_symbols::Toggle",
       "cmd-shift-a": "search_everywhere::ToggleActions",
       "shift shift": "search_everywhere::Toggle",
+      "ctrl ctrl": "run_anything::Toggle",
       "cmd-alt-o": "project_symbols::Toggle", // JetBrains: Go to Symbol
       "cmd-o": "project_symbols::Toggle", // JetBrains: Go to Class
       "cmd-1": "project_panel::ToggleFocus",
@@ -281,6 +282,13 @@
       "alt-s": "text_finder::ScopeNamed",
       "tab": "text_finder::FocusNextField",
       "shift-tab": "text_finder::FocusPreviousField",
+    },
+  },
+  {
+    "context": "RunAnything",
+    "bindings": {
+      "shift-enter": "run_anything::DebugSelected",
+      "alt-enter": "run_anything::DebugSelected",
     },
   },
 ]

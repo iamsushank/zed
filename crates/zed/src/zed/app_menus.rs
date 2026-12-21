@@ -280,6 +280,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: "Run".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Run Anything…", run_anything::Toggle),
                 MenuItem::action(
                     "Run Selected Configuration",
                     title_bar::RunSelectedConfiguration,

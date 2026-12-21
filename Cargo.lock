@@ -16260,6 +16260,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fae8ee26b0371a29a77d2b2d6b3ae13aa81def6f9bf1b1b92a32d279a5e709b7"
 
 [[package]]
+name = "run_anything"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "editor",
+ "gpui",
+ "language",
+ "picker",
+ "project",
+ "run_configurations",
+ "serde",
+ "serde_json",
+ "task",
+ "tasks_ui",
+ "theme",
+ "title_bar",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "run_configurations"
 version = "0.1.0"
 dependencies = [
@@ -23445,6 +23469,7 @@ dependencies = [
  "repl",
  "reqwest_client",
  "rope",
+ "run_anything",
  "run_configurations",
  "sandbox",
  "sandbox_linux",

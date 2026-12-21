@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    AnyElement, Context, Focusable, IntoElement, ParentElement, SharedString, Styled, TaskExt,
-    Window,
+    AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, SharedString, Styled,
+    Task, TaskExt, Window,
 };
 use platform_title_bar::TitleBarSettings;
+use project::Project;
 use run_configurations::{RunConfigurationKind, RunConfigurationType, config_type_icon};
 use settings::Settings as _;
 use task::SharedTaskContext;
@@ -13,6 +14,7 @@ use ui::{ButtonLike, ContextMenu, PopoverMenu, TintColor, Tooltip, prelude::*};
 use util::ResultExt;
 
 use crate::TitleBar;
+use workspace::Workspace;
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -313,92 +315,11 @@ impl TitleBar {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let label = self.current_run_configuration.clone();
-        let inventory = self
-            .project
-            .read(cx)
-            .task_store()
-            .read(cx)
-            .task_inventory()
-            .cloned();
-        let (Some(label), Some(inventory)) = (label, inventory) else {
-            Self::open_debug_session_modal(window, cx);
+        let Some(label) = self.current_run_configuration.clone() else {
+            open_debug_session_modal(window, cx);
             return;
         };
-
-        let task_contexts = workspace.update(cx, |workspace, cx| {
-            tasks_ui::task_contexts(workspace, window, cx)
-        });
-        let project = self.project.clone();
-
-        cx.spawn_in(window, async move |_, cx| {
-            let task_contexts = Arc::new(task_contexts.await);
-            let scenarios = inventory.update(cx, |inventory, cx| {
-                inventory.list_debug_scenarios(&task_contexts, Vec::new(), Vec::new(), false, cx)
-            });
-            let (recent, configured) = scenarios.await;
-            let mut scenario = recent
-                .into_iter()
-                .map(|(scenario, _)| scenario)
-                .chain(configured.into_iter().map(|(_, scenario)| scenario))
-                .find(|scenario| scenario.label.as_ref() == label.as_ref());
-
-            if scenario.is_none() {
-                let resolved = inventory.update(cx, |inventory, cx| {
-                    inventory.used_and_current_resolved_tasks(task_contexts.clone(), cx)
-                });
-                let (used, current) = resolved.await;
-                if let Some(task) = used
-                    .iter()
-                    .chain(current.iter())
-                    .find(|(_, task)| task.original_task().label.as_str() == label.as_ref())
-                {
-                    let template = task.1.original_task().clone();
-                    if let Some(adapter) =
-                        debug_adapter_for_task(&RunConfigurationKind::from_template(&template))
-                    {
-                        let scenario_task = project.update(cx, |project, cx| {
-                            project.dap_store().update(cx, |dap_store, cx| {
-                                dap_store.debug_scenario_for_build_task(
-                                    template,
-                                    adapter.into(),
-                                    label.clone(),
-                                    cx,
-                                )
-                            })
-                        });
-                        scenario = scenario_task.await;
-                    }
-                }
-            }
-
-            workspace.update_in(cx, |workspace, window, cx| {
-                let provider = workspace.debugger_provider();
-                match (scenario, provider) {
-                    (Some(scenario), Some(provider)) => {
-                        let task_context = SharedTaskContext::from(
-                            task_contexts.active_context().cloned().unwrap_or_default(),
-                        );
-                        provider.start_session(
-                            scenario,
-                            task_context,
-                            None,
-                            task_contexts.worktree(),
-                            window,
-                            cx,
-                        );
-                    }
-                    _ => Self::open_debug_session_modal(window, cx),
-                }
-            })
-        })
-        .detach_and_log_err(cx);
-    }
-
-    fn open_debug_session_modal(window: &mut Window, cx: &mut gpui::App) {
-        if let Some(action) = cx.build_action("debugger::Start", None).log_err() {
-            window.dispatch_action(action, cx);
-        }
+        debug_labeled_configuration(workspace, self.project.clone(), label, window, cx);
     }
 
     fn stop_running_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -655,6 +576,196 @@ fn debug_adapter_for_task(kind: &RunConfigurationKind) -> Option<&'static str> {
         | RunConfigurationKind::Npm(_)
         | RunConfigurationKind::Debug(_)
         | RunConfigurationKind::Generic(_) => None,
+    }
+}
+
+/// A run configuration shown in the toolbar dropdown and Run Anything.
+#[derive(Clone, Debug)]
+pub struct ListedRunConfiguration {
+    pub label: SharedString,
+    pub display_label: SharedString,
+    pub config_type: RunConfigurationType,
+    pub debuggable: bool,
+}
+
+/// Loads the same run-configuration list the main toolbar dropdown uses.
+pub fn list_run_configurations(
+    workspace: &Entity<Workspace>,
+    project: &Entity<Project>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Vec<ListedRunConfiguration>> {
+    let Some(inventory) = project
+        .read(cx)
+        .task_store()
+        .read(cx)
+        .task_inventory()
+        .cloned()
+    else {
+        return Task::ready(Vec::new());
+    };
+    let task_contexts = workspace.update(cx, |workspace, cx| {
+        tasks_ui::task_contexts(workspace, window, cx)
+    });
+    workspace.update(cx, |_, cx| {
+        cx.spawn_in(window, async move |workspace, cx| {
+            let task_contexts = Arc::new(task_contexts.await);
+            let worktree_id = task_contexts.worktree();
+            let Ok(resolved) = workspace.update(cx, |_, cx| {
+                inventory.update(cx, |inventory, cx| {
+                    let debug_scenarios = inventory.file_based_debug_scenarios(worktree_id);
+                    let tasks = inventory.used_and_current_resolved_tasks(task_contexts, cx);
+                    (tasks, debug_scenarios)
+                })
+            }) else {
+                return Vec::new();
+            };
+            let (used, current) = resolved.0.await;
+            let debug_scenarios = resolved.1;
+
+            let mut configurations = Vec::new();
+            for (_, task) in used.iter().chain(current.iter()) {
+                let template = task.original_task();
+                let label = SharedString::from(template.label.clone());
+                if configurations
+                    .iter()
+                    .any(|configuration: &ListedRunConfiguration| configuration.label == label)
+                {
+                    continue;
+                }
+                let kind = RunConfigurationKind::from_template(template);
+                configurations.push(ListedRunConfiguration {
+                    display_label: SharedString::from(task.display_label().to_string()),
+                    config_type: kind.config_type(),
+                    debuggable: debug_adapter_for_task(&kind).is_some(),
+                    label,
+                });
+            }
+            for (_, scenario) in debug_scenarios {
+                let label = scenario.label;
+                if configurations
+                    .iter()
+                    .any(|configuration| configuration.label == label)
+                {
+                    continue;
+                }
+                configurations.push(ListedRunConfiguration {
+                    display_label: label.clone(),
+                    config_type: RunConfigurationType::Debug,
+                    debuggable: true,
+                    label,
+                });
+            }
+            configurations
+        })
+    })
+}
+
+/// Starts debugging the named run configuration, matching the toolbar Debug button.
+pub fn debug_labeled_configuration(
+    workspace: Entity<Workspace>,
+    project: Entity<Project>,
+    label: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(inventory) = project
+        .read(cx)
+        .task_store()
+        .read(cx)
+        .task_inventory()
+        .cloned()
+    else {
+        open_debug_session_modal(window, cx);
+        return;
+    };
+
+    let task_contexts = workspace.update(cx, |workspace, cx| {
+        tasks_ui::task_contexts(workspace, window, cx)
+    });
+
+    workspace.clone().update(cx, |_, cx| {
+        cx.spawn_in(window, async move |workspace, cx| {
+            let task_contexts = Arc::new(task_contexts.await);
+            let scenarios = workspace.update(cx, |_, cx| {
+                inventory.update(cx, |inventory, cx| {
+                    inventory.list_debug_scenarios(
+                        &task_contexts,
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                        cx,
+                    )
+                })
+            })?;
+            let (recent, configured) = scenarios.await;
+            let mut scenario = recent
+                .into_iter()
+                .map(|(scenario, _)| scenario)
+                .chain(configured.into_iter().map(|(_, scenario)| scenario))
+                .find(|scenario| scenario.label.as_ref() == label.as_ref());
+
+            if scenario.is_none() {
+                let resolved = workspace.update(cx, |_, cx| {
+                    inventory.update(cx, |inventory, cx| {
+                        inventory.used_and_current_resolved_tasks(task_contexts.clone(), cx)
+                    })
+                })?;
+                let (used, current) = resolved.await;
+                if let Some(task) = used
+                    .iter()
+                    .chain(current.iter())
+                    .find(|(_, task)| task.original_task().label.as_str() == label.as_ref())
+                {
+                    let template = task.1.original_task().clone();
+                    if let Some(adapter) =
+                        debug_adapter_for_task(&RunConfigurationKind::from_template(&template))
+                    {
+                        let scenario_task = workspace.update(cx, |_, cx| {
+                            project.update(cx, |project, cx| {
+                                project.dap_store().update(cx, |dap_store, cx| {
+                                    dap_store.debug_scenario_for_build_task(
+                                        template,
+                                        adapter.into(),
+                                        label.clone(),
+                                        cx,
+                                    )
+                                })
+                            })
+                        })?;
+                        scenario = scenario_task.await;
+                    }
+                }
+            }
+
+            workspace.update_in(cx, |workspace, window, cx| {
+                let provider = workspace.debugger_provider();
+                match (scenario, provider) {
+                    (Some(scenario), Some(provider)) => {
+                        let task_context = SharedTaskContext::from(
+                            task_contexts.active_context().cloned().unwrap_or_default(),
+                        );
+                        provider.start_session(
+                            scenario,
+                            task_context,
+                            None,
+                            task_contexts.worktree(),
+                            window,
+                            cx,
+                        );
+                    }
+                    _ => open_debug_session_modal(window, cx),
+                }
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+fn open_debug_session_modal(window: &mut Window, cx: &mut App) {
+    if let Some(action) = cx.build_action("debugger::Start", None).log_err() {
+        window.dispatch_action(action, cx);
     }
 }
 

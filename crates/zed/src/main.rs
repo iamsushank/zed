@@ -733,6 +733,7 @@ fn main() {
         project_bookmarks::init(cx);
         project_symbols::init(cx);
         search_everywhere::init(cx);
+        run_anything::init(cx);
         recent_files::init(cx);
         run_configurations::init(cx);
         project_panel::init(cx);

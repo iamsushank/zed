@@ -1756,4 +1756,11 @@
       "escape": "tabular_data::ClearSelection",
     },
   },
+  {
+    "context": "RunAnything",
+    "bindings": {
+      "shift-enter": "run_anything::DebugSelected",
+      "alt-enter": "run_anything::DebugSelected",
+    },
+  },
 ]

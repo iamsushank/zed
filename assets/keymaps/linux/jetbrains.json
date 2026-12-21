@@ -147,6 +147,7 @@
       "ctrl-n": "project_symbols::Toggle",
       "ctrl-shift-a": "search_everywhere::ToggleActions",
       "shift shift": "search_everywhere::Toggle",
+      "ctrl ctrl": "run_anything::Toggle",
       "ctrl-alt-shift-n": "project_symbols::Toggle",
       "alt-0": "git_panel::ToggleFocus",
       "alt-1": "project_panel::ToggleFocus",
@@ -260,6 +261,13 @@
       "alt-s": "text_finder::ScopeNamed",
       "tab": "text_finder::FocusNextField",
       "shift-tab": "text_finder::FocusPreviousField",
+    },
+  },
+  {
+    "context": "RunAnything",
+    "bindings": {
+      "shift-enter": "run_anything::DebugSelected",
+      "alt-enter": "run_anything::DebugSelected",
     },
   },
 ]
