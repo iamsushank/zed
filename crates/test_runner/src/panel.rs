@@ -1929,7 +1929,7 @@ impl Panel for TestRunnerPanel {
     }
 
     fn activation_priority(&self) -> u32 {
-        12
+        14
     }
 }
 
