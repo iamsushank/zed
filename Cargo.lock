@@ -19273,6 +19273,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "todo_panel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "editor",
+ "file_icons",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "regex",
+ "serde",
+ "serde_json",
+ "settings",
+ "text",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23478,6 +23505,7 @@ dependencies = [
  "time",
  "time_format",
  "title_bar",
+ "todo_panel",
  "toolchain_selector",
  "tracing",
  "ui",
