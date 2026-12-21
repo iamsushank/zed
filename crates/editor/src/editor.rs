@@ -42,6 +42,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+pub mod refactor;
 mod runnables;
 pub use runnables::RunnableTaskStatus;
 mod rust_analyzer_ext;

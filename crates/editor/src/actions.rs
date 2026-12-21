@@ -767,6 +767,20 @@ actions!(
         Redo,
         /// Redoes the last selection change.
         RedoSelection,
+        /// Opens the Refactor This popup with available refactorings at the caret.
+        RefactorThis,
+        /// Invokes the Change Signature refactoring at the caret.
+        RefactorChangeSignature,
+        /// Extracts the selection or expression into a variable.
+        RefactorExtractVariable,
+        /// Extracts the selection or expression into a constant.
+        RefactorExtractConstant,
+        /// Extracts the selection into a method or function.
+        RefactorExtractMethod,
+        /// Inlines the symbol at the caret.
+        RefactorInline,
+        /// Moves the symbol at the caret.
+        RefactorMove,
         /// Renames the symbol at cursor.
         Rename,
         /// Restarts the language server for the current file.
