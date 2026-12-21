@@ -2120,7 +2120,7 @@ impl RunningState {
             stack_frame_list.clone().into(),
             DebuggerPaneItem::Frames,
             running_state.clone(),
-            leftmost_pane_handle.clone(),
+            leftmost_pane_handle,
             cx,
         );
         leftmost_pane.update(cx, |this, cx| {
@@ -2134,8 +2134,8 @@ impl RunningState {
             variable_list.focus_handle(cx),
             variable_list.clone().into(),
             DebuggerPaneItem::Variables,
-            running_state.clone(),
-            rightmost_pane_handle.clone(),
+            running_state,
+            rightmost_pane_handle,
             cx,
         );
         rightmost_pane.update(cx, |this, cx| {

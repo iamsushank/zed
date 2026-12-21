@@ -1214,7 +1214,6 @@ impl DebugPanel {
                                     Tooltip::text("More"),
                                 )
                                 .menu({
-                                    let is_stopped = is_stopped;
                                     let this = cx.weak_entity();
                                     move |window, cx| {
                                         let this = this.clone();
