@@ -93,6 +93,7 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
+use todo_panel::TodoPanel;
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
@@ -820,6 +821,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let git_tool_window = GitToolWindow::load(workspace_handle.clone(), cx.clone());
         let problems_panel = ProblemsPanel::load(workspace_handle.clone(), cx.clone());
         let notifications_panel = NotificationsPanel::load(workspace_handle.clone(), cx.clone());
+        let todo_panel = TodoPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
@@ -847,6 +849,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(git_tool_window, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(problems_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(notifications_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
@@ -6478,6 +6481,7 @@ mod tests {
                 "theme_selector",
                 "title_bar",
                 "toast",
+                "todo_panel",
                 "toolchain",
                 "variable_list",
                 "vim",
@@ -6681,6 +6685,7 @@ mod tests {
             git_ui::init(cx);
             project_panel::init(cx);
             outline_panel::init(cx);
+            todo_panel::init(cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(

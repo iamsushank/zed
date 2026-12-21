@@ -738,6 +738,7 @@ fn main() {
         run_configurations::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
+        todo_panel::init(cx);
         tasks_ui::init(cx);
         snippets_ui::init(cx);
         channel::init(&app_state.client, app_state.user_store.clone(), cx);
