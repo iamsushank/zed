@@ -91,6 +91,7 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
+    content_tab: DebuggerPaneItem,
 }
 
 impl RunningState {
@@ -101,20 +102,85 @@ impl RunningState {
     pub(crate) fn active_pane(&self) -> &Entity<Pane> {
         &self.active_pane
     }
+
+    pub(crate) fn content_tab(&self) -> DebuggerPaneItem {
+        self.content_tab
+    }
+
+    pub(crate) fn content_tabs(&self, cx: &App) -> Vec<DebuggerPaneItem> {
+        let capabilities = self.session.read(cx).capabilities();
+        let mut tabs = vec![
+            DebuggerPaneItem::Variables,
+            DebuggerPaneItem::Console,
+            DebuggerPaneItem::Terminal,
+        ];
+        if DebuggerPaneItem::MemoryView.is_supported(capabilities) {
+            tabs.push(DebuggerPaneItem::MemoryView);
+        }
+        let pane_items = self.pane_items_status(cx);
+        for extra in [DebuggerPaneItem::Modules, DebuggerPaneItem::LoadedSources] {
+            if pane_items.get(&extra) == Some(&true) {
+                tabs.push(extra);
+            }
+        }
+        tabs
+    }
+
+    fn pane_containing(&self, item: DebuggerPaneItem, cx: &App) -> Option<Entity<Pane>> {
+        self.panes.panes().into_iter().find_map(|pane| {
+            pane.read(cx)
+                .items_of_type::<SubView>()
+                .any(|view| view.read(cx).view_kind() == item)
+                .then(|| pane.clone())
+        })
+    }
+
+    fn activate_existing_item(
+        &mut self,
+        item: DebuggerPaneItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((position, pane)) = self.panes.panes().into_iter().find_map(|pane| {
+            pane.read(cx)
+                .items_of_type::<SubView>()
+                .position(|view| view.read(cx).view_kind() == item)
+                .map(|position| (position, pane.clone()))
+        }) else {
+            return;
+        };
+        pane.update(cx, |this, cx| {
+            this.activate_item(position, false, false, window, cx);
+        });
+    }
+
+    fn show_threads_and_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_existing_item(DebuggerPaneItem::Frames, window, cx);
+        self.activate_existing_item(DebuggerPaneItem::Variables, window, cx);
+    }
 }
 
 impl Render for RunningState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_split = matches!(
+            self.content_tab,
+            DebuggerPaneItem::Frames | DebuggerPaneItem::Variables
+        );
         let zoomed_pane = self
             .panes
             .panes()
             .into_iter()
             .find(|pane| pane.read(cx).is_zoomed());
 
-        let active = self.panes.panes().into_iter().next();
-        let pane = if let Some(zoomed_pane) = zoomed_pane {
+        let pane = if !show_split {
+            self.pane_containing(self.content_tab, cx)
+                .map(|pane| {
+                    pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element())
+                })
+                .unwrap_or_else(|| div().into_any_element())
+        } else if let Some(zoomed_pane) = zoomed_pane {
             zoomed_pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element())
-        } else if let Some(active) = active {
+        } else if let Some(active) = self.panes.panes().into_iter().next() {
             self.panes
                 .render(
                     None,
@@ -685,7 +751,7 @@ pub(crate) fn new_debugger_pane(
         })));
         pane.set_can_toggle_zoom(false, cx);
         pane.display_nav_history_buttons(None);
-        pane.set_should_display_tab_bar(|_, _| true);
+        pane.set_should_display_tab_bar(|_, _| false);
         pane.set_render_tab_bar_buttons(cx, |_, _, _| (None, None));
         pane.set_render_tab_bar(cx, {
             move |pane, window, cx| render_debugger_tab_bar(pane, &focus_handle, window, cx)
@@ -913,6 +979,10 @@ impl RunningState {
             cx.subscribe_in(&session, window, |this, _, event, window, cx| {
                 match event {
                     SessionEvent::Stopped(thread_id) => {
+                        if this.content_tab == DebuggerPaneItem::Console {
+                            this.content_tab = DebuggerPaneItem::Variables;
+                            this.show_threads_and_variables(window, cx);
+                        }
                         let panel = this
                             .workspace
                             .update(cx, |workspace, cx| {
@@ -1016,7 +1086,7 @@ impl RunningState {
         };
         let active_pane = panes.first_pane();
 
-        Self {
+        let mut this = Self {
             memory_view,
             session,
             workspace,
@@ -1040,7 +1110,10 @@ impl RunningState {
             _schedule_serialize: None,
             scenario: None,
             scenario_context: None,
-        }
+            content_tab: DebuggerPaneItem::Variables,
+        };
+        this.show_threads_and_variables(window, cx);
+        this
     }
 
     pub(crate) fn remove_pane_item(
@@ -1240,7 +1313,7 @@ impl RunningState {
                 })?;
 
                 this.update_in(cx, |this, window, cx| {
-                    this.ensure_pane_item(DebuggerPaneItem::Terminal, window, cx);
+                    this.activate_item(DebuggerPaneItem::Terminal, window, cx);
                     this.debug_terminal.update(cx, |debug_terminal, cx| {
                         debug_terminal.terminal = Some(terminal_view);
                         cx.notify();
@@ -1399,7 +1472,7 @@ impl RunningState {
             })?;
 
             running.update_in(cx, |running, window, cx| {
-                running.ensure_pane_item(DebuggerPaneItem::Terminal, window, cx);
+                running.activate_item(DebuggerPaneItem::Terminal, window, cx);
                 running.debug_terminal.update(cx, |debug_terminal, cx| {
                     debug_terminal.terminal = Some(terminal_view);
                     cx.notify();
@@ -1545,7 +1618,8 @@ impl RunningState {
 
             pane.update(cx, |pane, cx| {
                 pane.add_item(sub_view, false, false, None, window, cx);
-            })
+            });
+            self.activate_item(item_kind, window, cx);
         }
     }
 
@@ -1710,23 +1784,40 @@ impl RunningState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_pane_item(item, window, cx);
+        if item == DebuggerPaneItem::BreakpointList {
+            window.dispatch_action(crate::ViewBreakpoints.boxed_clone(), cx);
+            return;
+        }
 
-        let (variable_list_position, pane) = self
-            .panes
-            .panes()
-            .into_iter()
-            .find_map(|pane| {
-                pane.read(cx)
-                    .items_of_type::<SubView>()
-                    .position(|view| view.read(cx).view_kind() == item)
-                    .map(|view| (view, pane))
-            })
-            .unwrap();
+        if matches!(item, DebuggerPaneItem::Frames | DebuggerPaneItem::Variables) {
+            self.content_tab = DebuggerPaneItem::Variables;
+            self.show_threads_and_variables(window, cx);
+            if item == DebuggerPaneItem::Frames {
+                self.activate_existing_item(DebuggerPaneItem::Frames, window, cx);
+            } else {
+                self.activate_existing_item(DebuggerPaneItem::Variables, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        self.ensure_pane_item(item, window, cx);
+        self.content_tab = item;
+
+        let Some((position, pane)) = self.panes.panes().into_iter().find_map(|pane| {
+            pane.read(cx)
+                .items_of_type::<SubView>()
+                .position(|view| view.read(cx).view_kind() == item)
+                .map(|position| (position, pane.clone()))
+        }) else {
+            cx.notify();
+            return;
+        };
 
         pane.update(cx, |this, cx| {
-            this.activate_item(variable_list_position, true, true, window, cx);
+            this.activate_item(position, true, true, window, cx);
         });
+        cx.notify();
     }
 
     pub(crate) fn variable_list(&self) -> &Entity<VariableList> {
@@ -2012,9 +2103,9 @@ impl RunningState {
         workspace: &WeakEntity<Workspace>,
         stack_frame_list: &Entity<StackFrameList>,
         variable_list: &Entity<VariableList>,
-        console: &Entity<Console>,
-        breakpoints: &Entity<BreakpointList>,
-        debug_terminal: &Entity<DebugTerminal>,
+        _console: &Entity<Console>,
+        _breakpoints: &Entity<BreakpointList>,
+        _debug_terminal: &Entity<DebugTerminal>,
         dock_axis: Axis,
         subscriptions: &mut HashMap<EntityId, Subscription>,
         window: &mut Window,
@@ -2032,22 +2123,8 @@ impl RunningState {
             leftmost_pane_handle.clone(),
             cx,
         );
-        let leftmost_breakpoints = SubView::breakpoint_list(
-            breakpoints.clone(),
-            running_state.clone(),
-            leftmost_pane_handle,
-            cx,
-        );
         leftmost_pane.update(cx, |this, cx| {
             this.add_item(Box::new(leftmost_frames), true, false, None, window, cx);
-            this.add_item(
-                Box::new(leftmost_breakpoints),
-                true,
-                false,
-                None,
-                window,
-                cx,
-            );
             this.activate_item(0, false, false, window, cx);
         });
 
@@ -2061,24 +2138,8 @@ impl RunningState {
             rightmost_pane_handle.clone(),
             cx,
         );
-        let rightmost_console = SubView::console(
-            console.clone(),
-            running_state.clone(),
-            rightmost_pane_handle.clone(),
-            cx,
-        );
-        let rightmost_terminal = SubView::new(
-            debug_terminal.focus_handle(cx),
-            debug_terminal.clone().into(),
-            DebuggerPaneItem::Terminal,
-            running_state,
-            rightmost_pane_handle,
-            cx,
-        );
         rightmost_pane.update(cx, |this, cx| {
             this.add_item(Box::new(rightmost_variables), true, false, None, window, cx);
-            this.add_item(Box::new(rightmost_console), true, false, None, window, cx);
-            this.add_item(Box::new(rightmost_terminal), false, false, None, window, cx);
             this.activate_item(0, false, false, window, cx);
         });
 
