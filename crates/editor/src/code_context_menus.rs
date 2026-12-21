@@ -2579,38 +2579,281 @@ impl CodeActionsItem {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CodeActionGroup {
+    QuickFix,
+    Intention,
+    Refactor,
+    Task,
+    Disabled,
+}
+
+impl CodeActionGroup {
+    fn section_id(self) -> u8 {
+        match self {
+            Self::QuickFix => 0,
+            Self::Intention | Self::Refactor => 1,
+            Self::Task => 2,
+            Self::Disabled => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CodeActionsMenuRow {
+    Item {
+        item_ix: usize,
+        group: CodeActionGroup,
+        preferred: bool,
+        disabled_reason: Option<String>,
+        has_options: bool,
+    },
+    Divider,
+}
+
+pub fn is_quick_fix_kind(kind: &lsp::CodeActionKind) -> bool {
+    let s = kind.as_str();
+    s == "quickfix" || s.starts_with("quickfix.")
+}
+
+pub fn is_refactor_kind(kind: &lsp::CodeActionKind) -> bool {
+    let s = kind.as_str();
+    s == "refactor" || s.starts_with("refactor.")
+}
+
+pub fn classify_code_action_group(
+    kind: Option<&lsp::CodeActionKind>,
+    disabled: bool,
+) -> CodeActionGroup {
+    if disabled {
+        return CodeActionGroup::Disabled;
+    }
+    match kind {
+        Some(kind) if is_quick_fix_kind(kind) => CodeActionGroup::QuickFix,
+        Some(kind) if is_refactor_kind(kind) => CodeActionGroup::Refactor,
+        _ => CodeActionGroup::Intention,
+    }
+}
+
+pub fn code_action_item_meta(item: &CodeActionsItem) -> (CodeActionGroup, bool, Option<String>) {
+    match item {
+        CodeActionsItem::CodeAction { action, .. } => {
+            let (preferred, disabled_reason) = match &action.lsp_action {
+                project::LspAction::Action(lsp_action) => (
+                    lsp_action.is_preferred.unwrap_or(false),
+                    lsp_action
+                        .disabled
+                        .as_ref()
+                        .map(|disabled| disabled.reason.clone()),
+                ),
+                project::LspAction::Command(_) | project::LspAction::CodeLens(_) => (false, None),
+            };
+            let kind = action.lsp_action.action_kind();
+            let group = classify_code_action_group(kind.as_ref(), disabled_reason.is_some());
+            (group, preferred, disabled_reason)
+        }
+        CodeActionsItem::Task(_, _) | CodeActionsItem::DebugScenario(_) => {
+            (CodeActionGroup::Task, false, None)
+        }
+    }
+}
+
+pub fn build_code_action_menu_rows(
+    actions: &CodeActionContents,
+    filter_query: &str,
+) -> Vec<CodeActionsMenuRow> {
+    let query = filter_query.trim().to_lowercase();
+    let mut entries: Vec<(usize, CodeActionGroup, bool, Option<String>)> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(item_ix, item)| {
+            if !query.is_empty() && !matches_filter_query(&item.menu_label(), &query) {
+                return None;
+            }
+            let (group, preferred, disabled_reason) = code_action_item_meta(&item);
+            Some((item_ix, group, preferred, disabled_reason))
+        })
+        .collect();
+
+    entries.sort_by_key(|(ix, group, preferred, _)| {
+        (group.section_id(), std::cmp::Reverse(*preferred), *ix)
+    });
+
+    let mut rows = Vec::with_capacity(entries.len() + 3);
+    let mut previous_section: Option<u8> = None;
+    for (item_ix, group, preferred, disabled_reason) in entries {
+        let section = group.section_id();
+        if let Some(prev) = previous_section
+            && prev != section
+        {
+            rows.push(CodeActionsMenuRow::Divider);
+        }
+        rows.push(CodeActionsMenuRow::Item {
+            item_ix,
+            group,
+            preferred,
+            disabled_reason,
+            has_options: false,
+        });
+        previous_section = Some(section);
+    }
+    rows
+}
+
+fn matches_filter_query(label: &str, lower_query: &str) -> bool {
+    let lower_label = label.to_lowercase();
+    if lower_label.contains(lower_query) {
+        return true;
+    }
+    let mut chars = lower_label.chars();
+    lower_query
+        .chars()
+        .all(|needle| chars.any(|hay| hay == needle))
+}
+
 pub struct CodeActionsMenu {
     pub actions: CodeActionContents,
     pub buffer: Entity<Buffer>,
     pub selected_item: usize,
     pub scroll_handle: UniformListScrollHandle,
     pub deployed_from: Option<CodeActionSource>,
+    pub has_error_diagnostic: bool,
+    pub filter_query: String,
+    pub visible_rows: Vec<CodeActionsMenuRow>,
 }
 
 impl CodeActionsMenu {
+    pub fn new(
+        buffer: Entity<Buffer>,
+        actions: CodeActionContents,
+        deployed_from: Option<CodeActionSource>,
+        has_error_diagnostic: bool,
+    ) -> Self {
+        let visible_rows = build_code_action_menu_rows(&actions, "");
+        let selected_item = Self::first_selectable_in(&visible_rows).unwrap_or(0);
+        Self {
+            actions,
+            buffer,
+            selected_item,
+            scroll_handle: UniformListScrollHandle::default(),
+            deployed_from,
+            has_error_diagnostic,
+            filter_query: String::new(),
+            visible_rows,
+        }
+    }
+
+    fn first_selectable_in(rows: &[CodeActionsMenuRow]) -> Option<usize> {
+        rows.iter()
+            .position(|row| matches!(row, CodeActionsMenuRow::Item { disabled_reason: None, .. }))
+            .or_else(|| {
+                rows.iter()
+                    .position(|row| matches!(row, CodeActionsMenuRow::Item { .. }))
+            })
+    }
+
+    pub fn selected_action_index(&self) -> Option<usize> {
+        match self.visible_rows.get(self.selected_item) {
+            Some(CodeActionsMenuRow::Item {
+                item_ix,
+                disabled_reason: None,
+                ..
+            }) => Some(*item_ix),
+            _ => None,
+        }
+    }
+
+    pub fn visible_rows(&self) -> &[CodeActionsMenuRow] {
+        &self.visible_rows
+    }
+
+    pub fn accept_filter_input(&mut self, text: &str, cx: &mut Context<Editor>) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        if self.filter_query.is_empty() && text.chars().all(char::is_whitespace) {
+            return false;
+        }
+        if text.chars().any(char::is_control) {
+            return false;
+        }
+        self.filter_query.push_str(text);
+        self.rebuild_filter_rows();
+        cx.notify();
+        true
+    }
+
+    pub fn pop_filter_char(&mut self, cx: &mut Context<Editor>) -> bool {
+        if self.filter_query.is_empty() {
+            return false;
+        }
+        self.filter_query.pop();
+        self.rebuild_filter_rows();
+        cx.notify();
+        true
+    }
+
+    fn rebuild_filter_rows(&mut self) {
+        self.visible_rows = build_code_action_menu_rows(&self.actions, &self.filter_query);
+        self.selected_item = Self::first_selectable_in(&self.visible_rows).unwrap_or(0);
+        if !self.visible_rows.is_empty() {
+            self.scroll_handle
+                .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+        }
+    }
+
+    fn is_row_selectable(&self, ix: usize) -> bool {
+        matches!(
+            self.visible_rows.get(ix),
+            Some(CodeActionsMenuRow::Item {
+                disabled_reason: None,
+                ..
+            })
+        )
+    }
+
     fn select_first(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
-            self.actions.len() - 1
+        if self.visible_rows.is_empty() {
+            return;
+        }
+        let next = if self.scroll_handle.y_flipped() {
+            (0..self.visible_rows.len())
+                .rev()
+                .find(|&ix| self.is_row_selectable(ix))
         } else {
-            0
+            (0..self.visible_rows.len()).find(|&ix| self.is_row_selectable(ix))
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
-        cx.notify()
+        if let Some(next) = next {
+            self.selected_item = next;
+            self.scroll_handle
+                .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+            cx.notify();
+        }
     }
 
     fn select_last(&mut self, cx: &mut Context<Editor>) {
-        self.selected_item = if self.scroll_handle.y_flipped() {
-            0
+        if self.visible_rows.is_empty() {
+            return;
+        }
+        let next = if self.scroll_handle.y_flipped() {
+            (0..self.visible_rows.len()).find(|&ix| self.is_row_selectable(ix))
         } else {
-            self.actions.len() - 1
+            (0..self.visible_rows.len())
+                .rev()
+                .find(|&ix| self.is_row_selectable(ix))
         };
-        self.scroll_handle
-            .scroll_to_item(self.selected_item, ScrollStrategy::Top);
-        cx.notify()
+        if let Some(next) = next {
+            self.selected_item = next;
+            self.scroll_handle
+                .scroll_to_item(self.selected_item, ScrollStrategy::Top);
+            cx.notify();
+        }
     }
 
     fn select_prev(&mut self, cx: &mut Context<Editor>) {
+        if self.visible_rows.is_empty() {
+            return;
+        }
         self.selected_item = if self.scroll_handle.y_flipped() {
             self.next_match_index()
         } else {
@@ -2622,6 +2865,9 @@ impl CodeActionsMenu {
     }
 
     fn select_next(&mut self, cx: &mut Context<Editor>) {
+        if self.visible_rows.is_empty() {
+            return;
+        }
         self.selected_item = if self.scroll_handle.y_flipped() {
             self.prev_match_index()
         } else {
@@ -2633,19 +2879,31 @@ impl CodeActionsMenu {
     }
 
     fn prev_match_index(&self) -> usize {
-        if self.selected_item > 0 {
-            self.selected_item - 1
-        } else {
-            self.actions.len() - 1
+        let len = self.visible_rows.len();
+        if len == 0 {
+            return 0;
         }
+        for step in 1..=len {
+            let ix = (self.selected_item + len - step) % len;
+            if self.is_row_selectable(ix) {
+                return ix;
+            }
+        }
+        self.selected_item
     }
 
     fn next_match_index(&self) -> usize {
-        if self.selected_item + 1 < self.actions.len() {
-            self.selected_item + 1
-        } else {
-            0
+        let len = self.visible_rows.len();
+        if len == 0 {
+            return 0;
         }
+        for step in 1..=len {
+            let ix = (self.selected_item + step) % len;
+            if self.is_row_selectable(ix) {
+                return ix;
+            }
+        }
+        self.selected_item
     }
 
     pub fn visible(&self) -> bool {
@@ -2662,6 +2920,14 @@ impl CodeActionsMenu {
         }
     }
 
+    fn header_bulb_color(&self) -> Color {
+        if self.has_error_diagnostic {
+            Color::Error
+        } else {
+            Color::Warning
+        }
+    }
+
     fn render(
         &self,
         _style: &EditorStyle,
@@ -2669,75 +2935,234 @@ impl CodeActionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
+        let colors = cx.theme().colors();
         let actions = self.actions.clone();
+        let visible_rows = self.visible_rows.clone();
         let selected_item = self.selected_item;
+        let has_error_diagnostic = self.has_error_diagnostic;
         let is_quick_action_bar = matches!(self.origin(), ContextMenuOrigin::QuickActionBar);
+        let filter_query = self.filter_query.clone();
 
-        let list = uniform_list(
-            "code_actions_menu",
-            self.actions.len(),
-            cx.processor(move |_this, range: Range<usize>, _, cx| {
-                actions
-                    .iter()
-                    .skip(range.start)
-                    .take(range.end - range.start)
-                    .enumerate()
-                    .map(|(ix, action)| {
-                        let item_ix = range.start + ix;
-                        let selected = item_ix == selected_item;
-                        let colors = cx.theme().colors();
+        let header = h_flex()
+            .h(px(28.))
+            .px(px(10.))
+            .gap_2()
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .child(
+                Icon::new(IconName::Lightbulb)
+                    .size(IconSize::Small)
+                    .color(self.header_bulb_color()),
+            )
+            .child(
+                Label::new("Context Actions")
+                    .size(LabelSize::Small)
+                    .weight(FontWeight::SEMIBOLD)
+                    .color(Color::Default),
+            )
+            .when(!filter_query.is_empty(), |this| {
+                this.child(
+                    div()
+                        .ml_auto()
+                        .px_1p5()
+                        .rounded_sm()
+                        .bg(colors.element_selected)
+                        .text_size(rems(0.75))
+                        .text_color(colors.text_accent)
+                        .child(filter_query),
+                )
+            });
 
-                        ListItem::new(item_ix)
-                            .inset(true)
-                            .toggle_state(selected)
-                            .overflow_x()
-                            .child(
-                                div()
-                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH)
-                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .when(is_quick_action_bar, |this| this.text_ui(cx))
-                                    .when(selected, |this| this.text_color(colors.text_accent))
-                                    .child(action.menu_label()),
-                            )
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(task) = editor.confirm_code_action(
-                                    &ConfirmCodeAction {
-                                        item_ix: Some(item_ix),
-                                    },
-                                    window,
-                                    cx,
-                                ) {
-                                    task.detach_and_log_err(cx)
+        let widest_item = self
+            .visible_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row_ix, row)| match row {
+                CodeActionsMenuRow::Item { item_ix, .. } => self
+                    .actions
+                    .get(*item_ix)
+                    .map(|action| (row_ix, action.menu_label().chars().count())),
+                CodeActionsMenuRow::Divider => None,
+            })
+            .max_by_key(|(_, len)| *len)
+            .map(|(row_ix, _)| row_ix);
+
+        let body: AnyElement = if self.visible_rows.is_empty() {
+            div()
+                .min_w(CODE_ACTION_MENU_MIN_WIDTH)
+                .max_w(CODE_ACTION_MENU_MAX_WIDTH)
+                .px_3()
+                .py_2()
+                .text_ui(cx)
+                .text_color(colors.text_muted)
+                .child("No matching actions")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "code_actions_menu",
+                self.visible_rows.len(),
+                cx.processor(move |_this, range: Range<usize>, _, cx| {
+                    let colors = cx.theme().colors();
+                    visible_rows
+                        .iter()
+                        .skip(range.start)
+                        .take(range.end - range.start)
+                        .enumerate()
+                        .map(|(ix, row)| {
+                            let row_ix = range.start + ix;
+                            match row {
+                                CodeActionsMenuRow::Divider => div()
+                                    .w_full()
+                                    .px_2()
+                                    .py(px(3.))
+                                    .child(Divider::horizontal())
+                                    .into_any_element(),
+                                CodeActionsMenuRow::Item {
+                                    item_ix,
+                                    group,
+                                    preferred,
+                                    disabled_reason,
+                                    has_options,
+                                } => {
+                                    let Some(action) = actions.get(*item_ix) else {
+                                        return div().into_any_element();
+                                    };
+                                    let selected = row_ix == selected_item;
+                                    let disabled = disabled_reason.is_some();
+                                    let (icon_name, icon_color) = match group {
+                                        CodeActionGroup::QuickFix => (
+                                            IconName::Lightbulb,
+                                            if has_error_diagnostic {
+                                                Color::Error
+                                            } else {
+                                                Color::Warning
+                                            },
+                                        ),
+                                        CodeActionGroup::Refactor => (
+                                            IconName::ToolHammer,
+                                            if selected {
+                                                Color::Accent
+                                            } else {
+                                                Color::Muted
+                                            },
+                                        ),
+                                        CodeActionGroup::Intention => {
+                                            (IconName::Lightbulb, Color::Warning)
+                                        }
+                                        CodeActionGroup::Task => match action {
+                                            CodeActionsItem::DebugScenario(_) => {
+                                                (IconName::Debug, Color::Muted)
+                                            }
+                                            _ => (IconName::PlayFilled, Color::Muted),
+                                        },
+                                        CodeActionGroup::Disabled => {
+                                            (IconName::Lightbulb, Color::Disabled)
+                                        }
+                                    };
+
+                                    let item_ix = *item_ix;
+                                    ListItem::new(row_ix)
+                                        .inset(true)
+                                        .toggle_state(selected && !disabled)
+                                        .disabled(disabled)
+                                        .overflow_x()
+                                        .when_some(disabled_reason.clone(), |this, reason| {
+                                            this.tooltip(Tooltip::text(reason))
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .min_w(CODE_ACTION_MENU_MIN_WIDTH)
+                                                .max_w(CODE_ACTION_MENU_MAX_WIDTH)
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    Icon::new(icon_name)
+                                                        .size(IconSize::Small)
+                                                        .color(icon_color),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .when(is_quick_action_bar, |this| {
+                                                            this.text_ui(cx)
+                                                        })
+                                                        .when(*preferred, |this| {
+                                                            this.font_weight(FontWeight::SEMIBOLD)
+                                                        })
+                                                        .when(disabled, |this| {
+                                                            this.text_color(colors.text_disabled)
+                                                        })
+                                                        .when(!disabled && selected, |this| {
+                                                            this.text_color(colors.text_accent)
+                                                        })
+                                                        .child(action.menu_label()),
+                                                )
+                                                .when(*has_options, |this| {
+                                                    this.child(
+                                                        Icon::new(IconName::ChevronRight)
+                                                            .size(IconSize::XSmall)
+                                                            .color(Color::Muted),
+                                                    )
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |editor, _, window, cx| {
+                                            cx.stop_propagation();
+                                            if disabled {
+                                                return;
+                                            }
+                                            if let Some(task) = editor.confirm_code_action(
+                                                &ConfirmCodeAction {
+                                                    item_ix: Some(item_ix),
+                                                },
+                                                window,
+                                                cx,
+                                            ) {
+                                                task.detach_and_log_err(cx)
+                                            }
+                                        }))
+                                        .into_any_element()
                                 }
-                            }))
-                    })
-                    .collect()
-            }),
-        )
-        .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
-        .track_scroll(&self.scroll_handle)
-        .with_width_from_item(
-            self.actions
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, action)| match action {
-                    CodeActionsItem::Task(_, task) => task.resolved_label.chars().count(),
-                    CodeActionsItem::CodeAction { action, .. } => {
-                        action.lsp_action.title().chars().count()
-                    }
-                    CodeActionsItem::DebugScenario(scenario) => {
-                        format!("debug: {}", scenario.label).chars().count()
-                    }
-                })
-                .map(|(ix, _)| ix),
-        )
-        .with_sizing_behavior(ListSizingBehavior::Infer);
+                            }
+                        })
+                        .collect()
+                }),
+            )
+            .occlude()
+            .max_h(max_height_in_lines as f32 * window.line_height())
+            .track_scroll(&self.scroll_handle)
+            .with_width_from_item(widest_item)
+            .with_sizing_behavior(ListSizingBehavior::Infer)
+            .into_any_element()
+        };
 
-        Popover::new().child(list).into_any_element()
+        let footer_hint = if cfg!(target_os = "macos") {
+            "⌥↩ Context actions · ↵ Apply · Esc Cancel"
+        } else {
+            "Alt+Enter Context actions · Enter Apply · Esc Cancel"
+        };
+        let footer = h_flex()
+            .h(px(24.))
+            .px(px(10.))
+            .gap_2()
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .bg(colors.elevated_surface_background)
+            .text_size(rems(0.75))
+            .text_color(colors.text_muted)
+            .child(footer_hint);
+
+        Popover::new()
+            .child(
+                v_flex()
+                    .occlude()
+                    .child(header)
+                    .child(div().py_1().child(body))
+                    .child(footer),
+            )
+            .into_any_element()
     }
 
     fn render_aside(
@@ -2746,9 +3171,8 @@ impl CodeActionsMenu {
         window: &mut Window,
         _cx: &mut Context<Editor>,
     ) -> Option<AnyElement> {
-        let Some(action) = self.actions.get(self.selected_item) else {
-            return None;
-        };
+        let item_ix = self.selected_action_index()?;
+        let action = self.actions.get(item_ix)?;
 
         let label = action.menu_label();
         let text_system = window.text_system();
@@ -3045,5 +3469,161 @@ mod tests {
         } else {
             assert_eq!(compact_keystrokes_label(&shift_enter), "Shift+↵");
         }
+    }
+
+    struct DummyCodeActionProvider;
+
+    impl CodeActionProvider for DummyCodeActionProvider {
+        fn id(&self) -> Arc<str> {
+            "dummy".into()
+        }
+
+        fn code_actions(
+            &self,
+            _: &Entity<Buffer>,
+            _: Range<text::Anchor>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Task<anyhow::Result<Vec<CodeAction>>> {
+            Task::ready(Ok(Vec::new()))
+        }
+
+        fn apply_code_action(
+            &self,
+            _: Entity<Buffer>,
+            _: CodeAction,
+            _: bool,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Task<anyhow::Result<project::ProjectTransaction>> {
+            Task::ready(Ok(project::ProjectTransaction::default()))
+        }
+    }
+
+    fn test_code_action(
+        title: &str,
+        kind: Option<lsp::CodeActionKind>,
+        is_preferred: bool,
+        disabled: Option<&str>,
+    ) -> AvailableCodeAction {
+        AvailableCodeAction {
+            action: CodeAction {
+                server_id: lsp::LanguageServerId(0),
+                range: text::Anchor::min_max_range_for_buffer(text::BufferId::new(1).unwrap()),
+                lsp_action: project::LspAction::Action(Box::new(lsp::CodeAction {
+                    title: title.to_string(),
+                    kind,
+                    is_preferred: is_preferred.then_some(true),
+                    disabled: disabled.map(|reason| lsp::CodeActionDisabled {
+                        reason: reason.to_string(),
+                    }),
+                    ..Default::default()
+                })),
+                resolved: true,
+            },
+            provider: Rc::new(DummyCodeActionProvider),
+        }
+    }
+
+    #[test]
+    fn test_code_action_menu_grouping_and_ordering() {
+        let contents = CodeActionContents::new(
+            None,
+            Some(Rc::from([
+                test_code_action(
+                    "Extract variable",
+                    Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+                    false,
+                    None,
+                ),
+                test_code_action(
+                    "Fix import",
+                    Some(lsp::CodeActionKind::QUICKFIX),
+                    false,
+                    None,
+                ),
+                test_code_action(
+                    "Unavailable refactor",
+                    Some(lsp::CodeActionKind::REFACTOR_INLINE),
+                    false,
+                    Some("Cannot inline"),
+                ),
+                test_code_action(
+                    "Preferred quick fix",
+                    Some(lsp::CodeActionKind::new("quickfix.rust")),
+                    true,
+                    None,
+                ),
+                test_code_action("Convert to match", None, false, None),
+            ])),
+            Vec::new(),
+            TaskContext::default(),
+        );
+
+        let rows = build_code_action_menu_rows(&contents, "");
+        let summary: Vec<Option<(usize, CodeActionGroup, bool, bool)>> = rows
+            .iter()
+            .map(|row| match row {
+                CodeActionsMenuRow::Item {
+                    item_ix,
+                    group,
+                    preferred,
+                    disabled_reason,
+                    ..
+                } => Some((*item_ix, *group, *preferred, disabled_reason.is_some())),
+                CodeActionsMenuRow::Divider => None,
+            })
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                Some((3, CodeActionGroup::QuickFix, true, false)),
+                Some((1, CodeActionGroup::QuickFix, false, false)),
+                None,
+                Some((0, CodeActionGroup::Refactor, false, false)),
+                Some((4, CodeActionGroup::Intention, false, false)),
+                None,
+                Some((2, CodeActionGroup::Disabled, false, true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_code_action_menu_filtering() {
+        let contents = CodeActionContents::new(
+            None,
+            Some(Rc::from([
+                test_code_action(
+                    "Import std::fmt::Display",
+                    Some(lsp::CodeActionKind::QUICKFIX),
+                    true,
+                    None,
+                ),
+                test_code_action(
+                    "Extract function",
+                    Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+                    false,
+                    None,
+                ),
+                test_code_action("Inline variable", Some(lsp::CodeActionKind::REFACTOR_INLINE), false, None),
+            ])),
+            Vec::new(),
+            TaskContext::default(),
+        );
+
+        let rows = build_code_action_menu_rows(&contents, "extfn");
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            rows[0],
+            CodeActionsMenuRow::Item {
+                item_ix: 1,
+                group: CodeActionGroup::Refactor,
+                ..
+            }
+        ));
+
+        let empty = build_code_action_menu_rows(&contents, "zzzz");
+        assert!(empty.is_empty());
     }
 }

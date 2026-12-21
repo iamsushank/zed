@@ -188,6 +188,7 @@ pub enum IconName {
     Info,
     Json,
     Keyboard,
+    Lightbulb,
     LineHeight,
     Link,
     Linux,
