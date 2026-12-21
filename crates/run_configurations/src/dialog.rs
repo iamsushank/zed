@@ -39,11 +39,19 @@ actions!(
     ]
 );
 
-const DIALOG_WIDTH: f32 = 900.;
-const DIALOG_HEIGHT: f32 = 600.;
-const SIDEBAR_WIDTH: f32 = 250.;
+const DIALOG_WIDTH: f32 = 860.;
+const DIALOG_BODY_HEIGHT: f32 = 520.;
+const DIALOG_TITLE_BAR_HEIGHT: f32 = if cfg!(target_os = "macos") {
+    40.
+} else {
+    32.
+};
+const SIDEBAR_WIDTH: f32 = 258.;
 const FORM_LABEL_WIDTH: f32 = 152.;
-const ADD_POPUP_WIDTH: f32 = 240.;
+const ADD_POPUP_WIDTH: f32 = 280.;
+const CONTROL_HEIGHT: f32 = 28.;
+const CONTROL_RADIUS: f32 = 4.;
+const DIALOG_RADIUS: f32 = 10.;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
@@ -152,6 +160,8 @@ pub struct EditConfigurationsDialog {
     tree_focus_handle: FocusHandle,
     tree_scroll_handle: ScrollHandle,
     on_saved_selection: Option<Box<dyn FnOnce(Option<SharedString>, &mut App) + 'static>>,
+    on_launch: Option<Box<dyn FnOnce(SharedString, bool, &mut Window, &mut App) + 'static>>,
+    pending_launch: Option<(SharedString, bool)>,
 }
 
 impl EventEmitter<DismissEvent> for EditConfigurationsDialog {}
@@ -214,6 +224,8 @@ impl EditConfigurationsDialog {
             tree_focus_handle: cx.focus_handle(),
             tree_scroll_handle: ScrollHandle::new(),
             on_saved_selection: None,
+            on_launch: None,
+            pending_launch: None,
         };
         dialog.recompute_validation();
         dialog.sync_form_editors(window, cx);
@@ -225,6 +237,13 @@ impl EditConfigurationsDialog {
         callback: impl FnOnce(Option<SharedString>, &mut App) + 'static,
     ) {
         self.on_saved_selection = Some(Box::new(callback));
+    }
+
+    pub fn set_on_launch(
+        &mut self,
+        callback: impl FnOnce(SharedString, bool, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_launch = Some(Box::new(callback));
     }
 
     fn selected_config(&self) -> Option<&RunConfiguration> {
@@ -965,6 +984,29 @@ impl EditConfigurationsDialog {
         cx.notify();
     }
 
+    fn launch(&mut self, debug: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self
+            .selected_config()
+            .filter(|c| !c.config_type().is_debug())
+            .map(|c| SharedString::from(c.name.clone()))
+        else {
+            return;
+        };
+        if !self.validation_errors.is_empty() || self.saving {
+            return;
+        }
+        if !self.has_unsaved_changes() {
+            self.finish_with_selection(cx);
+            if let Some(callback) = self.on_launch.take() {
+                callback(label, debug, window, cx);
+            }
+            cx.emit(DismissEvent);
+            return;
+        }
+        self.pending_launch = Some((label, debug));
+        self.apply(true, window, cx);
+    }
+
     fn apply(&mut self, close_on_success: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.recompute_validation();
         if !self.validation_errors.is_empty() {
@@ -1014,7 +1056,7 @@ impl EditConfigurationsDialog {
                 })
                 .await;
 
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(()) => {
@@ -1039,12 +1081,18 @@ impl EditConfigurationsDialog {
                             .collect();
                         if close_on_success {
                             this.finish_with_selection(cx);
+                            if let Some((label, debug)) = this.pending_launch.take() {
+                                if let Some(callback) = this.on_launch.take() {
+                                    callback(label, debug, window, cx);
+                                }
+                            }
                             cx.emit(DismissEvent);
                         } else {
                             cx.notify();
                         }
                     }
                     Err(error) => {
+                        this.pending_launch = None;
                         this.save_error = Some(SharedString::from(format!("{error:#}")));
                         cx.notify();
                     }
@@ -1817,64 +1865,220 @@ impl EditConfigurationsDialog {
             .into_any_element()
     }
 
+    fn render_dialog_button(
+        id: &'static str,
+        label: &'static str,
+        icon: Option<IconName>,
+        primary: bool,
+        disabled: bool,
+        cx: &App,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let accent = colors.border_focused;
+        let accent_hover = accent.blend(colors.text.opacity(0.14));
+        let bg = if disabled {
+            gpui::transparent_black()
+        } else if primary {
+            accent
+        } else {
+            colors.element_background
+        };
+        let border = if disabled {
+            colors.border_variant
+        } else if primary {
+            accent
+        } else {
+            colors.border
+        };
+        let fg = if disabled {
+            colors.text_disabled
+        } else if primary {
+            gpui::white()
+        } else {
+            colors.text
+        };
+        let hover_bg = if primary {
+            accent_hover
+        } else {
+            colors.element_hover
+        };
+
+        h_flex()
+            .id(id)
+            .h(px(CONTROL_HEIGHT))
+            .min_w(px(72.))
+            .px(px(16.))
+            .gap(px(6.))
+            .items_center()
+            .justify_center()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_color(fg)
+            .text_size(px(13.))
+            .whitespace_nowrap()
+            .when(!disabled, |this| {
+                this.cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| on_click(window, cx))
+            })
+            .when_some(icon, |this, icon_name| {
+                this.child(
+                    Icon::new(icon_name)
+                        .size(IconSize::Small)
+                        .color(if disabled {
+                            Color::Disabled
+                        } else {
+                            Color::Custom(fg)
+                        }),
+                )
+            })
+            .child(label)
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dirty = self.has_unsaved_changes();
         let has_errors = !self.validation_errors.is_empty();
         let can_apply = dirty && !has_errors && !self.saving;
         let can_ok = (!dirty || !has_errors) && !self.saving;
+        let can_launch = self
+            .selected_config()
+            .is_some_and(|c| !c.config_type().is_debug())
+            && !has_errors
+            && !self.saving;
+        let footer_bottom_padding = if cfg!(target_os = "macos") { 16. } else { 12. };
+
+        let cancel_dialog = cx.weak_entity();
+        let apply_dialog = cx.weak_entity();
+        let ok_dialog = cx.weak_entity();
+        let run_dialog = cx.weak_entity();
+        let debug_dialog = cx.weak_entity();
+
+        let cancel_button =
+            Self::render_dialog_button("run-config-cancel", "Cancel", None, false, false, cx, move |_, cx| {
+                cancel_dialog
+                    .update(cx, |this, cx| {
+                        this.save_task = None;
+                        this.pending_launch = None;
+                        cx.emit(DismissEvent);
+                    })
+                    .log_err();
+            });
+        let apply_button = Self::render_dialog_button(
+            "run-config-apply",
+            "Apply",
+            None,
+            false,
+            !can_apply,
+            cx,
+            move |window, cx| {
+                apply_dialog
+                    .update(cx, |this, cx| this.apply(false, window, cx))
+                    .log_err();
+            },
+        );
+        let ok_button =
+            Self::render_dialog_button("run-config-ok", "OK", None, true, !can_ok, cx, move |window, cx| {
+                ok_dialog
+                    .update(cx, |this, cx| this.apply(true, window, cx))
+                    .log_err();
+            });
+
+        // OpenIDEA DialogWrapper order: macOS Cancel · Apply · OK; elsewhere OK · Cancel · Apply.
+        let right_buttons = if cfg!(target_os = "macos") {
+            h_flex()
+                .gap(px(12.))
+                .flex_none()
+                .child(cancel_button)
+                .child(apply_button)
+                .child(ok_button)
+        } else {
+            h_flex()
+                .gap(px(12.))
+                .flex_none()
+                .child(ok_button)
+                .child(cancel_button)
+                .child(apply_button)
+        };
 
         h_flex()
             .w_full()
-            .px_4()
-            .py_2p5()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(footer_bottom_padding))
+            .gap(px(12.))
             .justify_between()
             .items_center()
             .child(
-                div()
+                h_flex()
                     .min_w_0()
                     .flex_1()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(Self::render_dialog_button(
+                        "run-config-footer-run",
+                        "Run",
+                        Some(IconName::PlayOutlined),
+                        false,
+                        !can_launch,
+                        cx,
+                        move |window, cx| {
+                            run_dialog
+                                .update(cx, |this, cx| this.launch(false, window, cx))
+                                .log_err();
+                        },
+                    ))
+                    .child(Self::render_dialog_button(
+                        "run-config-footer-debug",
+                        "Debug",
+                        Some(IconName::Debug),
+                        false,
+                        !can_launch,
+                        cx,
+                        move |window, cx| {
+                            debug_dialog
+                                .update(cx, |this, cx| this.launch(true, window, cx))
+                                .log_err();
+                        },
+                    ))
+                    .when(has_errors, |this| {
+                        this.child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .text_size(px(13.))
+                                .text_color(cx.theme().status().error)
+                                .child(
+                                    Icon::new(IconName::XCircleFilled)
+                                        .size(IconSize::Custom(rems_from_px(13_f32)))
+                                        .color(Color::Error),
+                                )
+                                .child("Fix the highlighted fields"),
+                        )
+                    })
                     .when_some(self.save_error.clone(), |this, error| {
-                        this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().status().error)
+                                .child(error),
+                        )
                     }),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("run-config-cancel", "Cancel")
-                            .style(ButtonStyle::Outlined)
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.save_task = None;
-                                cx.emit(DismissEvent);
-                            })),
-                    )
-                    .child(
-                        Button::new("run-config-apply", "Apply")
-                            .style(ButtonStyle::Outlined)
-                            .disabled(!can_apply)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply(false, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("run-config-ok", "OK")
-                            .style(ButtonStyle::Filled)
-                            .disabled(!can_ok)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply(true, window, cx);
-                            })),
-                    ),
-            )
+            .child(right_buttons)
     }
 }
 
 impl Render for EditConfigurationsDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border_color = cx.theme().colors().border;
-        let bg_color = cx.theme().colors().elevated_surface_background;
-        let sidebar_bg = cx.theme().colors().panel_background;
+        let divider_color = cx.theme().colors().border_variant;
+        let bg_color = cx.theme().colors().surface_background;
+        let title_color = cx.theme().colors().text;
         let add_popup = self.render_add_popup(cx);
 
         v_flex()
@@ -1885,41 +2089,47 @@ impl Render for EditConfigurationsDialog {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .w(px(DIALOG_WIDTH))
-            .h(px(DIALOG_HEIGHT))
             .max_w_full()
             .max_h_full()
             .bg(bg_color)
             .border_1()
             .border_color(border_color)
-            .rounded_lg()
+            .rounded(px(DIALOG_RADIUS))
             .shadow(ElevationIndex::ModalSurface.shadow(cx))
             .overflow_hidden()
             .child(
                 h_flex()
                     .w_full()
-                    .px_4()
-                    .py_2p5()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
+                    .h(px(DIALOG_TITLE_BAR_HEIGHT))
+                    .flex_none()
+                    .when(cfg!(target_os = "macos"), |this| this.px(px(16.)))
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.pl(px(14.)).pr(px(6.))
+                    })
                     .justify_between()
+                    .items_center()
                     .child(
-                        Label::new("Run/Debug Configurations")
-                            .size(LabelSize::Default)
-                            .weight(FontWeight::SEMIBOLD),
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(title_color)
+                            .child("Run/Debug Configurations"),
                     )
-                    .child(
-                        IconButton::new("run-config-close", IconName::Close)
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Close"))
-                            .on_click(cx.listener(|_, _, _window, cx| {
-                                cx.emit(DismissEvent);
-                            })),
-                    ),
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.child(
+                            IconButton::new("run-config-close", IconName::Close)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Close"))
+                                .on_click(cx.listener(|_, _, _window, cx| {
+                                    cx.emit(DismissEvent);
+                                })),
+                        )
+                    }),
             )
             .child(
                 h_flex()
                     .relative()
-                    .flex_1()
+                    .h(px(DIALOG_BODY_HEIGHT))
                     .min_h_0()
                     .w_full()
                     .child(
@@ -1928,17 +2138,31 @@ impl Render for EditConfigurationsDialog {
                             .w(px(SIDEBAR_WIDTH))
                             .h_full()
                             .flex_none()
-                            .bg(sidebar_bg)
+                            .bg(bg_color)
                             .border_r_1()
-                            .border_color(cx.theme().colors().border_variant)
+                            .border_color(divider_color)
                             .child(self.render_sidebar_toolbar(cx))
-                            .child(self.render_tree(cx)),
+                            .child(self.render_tree(cx))
+                            .child(
+                                div()
+                                    .id("edit-config-templates-link")
+                                    .flex_none()
+                                    .mx(px(12.))
+                                    .my(px(8.))
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().colors().text_disabled)
+                                    .tooltip(Tooltip::text(
+                                        "Configuration templates are not supported yet",
+                                    ))
+                                    .child("Edit configuration templates…"),
+                            ),
                     )
                     .child(
                         div()
                             .flex_1()
                             .h_full()
                             .min_w_0()
+                            .bg(bg_color)
                             .child(self.render_form(cx)),
                     )
                     .when_some(add_popup, |this, popup| this.child(popup)),

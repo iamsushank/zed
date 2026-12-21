@@ -374,6 +374,7 @@ impl TitleBar {
         cx: &mut Context<Self>,
     ) {
         let title_bar = cx.weak_entity();
+        let launch_title_bar = cx.weak_entity();
         self.workspace
             .update(cx, |workspace, cx| {
                 run_configurations::open_edit_configurations(workspace, selected, window, cx);
@@ -387,6 +388,18 @@ impl TitleBar {
                                     .update(cx, |tb, cx| tb.select_run_configuration(chosen, cx))
                                     .log_err();
                             }
+                        });
+                        dialog.set_on_launch(move |label, debug, window, cx| {
+                            launch_title_bar
+                                .update(cx, |tb, cx| {
+                                    tb.select_run_configuration(label.clone(), cx);
+                                    if debug {
+                                        tb.debug_configuration_by_label(label, window, cx);
+                                    } else {
+                                        tb.run_configuration_by_label(label, window, cx);
+                                    }
+                                })
+                                .log_err();
                         });
                     });
                 }
