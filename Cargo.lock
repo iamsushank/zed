@@ -18944,6 +18944,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "test_runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel 2.5.0",
+ "collections",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "log",
+ "parking_lot",
+ "pretty_assertions",
+ "project",
+ "regex",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "task",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "text"
 version = "0.1.0"
 dependencies = [
@@ -23526,6 +23556,7 @@ dependencies = [
  "telemetry_events",
  "tempfile",
  "terminal_view",
+ "test_runner",
  "theme",
  "theme_extension",
  "theme_selector",
