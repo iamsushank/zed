@@ -15,8 +15,8 @@ use project::Project;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, ElevationIndex, Icon,
-    IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ToggleButtonGroup,
-    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, h_flex, prelude::*, v_flex,
+    IconButton, IconName, IconSize, ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple,
+    Tooltip, h_flex, prelude::*, v_flex,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
@@ -127,7 +127,17 @@ struct AddPopupState {
     _subscription: Subscription,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AddPopupRow {
+    Group(&'static str),
+    Type {
+        config_type: RunConfigurationType,
+        nested: bool,
+    },
+}
+
 impl AddPopupState {
+    #[cfg(test)]
     fn filtered_types(&self) -> Vec<RunConfigurationType> {
         let query = self.query.trim().to_lowercase();
         RunConfigurationType::CREATABLE
@@ -135,6 +145,61 @@ impl AddPopupState {
             .copied()
             .filter(|config_type| {
                 query.is_empty() || config_type.label().to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    fn rows(&self) -> Vec<AddPopupRow> {
+        let query = self.query.trim().to_lowercase();
+        let matches = |config_type: RunConfigurationType, group: Option<&str>| {
+            query.is_empty()
+                || config_type.label().to_lowercase().contains(&query)
+                || group.is_some_and(|g| g.to_lowercase().contains(&query))
+        };
+
+        let mut rows = Vec::new();
+        let go_members: Vec<RunConfigurationType> = [
+            RunConfigurationType::GoBuild,
+            RunConfigurationType::GoTest,
+        ]
+        .into_iter()
+        .filter(|&t| matches(t, Some("Go")))
+        .collect();
+        if !go_members.is_empty() {
+            rows.push(AddPopupRow::Group("Go"));
+            for config_type in go_members {
+                rows.push(AddPopupRow::Type {
+                    config_type,
+                    nested: true,
+                });
+            }
+        }
+
+        let mut standalone: Vec<RunConfigurationType> = [
+            RunConfigurationType::Cargo,
+            RunConfigurationType::Npm,
+            RunConfigurationType::Generic,
+            RunConfigurationType::ShellScript,
+        ]
+        .into_iter()
+        .filter(|&t| matches(t, None))
+        .collect();
+        standalone.sort_by_key(|t| t.label().to_lowercase());
+        for config_type in standalone {
+            rows.push(AddPopupRow::Type {
+                config_type,
+                nested: false,
+            });
+        }
+        rows
+    }
+
+    fn selectable_types(&self) -> Vec<RunConfigurationType> {
+        self.rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                AddPopupRow::Type { config_type, .. } => Some(config_type),
+                AddPopupRow::Group(_) => None,
             })
             .collect()
     }
@@ -893,7 +958,7 @@ impl EditConfigurationsDialog {
             cx.notify();
             return;
         }
-        let search_input = cx.new(|cx| InputField::new(window, cx, "Search types…"));
+        let search_input = cx.new(|cx| InputField::new(window, cx, "Search types"));
         let focus_handle = search_input.focus_handle(cx);
         let subscription = subscribe_input(&search_input, window, cx, |this, text, cx| {
             if let Some(popup) = &mut this.add_popup {
@@ -1328,7 +1393,7 @@ impl EditConfigurationsDialog {
 
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = &mut self.add_popup {
-            let count = popup.filtered_types().len();
+            let count = popup.selectable_types().len();
             if count > 0 {
                 popup.selected_index = (popup.selected_index + 1).min(count - 1);
                 cx.notify();
@@ -1353,7 +1418,7 @@ impl EditConfigurationsDialog {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = &self.add_popup {
-            let types = popup.filtered_types();
+            let types = popup.selectable_types();
             if let Some(&picked) = types.get(popup.selected_index) {
                 self.add_configuration(picked, window, cx);
             }
@@ -1446,72 +1511,142 @@ impl EditConfigurationsDialog {
             )
     }
 
-    fn render_add_popup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn render_add_popup(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let popup = self.add_popup.as_ref()?;
-        let filtered = popup.filtered_types();
-        let selected_index = popup.selected_index.min(filtered.len().saturating_sub(1));
-        let selected_bg = cx.theme().colors().element_selected;
-        let hover_bg = cx.theme().colors().ghost_element_hover;
+        let rows = popup.rows();
+        let selectable_count = rows
+            .iter()
+            .filter(|r| matches!(r, AddPopupRow::Type { .. }))
+            .count();
+        let selected_index = popup
+            .selected_index
+            .min(selectable_count.saturating_sub(1));
+        let colors = cx.theme().colors();
+        let bg = colors.elevated_surface_background;
+        let border = colors.border;
+        let separator = colors.border_variant;
+        let fg = colors.text;
+        let fg_muted = colors.text_placeholder;
+        let fg_faint = colors.text_disabled;
+        let selected_bg = colors.ghost_element_selected;
+        let search_editor = popup.search_input.read(cx).editor().clone();
+
+        let mut selectable_idx = 0usize;
+        let row_elements: Vec<_> = rows
+            .into_iter()
+            .map(|row| match row {
+                AddPopupRow::Group(group_label) => h_flex()
+                    .w_full()
+                    .h(px(24.))
+                    .px(px(14.))
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(fg_muted)
+                    .child(group_label)
+                    .into_any_element(),
+                AddPopupRow::Type {
+                    config_type,
+                    nested,
+                } => {
+                    let is_selected = selectable_idx == selected_index;
+                    selectable_idx += 1;
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "add-type-{}",
+                            config_type.label()
+                        )))
+                        .mx(px(6.))
+                        .h(px(24.))
+                        .pl(px(if nested { 24. } else { 8. }))
+                        .pr(px(8.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(is_selected, |this| this.bg(selected_bg))
+                        .hover(move |s| s.bg(selected_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_configuration(config_type, window, cx);
+                        }))
+                        .child(config_type_icon(config_type, IconSize::Medium))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(fg)
+                                .child(config_type.label()),
+                        )
+                        .into_any_element()
+                }
+            })
+            .collect();
 
         Some(
             v_flex()
                 .id("add-configuration-popup")
                 .occlude()
                 .absolute()
-                .top(px(34.))
+                .top(px(30.))
                 .left(px(6.))
                 .w(px(ADD_POPUP_WIDTH))
-                .bg(cx.theme().colors().elevated_surface_background)
+                .pb(px(4.))
+                .bg(bg)
                 .border_1()
-                .border_color(cx.theme().colors().border)
-                .rounded_md()
+                .border_color(border)
+                .rounded(px(DIALOG_RADIUS))
                 .shadow(ElevationIndex::ModalSurface.shadow(cx))
                 .overflow_hidden()
                 .child(
                     div()
-                        .px_2p5()
-                        .py_1p5()
-                        .border_b_1()
-                        .border_color(cx.theme().colors().border_variant)
-                        .child(
-                            Label::new("Add New Configuration")
-                                .size(LabelSize::Small)
-                                .weight(FontWeight::SEMIBOLD),
-                        ),
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child("Add New Configuration"),
                 )
-                .child(div().p_1p5().child(popup.search_input.clone()))
+                .child(
+                    h_flex()
+                        .px(px(12.))
+                        .py(px(4.))
+                        .h(px(36.))
+                        .gap(px(6.))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(separator)
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().min_w_0().child(render_styled_editor(
+                            &search_editor,
+                            false,
+                            window,
+                            cx,
+                        ))),
+                )
                 .child(
                     v_flex()
-                        .py_1()
-                        .when(filtered.is_empty(), |this| {
+                        .py(px(2.))
+                        .when(selectable_count == 0, |this| {
                             this.child(
-                                div().px_2p5().py_1p5().child(
-                                    Label::new("No matching configuration types")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
+                                h_flex()
+                                    .h(px(28.))
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.))
+                                    .text_color(fg_faint)
+                                    .child("Nothing found"),
                             )
                         })
-                        .children(filtered.into_iter().enumerate().map(|(idx, config_type)| {
-                            let is_selected = idx == selected_index;
-                            h_flex()
-                                .id(SharedString::from(format!(
-                                    "add-type-{}",
-                                    config_type.label()
-                                )))
-                                .w_full()
-                                .h(px(26.))
-                                .px_2p5()
-                                .gap_2()
-                                .cursor_pointer()
-                                .when(is_selected, |this| this.bg(selected_bg))
-                                .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.add_configuration(config_type, window, cx);
-                                }))
-                                .child(config_type_icon(config_type, IconSize::Small))
-                                .child(Label::new(config_type.label()).size(LabelSize::Small))
-                        })),
+                        .children(row_elements),
                 ),
         )
     }
@@ -3202,7 +3337,7 @@ impl Render for EditConfigurationsDialog {
         let divider_color = cx.theme().colors().border_variant;
         let bg_color = cx.theme().colors().surface_background;
         let title_color = cx.theme().colors().text;
-        let add_popup = self.render_add_popup(cx);
+        let add_popup = self.render_add_popup(window, cx);
         let env_dialog = self.render_env_dialog(window, cx);
 
         v_flex()
