@@ -1,25 +1,36 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, IntoElement, ParentElement, SharedString, Styled,
-    Task, TaskExt, Window,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement,
+    SharedString, Styled, Task, TaskExt, Window,
 };
 use platform_title_bar::TitleBarSettings;
 use project::Project;
-use run_configurations::{RunConfigurationKind, RunConfigurationType, config_type_icon};
+use run_configurations::{
+    ChooserAction, ChooserEntry, ChooserState, RunConfigChooser, RunConfigurationKind,
+    RunConfigurationType, config_icon,
+};
 use settings::Settings as _;
 use task::SharedTaskContext;
 use terminal_view::terminal_panel::TerminalPanel;
-use ui::{ButtonLike, ContextMenu, PopoverMenu, TintColor, Tooltip, prelude::*};
+use theme::ActiveTheme;
+use ui::{ButtonLike, ContextMenu, IconButtonShape, PopoverMenu, TintColor, Tooltip, prelude::*};
 use util::ResultExt;
 
 use crate::TitleBar;
 use workspace::Workspace;
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
+const MAX_RECENT_RUN_CONFIGURATIONS: usize = 5;
+const TOOLBAR_BUTTON_SIZE: f32 = 28.;
+const TOOLBAR_BUTTON_RADIUS: f32 = 6.;
+const TOOLBAR_WIDGET_HEIGHT: f32 = 30.;
+const TOOLBAR_WIDGET_MAX_WIDTH: f32 = 260.;
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const TASK_POLL_MINIMUM_TICKS: usize = 6;
 const RUN_CONFIG_SELECTION_KEY_PREFIX: &str = "run_configuration_selection:";
+const RUN_CONFIG_PINNED_KEY_PREFIX: &str = "run_configuration_pinned:";
+const RUN_CONFIG_RECENT_KEY_PREFIX: &str = "run_configuration_recent:";
 
 impl TitleBar {
     pub(crate) fn project_trigger(
@@ -60,21 +71,18 @@ impl TitleBar {
             )
     }
 
-    fn run_configuration_selection_key(&self, cx: &gpui::App) -> Option<String> {
+    fn run_configuration_key(&self, prefix: &str, cx: &gpui::App) -> Option<String> {
         let worktree = self
             .project
             .read(cx)
             .visible_worktrees(cx)
             .find(|worktree| worktree.read(cx).root_entry().is_some_and(|e| e.is_dir()))?;
         let root_path = worktree.read(cx).abs_path();
-        Some(format!(
-            "{RUN_CONFIG_SELECTION_KEY_PREFIX}{}",
-            root_path.display()
-        ))
+        Some(format!("{prefix}{}", root_path.display()))
     }
 
     fn load_saved_run_configuration(&self, cx: &gpui::App) -> Option<SharedString> {
-        let key = self.run_configuration_selection_key(cx)?;
+        let key = self.run_configuration_key(RUN_CONFIG_SELECTION_KEY_PREFIX, cx)?;
         db::kvp::KeyValueStore::global(cx)
             .read_kvp(&key)
             .log_err()
@@ -83,14 +91,72 @@ impl TitleBar {
             .map(SharedString::from)
     }
 
+    fn load_saved_label_list(&self, prefix: &str, cx: &gpui::App) -> Vec<SharedString> {
+        let Some(key) = self.run_configuration_key(prefix, cx) else {
+            return Vec::new();
+        };
+        db::kvp::KeyValueStore::global(cx)
+            .read_kvp(&key)
+            .log_err()
+            .flatten()
+            .map(|raw| {
+                raw.lines()
+                    .filter(|line| !line.is_empty())
+                    .map(|line| SharedString::from(line.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn persist_run_configuration(&self, label: &SharedString, cx: &mut gpui::App) {
-        let Some(key) = self.run_configuration_selection_key(cx) else {
+        let Some(key) = self.run_configuration_key(RUN_CONFIG_SELECTION_KEY_PREFIX, cx) else {
             return;
         };
         let value = label.to_string();
         let kvp = db::kvp::KeyValueStore::global(cx);
         cx.spawn(async move |_| kvp.write_kvp(key, value).await)
             .detach_and_log_err(cx);
+    }
+
+    fn persist_label_list(&self, prefix: &str, labels: &[SharedString], cx: &mut gpui::App) {
+        let Some(key) = self.run_configuration_key(prefix, cx) else {
+            return;
+        };
+        let value = labels
+            .iter()
+            .map(|label| label.replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.spawn(async move |_| kvp.write_kvp(key, value).await)
+            .detach_and_log_err(cx);
+    }
+
+    fn record_recent_configuration(&mut self, label: &SharedString, cx: &mut gpui::App) {
+        self.recent_run_configurations.retain(|item| item != label);
+        self.recent_run_configurations.insert(0, label.clone());
+        self.recent_run_configurations
+            .truncate(MAX_RECENT_RUN_CONFIGURATIONS);
+        self.persist_label_list(RUN_CONFIG_RECENT_KEY_PREFIX, &self.recent_run_configurations, cx);
+    }
+
+    fn toggle_pinned_configuration(&mut self, label: &SharedString, cx: &mut gpui::App) {
+        if let Some(pos) = self
+            .pinned_run_configurations
+            .iter()
+            .position(|item| item == label)
+        {
+            self.pinned_run_configurations.remove(pos);
+        } else {
+            self.pinned_run_configurations.push(label.clone());
+        }
+        self.persist_label_list(RUN_CONFIG_PINNED_KEY_PREFIX, &self.pinned_run_configurations, cx);
+    }
+
+    fn select_run_configuration(&mut self, label: SharedString, cx: &mut Context<Self>) {
+        self.current_run_configuration = Some(label.clone());
+        self.persist_run_configuration(&label, cx);
+        cx.notify();
     }
 
     pub(crate) fn refresh_run_configurations(
@@ -135,18 +201,20 @@ impl TitleBar {
                 let mut labels: Vec<SharedString> = Vec::new();
                 let mut display_labels = collections::HashMap::default();
                 let mut config_types = collections::HashMap::default();
+                let mut commands = collections::HashMap::default();
+                let mut debuggable = collections::HashMap::default();
                 for (_, task) in used.iter().chain(current.iter()) {
                     let template = task.original_task();
                     let label = SharedString::from(template.label.clone());
                     if !labels.contains(&label) {
+                        let kind = RunConfigurationKind::from_template(template);
                         display_labels.insert(
                             label.clone(),
                             SharedString::from(task.display_label().to_string()),
                         );
-                        config_types.insert(
-                            label.clone(),
-                            RunConfigurationKind::from_template(template).config_type(),
-                        );
+                        config_types.insert(label.clone(), kind.config_type());
+                        commands.insert(label.clone(), SharedString::from(template.command.clone()));
+                        debuggable.insert(label.clone(), debug_adapter_for_task(&kind).is_some());
                         labels.push(label);
                     }
                 }
@@ -155,8 +223,17 @@ impl TitleBar {
                     if !labels.contains(&label) {
                         display_labels.insert(label.clone(), label.clone());
                         config_types.insert(label.clone(), RunConfigurationType::Debug);
+                        debuggable.insert(label.clone(), true);
                         labels.push(label);
                     }
+                }
+                if this.pinned_run_configurations.is_empty() {
+                    this.pinned_run_configurations =
+                        this.load_saved_label_list(RUN_CONFIG_PINNED_KEY_PREFIX, cx);
+                }
+                if this.recent_run_configurations.is_empty() {
+                    this.recent_run_configurations =
+                        this.load_saved_label_list(RUN_CONFIG_RECENT_KEY_PREFIX, cx);
                 }
                 let current_is_valid = this
                     .current_run_configuration
@@ -183,37 +260,63 @@ impl TitleBar {
                 this.run_configurations = labels;
                 this.run_configuration_display_labels = display_labels;
                 this.run_configuration_types = config_types;
+                this.run_configuration_commands = commands;
+                this.run_configuration_debuggable = debuggable;
                 cx.notify();
             })
         });
     }
 
-    pub(crate) fn has_running_task(&self, cx: &gpui::App) -> bool {
-        self.workspace
+    fn running_task_labels(&self, cx: &gpui::App) -> Vec<SharedString> {
+        let Some(panel) = self
+            .workspace
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
-            .is_some_and(|panel| !panel.read(cx).running_task_terminals(cx).is_empty())
+        else {
+            return Vec::new();
+        };
+        panel
+            .read(cx)
+            .running_task_terminals(cx)
+            .into_iter()
+            .filter_map(|terminal| {
+                terminal
+                    .read(cx)
+                    .task()
+                    .map(|task| SharedString::from(task.spawned_task.full_label.clone()))
+            })
+            .collect()
     }
 
-    pub(crate) fn run_current_configuration(
+    pub(crate) fn has_running_task(&self, cx: &gpui::App) -> bool {
+        !self.running_task_labels(cx).is_empty()
+    }
+
+    fn is_configuration_running(
+        &self,
+        label: &SharedString,
+        running_labels: &[SharedString],
+    ) -> bool {
+        let display_label = self.run_configuration_display_labels.get(label);
+        running_labels.iter().any(|running| {
+            running == label || display_label.is_some_and(|display| running == display)
+        })
+    }
+
+    fn run_configuration_by_label(
         &mut self,
+        label: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let Some(label) = self.current_run_configuration.clone() else {
-            let action = zed_actions::Spawn::ViaModal {
-                reveal_target: None,
-            };
-            self.dispatch_from_workspace(Box::new(action), window, cx);
-            return;
-        };
-
+        self.record_recent_configuration(&label, cx);
+        let task_label = label.clone();
         workspace.update(cx, |_, cx| {
             tasks_ui::spawn_tasks_filtered(
-                move |(_, task)| task.label.as_str() == label.as_ref(),
+                move |(_, task)| task.label.as_str() == task_label.as_ref(),
                 None,
                 window,
                 cx,
@@ -221,6 +324,17 @@ impl TitleBar {
             .detach_and_log_err(cx);
         });
         self.poll_running_state(window, cx);
+    }
+
+    pub(crate) fn run_current_configuration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(label) = self.current_run_configuration.clone() else {
+            return;
+        };
+        self.run_configuration_by_label(label, window, cx);
     }
 
     fn build_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,37 +367,124 @@ impl TitleBar {
         file_icons::FileIcons::get_icon(project_path.path.as_std_path(), cx)
     }
 
+    fn open_edit_configurations_dialog(
+        &self,
+        selected: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title_bar = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                run_configurations::open_edit_configurations(workspace, selected, window, cx);
+                if let Some(dialog) =
+                    workspace.active_modal::<run_configurations::EditConfigurationsDialog>(cx)
+                {
+                    dialog.update(cx, |dialog, _| {
+                        dialog.set_on_saved_selection(move |chosen, cx| {
+                            if let Some(chosen) = chosen {
+                                title_bar
+                                    .update(cx, |tb, cx| tb.select_run_configuration(chosen, cx))
+                                    .log_err();
+                            }
+                        });
+                    });
+                }
+            })
+            .log_err();
+    }
+
     fn render_more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = cx.weak_entity();
-        let workspace = self.workspace.clone();
+        let current = self.current_run_configuration.clone();
+        let current_display = current
+            .as_ref()
+            .map(|label| {
+                self.run_configuration_display_labels
+                    .get(label)
+                    .unwrap_or(label)
+                    .clone()
+            });
+        let current_debuggable = current
+            .as_ref()
+            .is_some_and(|label| {
+                self.run_configuration_debuggable
+                    .get(label)
+                    .copied()
+                    .unwrap_or(false)
+            });
+        let has_running_task = self.has_running_task(cx);
+        let hover_bg = cx.theme().colors().ghost_element_hover;
+
         PopoverMenu::new("main-toolbar-more-menu")
             .menu(move |window, cx| {
                 let title_bar = title_bar.clone();
-                let workspace = workspace.clone();
-                Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    let title_bar_for_edit = title_bar.clone();
-                    menu.entry("Edit Configurations…", None, move |window, cx| {
-                        let selected = title_bar_for_edit
-                            .read_with(cx, |tb, _| tb.current_run_configuration.clone())
-                            .ok()
-                            .flatten();
-                        workspace
-                            .update(cx, |workspace, cx| {
-                                run_configurations::open_edit_configurations(
-                                    workspace, selected, window, cx,
-                                );
+                let current = current.clone();
+                let current_display = current_display.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    if let (Some(label), Some(display)) = (current.clone(), current_display.clone())
+                    {
+                        let run_tb = title_bar.clone();
+                        let run_label = label.clone();
+                        menu = menu.entry(
+                            format!("Run '{display}'"),
+                            None,
+                            move |window, cx| {
+                                run_tb
+                                    .update(cx, |tb, cx| {
+                                        tb.run_configuration_by_label(run_label.clone(), window, cx)
+                                    })
+                                    .log_err();
+                            },
+                        );
+                        if current_debuggable {
+                            let debug_tb = title_bar.clone();
+                            let debug_label = label;
+                            menu = menu.entry(
+                                format!("Debug '{display}'"),
+                                None,
+                                move |window, cx| {
+                                    debug_tb
+                                        .update(cx, |tb, cx| {
+                                            tb.debug_configuration_by_label(
+                                                debug_label.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .log_err();
+                                },
+                            );
+                        }
+                        menu = menu.separator();
+                    }
+                    let edit_tb = title_bar.clone();
+                    let edit_selected = current.clone();
+                    menu = menu.entry("Edit Configurations…", None, move |window, cx| {
+                        edit_tb
+                            .update(cx, |tb, cx| {
+                                tb.open_edit_configurations_dialog(edit_selected.clone(), window, cx)
                             })
                             .log_err();
-                    })
-                    .entry("Stop All", None, move |window, cx| {
-                        title_bar
-                            .update(cx, |title_bar, cx| title_bar.stop_running_tasks(window, cx))
-                            .log_err();
-                    })
+                    });
+                    if has_running_task {
+                        let stop_tb = title_bar;
+                        menu = menu.entry("Stop All", None, move |window, cx| {
+                            stop_tb
+                                .update(cx, |title_bar, cx| title_bar.stop_running_tasks(window, cx))
+                                .log_err();
+                        });
+                    }
+                    menu
                 }))
             })
             .trigger_with_tooltip(
-                IconButton::new("main-toolbar-more", IconName::Ellipsis).icon_size(IconSize::Small),
+                IconButton::new("main-toolbar-more", IconName::EllipsisVertical)
+                    .icon_size(IconSize::Small)
+                    .size(ButtonSize::Medium)
+                    .shape(IconButtonShape::Square)
+                    .hover_background(hover_bg)
+                    .aria_label("More Actions"),
                 Tooltip::text("More Actions"),
             )
             .anchor(gpui::Anchor::TopRight)
@@ -307,19 +508,58 @@ impl TitleBar {
         });
     }
 
-    pub(crate) fn debug_current_configuration(
+    fn debug_configuration_by_label(
         &mut self,
+        label: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        self.record_recent_configuration(&label, cx);
+        debug_labeled_configuration(workspace, self.project.clone(), label, window, cx);
+    }
+
+    pub(crate) fn debug_current_configuration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(label) = self.current_run_configuration.clone() else {
-            open_debug_session_modal(window, cx);
             return;
         };
-        debug_labeled_configuration(workspace, self.project.clone(), label, window, cx);
+        self.debug_configuration_by_label(label, window, cx);
+    }
+
+    fn stop_task_by_label(
+        &mut self,
+        label: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
+        else {
+            return;
+        };
+        let display_label = self.run_configuration_display_labels.get(label).cloned();
+        let terminals = panel.read(cx).running_task_terminals(cx);
+        for terminal in terminals {
+            let matches = terminal.read(cx).task().is_some_and(|task| {
+                let full_label = task.spawned_task.full_label.as_str();
+                full_label == label.as_ref()
+                    || display_label
+                        .as_ref()
+                        .is_some_and(|display| full_label == display.as_ref())
+            });
+            if matches {
+                terminal.update(cx, |terminal, _| terminal.kill_active_task());
+            }
+        }
+        self.poll_running_state(window, cx);
     }
 
     fn stop_running_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,21 +590,66 @@ impl TitleBar {
         }
     }
 
-    fn render_run_configuration_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn build_chooser_state(&self, running_labels: &[SharedString]) -> ChooserState {
+        let entries = self
+            .run_configurations
+            .iter()
+            .map(|label| ChooserEntry {
+                label: label.clone(),
+                display_label: self
+                    .run_configuration_display_labels
+                    .get(label)
+                    .unwrap_or(label)
+                    .clone(),
+                config_type: self
+                    .run_configuration_types
+                    .get(label)
+                    .copied()
+                    .unwrap_or(RunConfigurationType::Generic),
+                command: self.run_configuration_commands.get(label).cloned(),
+                debuggable: self
+                    .run_configuration_debuggable
+                    .get(label)
+                    .copied()
+                    .unwrap_or(false),
+                running: self.is_configuration_running(label, running_labels),
+            })
+            .collect();
+        ChooserState {
+            entries,
+            selected: self.current_run_configuration.clone(),
+            pinned: self.pinned_run_configurations.clone(),
+            recent: self.recent_run_configurations.clone(),
+        }
+    }
+
+    fn render_run_configuration_selector(
+        &self,
+        running_labels: &[SharedString],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let current = self.current_run_configuration.clone();
-        let configurations = self.run_configurations.clone();
-        let display_labels = self.run_configuration_display_labels.clone();
-        let config_types = self.run_configuration_types.clone();
         let title_bar = cx.weak_entity();
-        let workspace = self.workspace.clone();
         let file_icon = self.active_file_icon(cx);
         let current_config_type = current
             .as_ref()
-            .and_then(|label| config_types.get(label).copied());
+            .and_then(|label| self.run_configuration_types.get(label).copied());
+        let current_command = current
+            .as_ref()
+            .and_then(|label| self.run_configuration_commands.get(label))
+            .map(|command| command.as_ref());
+        let current_running = current
+            .as_ref()
+            .is_some_and(|label| self.is_configuration_running(label, running_labels));
+        let success_color = cx.theme().status().success;
+        let bg = cx.theme().colors().title_bar_background;
 
         let label: SharedString = match &current {
             Some(label) => {
-                let display_label = display_labels.get(label).unwrap_or(label);
+                let display_label = self
+                    .run_configuration_display_labels
+                    .get(label)
+                    .unwrap_or(label);
                 util::truncate_and_trailoff(display_label, MAX_RUN_CONFIGURATION_LABEL_LENGTH)
                     .into()
             }
@@ -372,102 +657,50 @@ impl TitleBar {
         };
 
         let trigger_icon = match (current_config_type, file_icon) {
-            (Some(config_type), _) => config_type_icon(config_type, IconSize::Small),
+            (Some(config_type), _) => config_icon(config_type, current_command, IconSize::Small),
             (None, Some(path)) => Icon::from_path(path).size(IconSize::Small),
-            (None, None) => Icon::new(IconName::PlayOutlined)
-                .size(IconSize::XSmall)
+            (None, None) => Icon::new(IconName::Terminal)
+                .size(IconSize::Small)
                 .color(Color::Muted),
         };
 
         PopoverMenu::new("run-configuration-menu")
             .menu(move |window, cx| {
-                let current = current.clone();
-                let configurations = configurations.clone();
-                let display_labels = display_labels.clone();
-                let config_types = config_types.clone();
-                let title_bar = title_bar.clone();
-                let workspace = workspace.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    let grouped = group_configurations(&configurations, &config_types);
-                    for (config_type, group_items) in grouped {
-                        menu = menu.header(config_type.label());
-                        for configuration in group_items {
-                            let title_bar = title_bar.clone();
-                            let selected = configuration.clone();
-                            let is_selected = current.as_ref() == Some(&configuration);
-                            let entry_label = display_labels
-                                .get(&configuration)
-                                .unwrap_or(&configuration)
-                                .clone();
-                            menu = menu.custom_entry(
-                                move |_, _| {
-                                    h_flex()
-                                        .w_full()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(config_type_icon(config_type, IconSize::Small))
-                                        .child(
-                                            Label::new(entry_label.clone())
-                                                .size(LabelSize::Small)
-                                                .color(if is_selected {
-                                                    Color::Selected
-                                                } else {
-                                                    Color::Default
-                                                }),
-                                        )
-                                        .when(is_selected, |this| {
-                                            this.child(div().flex_1()).child(
-                                                Icon::new(IconName::Check)
-                                                    .size(IconSize::Small)
-                                                    .color(Color::Accent),
-                                            )
-                                        })
-                                        .into_any_element()
-                                },
-                                move |_, cx| {
-                                    title_bar
-                                        .update(cx, |title_bar, cx| {
-                                            title_bar.current_run_configuration =
-                                                Some(selected.clone());
-                                            title_bar.persist_run_configuration(&selected, cx);
-                                            cx.notify();
-                                        })
-                                        .log_err();
-                                },
-                            );
-                        }
-                    }
-                    if !configurations.is_empty() {
-                        menu = menu.separator();
-                    }
-                    let selected_for_dialog = current.clone();
-                    let title_bar_for_callback = title_bar.clone();
-                    menu.entry("Edit Configurations…", None, move |window, cx| {
-                        let selected = selected_for_dialog.clone();
-                        let title_bar = title_bar_for_callback.clone();
-                        workspace
-                            .update(cx, |workspace, cx| {
-                                run_configurations::open_edit_configurations(
-                                    workspace, selected, window, cx,
-                                );
-                                if let Some(dialog) = workspace
-                                    .active_modal::<run_configurations::EditConfigurationsDialog>(
-                                    cx,
-                                ) {
-                                    dialog.update(cx, |dialog, _| {
-                                        dialog.set_on_saved_selection(move |chosen, cx| {
-                                            if let Some(chosen) = chosen {
-                                                title_bar
-                                                    .update(cx, |tb, cx| {
-                                                        tb.current_run_configuration =
-                                                            Some(chosen.clone());
-                                                        tb.persist_run_configuration(&chosen, cx);
-                                                        cx.notify();
-                                                    })
-                                                    .log_err();
-                                            }
-                                        });
-                                    });
+                let title_bar_for_state = title_bar.clone();
+                let state = title_bar_for_state
+                    .read_with(cx, |tb, cx| {
+                        let running_labels = tb.running_task_labels(cx);
+                        tb.build_chooser_state(&running_labels)
+                    })
+                    .ok()?;
+                let title_bar_for_action = title_bar.clone();
+                Some(cx.new(|cx| {
+                    RunConfigChooser::new(state, window, cx, move |action, window, cx| {
+                        title_bar_for_action
+                            .update(cx, |tb, cx| match action {
+                                ChooserAction::Select(selected) => {
+                                    tb.select_run_configuration(selected, cx);
+                                }
+                                ChooserAction::Run(target) => {
+                                    tb.select_run_configuration(target.clone(), cx);
+                                    tb.run_configuration_by_label(target, window, cx);
+                                }
+                                ChooserAction::Debug(target) => {
+                                    tb.select_run_configuration(target.clone(), cx);
+                                    tb.debug_configuration_by_label(target, window, cx);
+                                }
+                                ChooserAction::Rerun(target) => {
+                                    tb.select_run_configuration(target.clone(), cx);
+                                    tb.run_configuration_by_label(target, window, cx);
+                                }
+                                ChooserAction::Stop(target) => {
+                                    tb.stop_task_by_label(&target, window, cx);
+                                }
+                                ChooserAction::Edit(selected) => {
+                                    tb.open_edit_configurations_dialog(selected, window, cx);
+                                }
+                                ChooserAction::TogglePin(target) => {
+                                    tb.toggle_pinned_configuration(&target, cx);
                                 }
                             })
                             .log_err();
@@ -475,70 +708,246 @@ impl TitleBar {
                 }))
             })
             .trigger_with_tooltip(
-                Button::new("run_configuration_trigger", label)
-                    .label_size(LabelSize::Small)
-                    .color(Color::Default)
+                ButtonLike::new("run_configuration_trigger")
                     .tab_index(0isize)
-                    .start_icon(trigger_icon)
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
+                    .height(px(TOOLBAR_WIDGET_HEIGHT).into())
+                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                    .child(
+                        h_flex()
+                            .max_w(px(TOOLBAR_WIDGET_MAX_WIDTH))
+                            .pl(px(6.))
+                            .pr(px(2.))
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .child(trigger_icon)
+                                    .when(current_running, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-2.))
+                                                .right(px(-2.))
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(success_color)
+                                                .border_1()
+                                                .border_color(bg),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .items_center()
+                                    .child(
+                                        div().min_w_0().overflow_hidden().child(
+                                            Label::new(label)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Default),
+                                        ),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            ),
                     ),
-                Tooltip::text("Run Configuration"),
+                Tooltip::text("Run/Debug Configurations"),
             )
             .anchor(gpui::Anchor::TopRight)
     }
 
     pub(crate) fn render_main_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let has_running_task = self.has_running_task(cx);
+        let running_labels = self.running_task_labels(cx);
+        let running_count = running_labels.len();
+        let current = self.current_run_configuration.as_ref();
+        let has_selection = current.is_some();
+        let current_display = current.map(|label| {
+            self.run_configuration_display_labels
+                .get(label)
+                .unwrap_or(label)
+                .clone()
+        });
+        let current_debuggable = current.is_some_and(|label| {
+            self.run_configuration_debuggable
+                .get(label)
+                .copied()
+                .unwrap_or(false)
+        });
+        let current_running =
+            current.is_some_and(|label| self.is_configuration_running(label, &running_labels));
+        let build_tooltip = self
+            .build_task_label
+            .as_ref()
+            .map(|label| format!("Build '{label}'"))
+            .unwrap_or_else(|| "Build Project".to_string());
+        let run_tooltip = current_display
+            .as_ref()
+            .map(|name| format!("Run '{name}'"))
+            .unwrap_or_else(|| "Run".to_string());
+        let rerun_tooltip = current_display
+            .as_ref()
+            .map(|name| format!("Rerun '{name}'"))
+            .unwrap_or_else(|| "Rerun".to_string());
+        let debug_tooltip = match current_display.as_ref() {
+            Some(name) if current_debuggable => format!("Debug '{name}'"),
+            Some(name) => format!("'{name}' cannot be debugged"),
+            None => "Debug".to_string(),
+        };
+        let stop_tooltip = if running_count == 1 {
+            format!("Stop '{}'", running_labels[0])
+        } else if running_count > 1 {
+            format!("Stop ({running_count} running)")
+        } else {
+            "Stop".to_string()
+        };
+
+        let success_color = cx.theme().status().success;
+        let error_color = cx.theme().status().error;
+        let hover_bg = cx.theme().colors().ghost_element_hover;
+        let on_filled_color = cx.theme().colors().elevated_surface_background;
 
         h_flex()
             .id("main-toolbar")
             .debug_selector(|| "main-toolbar".into())
-            .gap_0p5()
+            .gap_1()
+            .items_center()
             .child(
                 IconButton::new("main-toolbar-build", IconName::ToolHammer)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Build Project"))
+                    .size(ButtonSize::Medium)
+                    .shape(IconButtonShape::Square)
+                    .hover_background(hover_bg)
+                    .aria_label(build_tooltip.clone())
+                    .tooltip(Tooltip::text(build_tooltip))
                     .on_click(cx.listener(|this, _, window, cx| this.build_project(window, cx))),
             )
-            .child(self.render_run_configuration_selector(cx))
-            .child(
-                IconButton::new("main-toolbar-run", IconName::PlayFilled)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Success)
-                    .tooltip(Tooltip::text("Run"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_current_configuration(window, cx)
-                    })),
-            )
-            .child(
-                IconButton::new("main-toolbar-debug", IconName::Debug)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Debug"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.debug_current_configuration(window, cx)
-                    })),
-            )
-            .child(
+            .child(self.render_run_configuration_selector(&running_labels, cx))
+            .when(current_running, |this| {
+                this.child(
+                    h_flex()
+                        .id("main-toolbar-rerun")
+                        .mx(px(2.))
+                        .size(px(TOOLBAR_BUTTON_SIZE))
+                        .rounded(px(TOOLBAR_BUTTON_RADIUS))
+                        .bg(success_color)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .tooltip(Tooltip::text(rerun_tooltip))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_current_configuration(window, cx)
+                        }))
+                        .child(
+                            Icon::new(IconName::Rerun)
+                                .size(IconSize::Small)
+                                .color(Color::Custom(on_filled_color)),
+                        ),
+                )
+            })
+            .when(!current_running, |this| {
+                this.child(
+                    IconButton::new("main-toolbar-run", IconName::PlayFilled)
+                        .icon_size(IconSize::Small)
+                        .size(ButtonSize::Medium)
+                        .shape(IconButtonShape::Square)
+                        .hover_background(hover_bg)
+                        .icon_color(if has_selection {
+                            Color::Success
+                        } else {
+                            Color::Disabled
+                        })
+                        .disabled(!has_selection)
+                        .aria_label(run_tooltip.clone())
+                        .tooltip(Tooltip::text(run_tooltip))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_current_configuration(window, cx)
+                        })),
+                )
+                .child(
+                    IconButton::new("main-toolbar-debug", IconName::Debug)
+                        .icon_size(IconSize::Small)
+                        .size(ButtonSize::Medium)
+                        .shape(IconButtonShape::Square)
+                        .hover_background(hover_bg)
+                        .icon_color(if has_selection && current_debuggable {
+                            Color::Default
+                        } else {
+                            Color::Disabled
+                        })
+                        .disabled(!has_selection || !current_debuggable)
+                        .aria_label(debug_tooltip.clone())
+                        .tooltip(Tooltip::text(debug_tooltip))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.debug_current_configuration(window, cx)
+                        })),
+                )
+            })
+            .child(if running_count > 0 {
+                div()
+                    .relative()
+                    .flex_none()
+                    .mx(px(2.))
+                    .child(
+                        h_flex()
+                            .id("main-toolbar-stop")
+                            .size(px(TOOLBAR_BUTTON_SIZE))
+                            .rounded(px(TOOLBAR_BUTTON_RADIUS))
+                            .bg(error_color)
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .tooltip(Tooltip::text(stop_tooltip))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.stop_running_tasks(window, cx)
+                            }))
+                            .child(
+                                Icon::new(IconName::Stop)
+                                    .size(IconSize::Small)
+                                    .color(Color::Custom(on_filled_color)),
+                            ),
+                    )
+                    .when(running_count > 1, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(3.))
+                                .bottom(px(1.))
+                                .child(
+                                    Label::new(running_count.to_string())
+                                        .size(LabelSize::XSmall)
+                                        .weight(FontWeight::SEMIBOLD)
+                                        .color(Color::Custom(on_filled_color)),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            } else {
                 IconButton::new("main-toolbar-stop", IconName::Stop)
                     .icon_size(IconSize::Small)
-                    .icon_color(if has_running_task {
-                        Color::Error
-                    } else {
-                        Color::Disabled
-                    })
-                    .disabled(!has_running_task)
-                    .tooltip(Tooltip::text("Stop"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.stop_running_tasks(window, cx)),
-                    ),
-            )
+                    .size(ButtonSize::Medium)
+                    .shape(IconButtonShape::Square)
+                    .icon_color(Color::Disabled)
+                    .disabled(true)
+                    .aria_label(stop_tooltip.clone())
+                    .tooltip(Tooltip::text(stop_tooltip))
+                    .into_any_element()
+            })
             .child(self.render_more_menu(cx))
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .icon_size(IconSize::Small)
+                    .size(ButtonSize::Medium)
+                    .shape(IconButtonShape::Square)
+                    .hover_background(hover_bg)
+                    .aria_label("Search Everywhere")
                     .tooltip(|_window, cx| {
                         Tooltip::for_action("Search Everywhere", &search_everywhere::Toggle, cx)
                     })
@@ -553,6 +962,10 @@ impl TitleBar {
             .child(
                 IconButton::new("main-toolbar-settings", IconName::Settings)
                     .icon_size(IconSize::Small)
+                    .size(ButtonSize::Medium)
+                    .shape(IconButtonShape::Square)
+                    .hover_background(hover_bg)
+                    .aria_label("Settings")
                     .tooltip(|_window, cx| {
                         Tooltip::for_action("Settings", &zed_actions::OpenSettings, cx)
                     })
@@ -769,83 +1182,9 @@ fn open_debug_session_modal(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn group_configurations(
-    configurations: &[SharedString],
-    config_types: &collections::HashMap<SharedString, RunConfigurationType>,
-) -> Vec<(RunConfigurationType, Vec<SharedString>)> {
-    let mut order: Vec<RunConfigurationType> = Vec::new();
-    let mut groups: collections::HashMap<RunConfigurationType, Vec<SharedString>> =
-        collections::HashMap::default();
-    for label in configurations {
-        let config_type = config_types
-            .get(label)
-            .copied()
-            .unwrap_or(RunConfigurationType::Generic);
-        if !order.contains(&config_type) {
-            order.push(config_type);
-        }
-        groups.entry(config_type).or_default().push(label.clone());
-    }
-    order.sort_by_key(|config_type| config_type.sort_order());
-    order
-        .into_iter()
-        .filter_map(|config_type| {
-            groups
-                .remove(&config_type)
-                .map(|items| (config_type, items))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn group_configurations_orders_by_type_and_preserves_within_group_order() {
-        let configs = vec![
-            SharedString::from("Make All"),
-            SharedString::from("Cargo Test"),
-            SharedString::from("Run Server"),
-            SharedString::from("Cargo Run"),
-            SharedString::from("Debug Server"),
-        ];
-        let mut types = collections::HashMap::default();
-        types.insert(
-            SharedString::from("Make All"),
-            RunConfigurationType::Generic,
-        );
-        types.insert(
-            SharedString::from("Cargo Test"),
-            RunConfigurationType::Cargo,
-        );
-        types.insert(
-            SharedString::from("Run Server"),
-            RunConfigurationType::GoBuild,
-        );
-        types.insert(SharedString::from("Cargo Run"), RunConfigurationType::Cargo);
-        types.insert(
-            SharedString::from("Debug Server"),
-            RunConfigurationType::Debug,
-        );
-
-        let grouped = group_configurations(&configs, &types);
-        assert_eq!(grouped.len(), 4);
-        assert_eq!(grouped[0].0, RunConfigurationType::GoBuild);
-        assert_eq!(grouped[0].1, vec![SharedString::from("Run Server")]);
-        assert_eq!(grouped[1].0, RunConfigurationType::Cargo);
-        assert_eq!(
-            grouped[1].1,
-            vec![
-                SharedString::from("Cargo Test"),
-                SharedString::from("Cargo Run"),
-            ]
-        );
-        assert_eq!(grouped[2].0, RunConfigurationType::Debug);
-        assert_eq!(grouped[2].1, vec![SharedString::from("Debug Server")]);
-        assert_eq!(grouped[3].0, RunConfigurationType::Generic);
-        assert_eq!(grouped[3].1, vec![SharedString::from("Make All")]);
-    }
 
     #[test]
     fn debug_adapter_for_task_covers_go_and_cargo_only() {
