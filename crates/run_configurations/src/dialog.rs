@@ -2844,11 +2844,22 @@ impl EditConfigurationsDialog {
             ))
             .child(self.render_form_row(
                 "",
-                Button::new("open-debug-json", "Open debug.json")
-                    .style(ButtonStyle::Outlined)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_debug_json(window, cx);
-                    })),
+                h_flex().child({
+                    let dialog = cx.weak_entity();
+                    Self::render_dialog_button(
+                        "open-debug-json",
+                        "Open debug.json",
+                        None,
+                        false,
+                        false,
+                        cx,
+                        move |window, cx| {
+                            dialog
+                                .update(cx, |this, cx| this.open_debug_json(window, cx))
+                                .log_err();
+                        },
+                    )
+                }),
                 cx,
             ))
     }
