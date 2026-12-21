@@ -244,6 +244,77 @@ impl FakeGitRepository {
         .boxed()
     }
 
+    fn resolve_fake_revision(
+        &self,
+        state: &FakeGitRepositoryState,
+        worktrees: &HashMap<RepoPath, Vec<u8>>,
+        rev: &str,
+    ) -> Option<Vec<u8>> {
+        let (prefix, path) = split_revision_spec(rev)?;
+        let repo_path = RepoPath::new(path).ok()?;
+        match prefix {
+            "" => state.index_contents.get(&repo_path).cloned(),
+            "1" | "2" | "3" => Self::conflict_stage_blob(state, worktrees, &repo_path, prefix),
+            "HEAD" => state.head_contents.get(&repo_path).cloned(),
+            _ if state.refs.get("HEAD").map(String::as_str) == Some(prefix) => {
+                state.head_contents.get(&repo_path).cloned()
+            }
+            _ => state
+                .commit_history
+                .iter()
+                .find(|snapshot| snapshot.sha == prefix)
+                .and_then(|snapshot| snapshot.head_contents.get(&repo_path).cloned()),
+        }
+    }
+
+    fn conflict_stage_blob(
+        state: &FakeGitRepositoryState,
+        worktrees: &HashMap<RepoPath, Vec<u8>>,
+        repo_path: &RepoPath,
+        stage: &str,
+    ) -> Option<Vec<u8>> {
+        if stage == "1" {
+            if let Some(oid) = state.merge_base_contents.get(repo_path) {
+                return state.oids.get(oid).cloned();
+            }
+        }
+        if stage == "2" {
+            if let Some(content) = state.head_contents.get(repo_path)
+                && !state.unmerged_paths.contains_key(repo_path)
+            {
+                return Some(content.clone());
+            }
+        }
+
+        let worktree = worktrees.get(repo_path).cloned()?;
+        if !state.unmerged_paths.contains_key(repo_path) {
+            return match stage {
+                "2" => state
+                    .head_contents
+                    .get(repo_path)
+                    .cloned()
+                    .or(Some(worktree)),
+                "3" => Some(worktree),
+                _ => None,
+            };
+        }
+
+        let text = String::from_utf8_lossy(&worktree);
+        match stage {
+            "1" => extract_conflict_side(&text, ConflictExtractSide::Base).map(String::into_bytes),
+            "2" => Some(extract_conflict_side(&text, ConflictExtractSide::Ours)?.into_bytes()),
+            "3" => Some(extract_conflict_side(&text, ConflictExtractSide::Theirs)?.into_bytes()),
+            _ => None,
+        }
+    }
+
+    fn worktree_bytes(&self, repo_path: &RepoPath) -> Option<Vec<u8>> {
+        let workdir = self.dot_git_path.parent()?;
+        self.fs
+            .read_file_sync(workdir.join(repo_path.as_std_path()))
+            .ok()
+    }
+
     fn edit_ref(&self, edit: RefEdit) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
             match edit {
@@ -402,39 +473,41 @@ impl GitRepository for FakeGitRepository {
         &self,
         revisions: Vec<String>,
     ) -> BoxFuture<'_, Result<Vec<Option<Vec<u8>>>>> {
-        let fut = self.with_state_async(false, move |state| {
-            state.load_revisions_calls.push(revisions.clone());
-            // Like `git cat-file --batch`, which reads one revision per line.
-            if let Some(revision) = revisions.iter().find(|revision| revision.contains('\n')) {
-                bail!("revision spec {revision:?} contains a newline");
-            }
-            if let Some(revision) = revisions
-                .iter()
-                .find(|revision| state.simulated_unreadable_revisions.contains(*revision))
-            {
-                bail!("simulated failure to read {revision}");
-            }
-            Ok(revisions
-                .into_iter()
-                .map(|rev| {
-                    let (prefix, path) = rev.split_once(':')?;
-                    let repo_path = RepoPath::new(path).ok()?;
-                    match prefix {
-                        "" => state.index_contents.get(&repo_path).cloned(),
-                        "HEAD" => state.head_contents.get(&repo_path).cloned(),
-                        _ if state.refs.get("HEAD").map(String::as_str) == Some(prefix) => {
-                            state.head_contents.get(&repo_path).cloned()
-                        }
-                        _ => state
-                            .commit_history
-                            .iter()
-                            .find(|snapshot| snapshot.sha == prefix)
-                            .and_then(|snapshot| snapshot.head_contents.get(&repo_path).cloned()),
+        let repo = self.clone();
+        self.executor
+            .spawn(async move {
+                repo.executor.simulate_random_delay().await;
+                // Read worktree files before taking the git-state lock. FakeFs uses one
+                // mutex for both, so reading files while holding git state deadlocks.
+                let mut worktrees = HashMap::default();
+                for rev in &revisions {
+                    if let Some((_, path)) = split_revision_spec(rev)
+                        && let Ok(repo_path) = RepoPath::new(path)
+                        && let Some(bytes) = repo.worktree_bytes(&repo_path)
+                    {
+                        worktrees.insert(repo_path, bytes);
                     }
-                })
-                .collect())
-        });
-        self.executor.spawn(fut).boxed()
+                }
+                repo.fs.with_git_state(&repo.dot_git_path, false, |state| {
+                    state.load_revisions_calls.push(revisions.clone());
+                    // Like `git cat-file --batch`, which reads one revision per line.
+                    if let Some(revision) = revisions.iter().find(|revision| revision.contains('\n'))
+                    {
+                        bail!("revision spec {revision:?} contains a newline");
+                    }
+                    if let Some(revision) = revisions
+                        .iter()
+                        .find(|revision| state.simulated_unreadable_revisions.contains(*revision))
+                    {
+                        bail!("simulated failure to read {revision}");
+                    }
+                    Ok(revisions
+                        .iter()
+                        .map(|rev| repo.resolve_fake_revision(state, &worktrees, rev))
+                        .collect())
+                })?
+            })
+            .boxed()
     }
 
     fn load_textconv_revision(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>> {
@@ -1284,6 +1357,7 @@ impl GitRepository for FakeGitRepository {
             let contents = join_all(contents).await;
             self.with_state_async(true, move |state| {
                 for (path, content) in contents {
+                    state.unmerged_paths.remove(&path);
                     if let Some(content) = content {
                         state.index_contents.insert(path, content);
                     } else {
@@ -1797,4 +1871,78 @@ impl GitRepository for FakeGitRepository {
     fn is_trusted(&self) -> bool {
         self.is_trusted.load(std::sync::atomic::Ordering::Acquire)
     }
+}
+
+fn split_revision_spec(rev: &str) -> Option<(&str, &str)> {
+    if let Some(rest) = rev.strip_prefix(':') {
+        if let Some((stage, path)) = rest.split_once(':')
+            && matches!(stage, "1" | "2" | "3")
+        {
+            return Some((stage, path));
+        }
+        return Some(("", rest));
+    }
+    rev.split_once(':')
+}
+
+#[derive(Clone, Copy)]
+enum ConflictExtractSide {
+    Ours,
+    Theirs,
+    Base,
+}
+
+fn extract_conflict_side(text: &str, side: ConflictExtractSide) -> Option<String> {
+    if !text.contains("<<<<<<<") {
+        return match side {
+            ConflictExtractSide::Base => None,
+            ConflictExtractSide::Ours | ConflictExtractSide::Theirs => Some(text.to_string()),
+        };
+    }
+
+    let mut out = String::new();
+    let mut mode = ConflictExtractMode::Normal;
+    let mut saw_base = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("<<<<<<<") {
+            mode = ConflictExtractMode::Ours;
+            continue;
+        }
+        if line.starts_with("|||||||") {
+            mode = ConflictExtractMode::Base;
+            saw_base = true;
+            continue;
+        }
+        if line.starts_with("=======") && !matches!(mode, ConflictExtractMode::Normal) {
+            mode = ConflictExtractMode::Theirs;
+            continue;
+        }
+        if line.starts_with(">>>>>>>") {
+            mode = ConflictExtractMode::Normal;
+            continue;
+        }
+        let keep = match (mode, side) {
+            (ConflictExtractMode::Normal, _) => true,
+            (ConflictExtractMode::Ours, ConflictExtractSide::Ours) => true,
+            (ConflictExtractMode::Theirs, ConflictExtractSide::Theirs) => true,
+            (ConflictExtractMode::Base, ConflictExtractSide::Base) => true,
+            _ => false,
+        };
+        if keep {
+            out.push_str(line);
+        }
+    }
+
+    match side {
+        ConflictExtractSide::Base if !saw_base => None,
+        _ => Some(out),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ConflictExtractMode {
+    Normal,
+    Ours,
+    Theirs,
+    Base,
 }

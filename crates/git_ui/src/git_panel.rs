@@ -3202,6 +3202,39 @@ impl GitPanel {
         let Some((selected_entry, selected_section)) = rows.first().cloned() else {
             return;
         };
+        if selected_entry.status.is_conflicted() {
+            let repo_path = selected_entry.repo_path;
+            let repo_for_cb = repository.clone();
+            let on_resolved = Arc::new(
+                move |resolved_path: RepoPath,
+                      ws_weak: WeakEntity<Workspace>,
+                      window: &mut Window,
+                      cx: &mut App| {
+                    let has_more =
+                        merge_editor::git_ops::conflicted_repo_paths(&repo_for_cb, cx)
+                            .iter()
+                            .any(|p| p != &resolved_path);
+                    if has_more && let Some(ws) = ws_weak.upgrade() {
+                        ws.update(cx, |ws, cx| {
+                            merge_editor::ConflictsDialog::show(ws, window, cx);
+                        });
+                    }
+                },
+            );
+            merge_editor::MergeEditorView::open(
+                repository,
+                repo_path,
+                "Yours",
+                "Theirs",
+                self.workspace.clone(),
+                Some(on_resolved),
+                window,
+                cx,
+            )
+            .detach_and_notify_err(self.workspace.clone(), window, cx);
+            return;
+        }
+
         let section_entries: Vec<(GitStatusEntry, Option<Section>)> = self
             .entries
             .iter()
