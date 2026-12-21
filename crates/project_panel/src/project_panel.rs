@@ -1,4 +1,5 @@
 pub mod project_panel_settings;
+mod refactor_dialogs;
 mod undo;
 mod utils;
 
@@ -415,6 +416,14 @@ actions!(
         DownloadFromRemote,
         /// Renames the selected file or directory.
         Rename,
+        /// Opens the Rename refactor dialog for the selected file or directory.
+        RenameDialog,
+        /// Opens the Move refactor dialog for the selected file or directory.
+        MoveDialog,
+        /// Opens the Copy refactor dialog for the selected file or directory.
+        CopyDialog,
+        /// Opens the Safe Delete refactor dialog for the selected file or directory.
+        SafeDelete,
         /// Opens the selected file in the editor.
         Open,
         /// Opens the selected file in a permanent tab.
@@ -1307,6 +1316,15 @@ impl ProjectPanel {
                                             git::CopyFilePermalink.boxed_clone(),
                                         )
                                     })
+                            })
+                            .when(!is_root, |menu| {
+                                menu.separator().submenu("Refactor", move |menu, _, _| {
+                                    menu.action("Rename…", Box::new(RenameDialog))
+                                        .action("Move…", Box::new(MoveDialog))
+                                        .action("Copy…", Box::new(CopyDialog))
+                                        .separator()
+                                        .action("Safe Delete…", Box::new(SafeDelete))
+                                })
                             })
                             .when(!should_hide_rename, |menu| {
                                 menu.separator().action("Rename", Box::new(Rename))
@@ -2652,6 +2670,87 @@ impl ProjectPanel {
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_impl(None, window, cx);
+    }
+
+    fn rename_dialog(&mut self, _: &RenameDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_path, siblings)) = refactor_dialogs::sibling_names(self, cx) else {
+            return;
+        };
+        refactor_dialogs::open_file_refactor_dialog(
+            self,
+            refactor_dialogs::FileRefactorKind::Rename { siblings },
+            window,
+            cx,
+        );
+    }
+
+    fn move_dialog(&mut self, _: &MoveDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((worktree, entry)) = self.selected_entry_handle(cx) else {
+            return;
+        };
+        if Some(entry) == worktree.read(cx).root_entry() {
+            return;
+        }
+        let path_style = self.project.read(cx).path_style(cx);
+        let initial_dir = entry
+            .path
+            .parent()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.display(path_style).into_owned())
+            .unwrap_or_default();
+        refactor_dialogs::open_file_refactor_dialog(
+            self,
+            refactor_dialogs::FileRefactorKind::Move { initial_dir },
+            window,
+            cx,
+        );
+    }
+
+    fn copy_dialog(&mut self, _: &CopyDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((worktree, entry)) = self.selected_entry_handle(cx) else {
+            return;
+        };
+        let is_dir = entry.is_dir();
+        if Some(entry) == worktree.read(cx).root_entry() {
+            return;
+        }
+        let path_style = self.project.read(cx).path_style(cx);
+        let initial_dir = entry
+            .path
+            .parent()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.display(path_style).into_owned())
+            .unwrap_or_default();
+        let current_name = entry.path.file_name().unwrap_or("");
+        let siblings = refactor_dialogs::sibling_names(self, cx)
+            .map(|(_, s)| s)
+            .unwrap_or_default();
+        let initial_name = refactor_dialogs::unique_copy_name(current_name, &siblings, is_dir);
+        refactor_dialogs::open_file_refactor_dialog(
+            self,
+            refactor_dialogs::FileRefactorKind::Copy {
+                initial_dir,
+                initial_name,
+                siblings,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn safe_delete(&mut self, _: &SafeDelete, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((worktree, entry)) = self.selected_entry_handle(cx) else {
+            return;
+        };
+        if Some(entry) == worktree.read(cx).root_entry() {
+            return;
+        }
+        refactor_dialogs::open_file_refactor_dialog(
+            self,
+            refactor_dialogs::FileRefactorKind::SafeDelete,
+            window,
+            cx,
+        );
     }
 
     fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
@@ -7903,6 +8002,10 @@ impl Render for ProjectPanel {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))
                         .on_action(cx.listener(Self::rename))
+                        .on_action(cx.listener(Self::rename_dialog))
+                        .on_action(cx.listener(Self::move_dialog))
+                        .on_action(cx.listener(Self::copy_dialog))
+                        .on_action(cx.listener(Self::safe_delete))
                         .on_action(cx.listener(Self::delete))
                         .on_action(cx.listener(Self::cut))
                         .on_action(cx.listener(Self::copy))

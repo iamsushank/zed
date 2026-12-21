@@ -231,6 +231,8 @@
       "delete": ["project_panel::Trash", { "skip_prompt": false }],
       "shift-delete": ["project_panel::Delete", { "skip_prompt": false }],
       "shift-f6": "project_panel::Rename",
+      "f6": "project_panel::MoveDialog",
+      "f5": "project_panel::CopyDialog",
     },
   },
   {
