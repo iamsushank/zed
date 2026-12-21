@@ -93,6 +93,7 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
+use test_runner::TestRunnerPanel;
 use todo_panel::TodoPanel;
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
@@ -822,6 +823,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let problems_panel = ProblemsPanel::load(workspace_handle.clone(), cx.clone());
         let notifications_panel = NotificationsPanel::load(workspace_handle.clone(), cx.clone());
         let todo_panel = TodoPanel::load(workspace_handle.clone(), cx.clone());
+        let test_runner_panel = TestRunnerPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
@@ -850,6 +852,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(problems_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(notifications_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(test_runner_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
@@ -6476,6 +6479,7 @@ mod tests {
                 "task",
                 "terminal",
                 "terminal_panel",
+                "test_runner",
                 "text_finder",
                 "theme",
                 "theme_selector",
