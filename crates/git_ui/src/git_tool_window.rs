@@ -1,14 +1,15 @@
 use crate::git_graph::{self, GitGraph};
 use git::repository::{LogSource, Worktree};
 use gpui::{
-    Action, Anchor, AnyElement, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
-    Pixels, Subscription, Task, WeakEntity, Window, actions,
+    Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Pixels, Subscription, Task, WeakEntity, Window, actions,
 };
 use project::{
     Project,
     git_store::{GitStore, GitStoreEvent, RepositoryId},
 };
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tab, Tooltip, prelude::*};
+use util::ResultExt as _;
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -41,6 +42,23 @@ enum WorktreesState {
     Loading,
     Loaded(Vec<Worktree>),
     Error(SharedString),
+}
+
+pub fn show_commit_in_git_log(
+    sha: String,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    workspace
+        .update(cx, |workspace, cx| {
+            if let Some(panel) = workspace.focus_panel::<GitToolWindow>(window, cx) {
+                panel.update(cx, |panel, cx| {
+                    panel.reveal_commit_in_log(&sha, window, cx);
+                });
+            }
+        })
+        .log_err();
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -154,6 +172,19 @@ impl GitToolWindow {
             .read(cx)
             .active_repository()
             .map(|repo| repo.read(cx).id)
+    }
+
+    pub fn reveal_commit_in_log(&mut self, sha: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab != GitToolWindowTab::Log {
+            self.set_active_tab(GitToolWindowTab::Log, window, cx);
+        } else {
+            self.ensure_active_tab_loaded(window, cx);
+        }
+        if let Some((_, graph)) = &self.git_graph {
+            graph.update(cx, |graph, cx| {
+                graph.select_commit_by_sha(sha, cx);
+            });
+        }
     }
 
     fn set_active_tab(
