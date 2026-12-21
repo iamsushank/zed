@@ -43,6 +43,8 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+pub mod refactor;
+pub mod rename_dialog;
 mod runnables;
 pub use runnables::RunnableTaskStatus;
 mod rust_analyzer_ext;
@@ -178,7 +180,7 @@ use gpui::{
     KeyContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, ParentElement,
     Pixels, PressureStage, Render, ScrollHandle, SharedString, SharedUri, Size, Stateful, Styled,
     Subscription, Task, TextRun, TextStyle, TextStyleRefinement, UTF16Selection, UnderlineStyle,
-    UniformListScrollHandle, WeakEntity, WeakFocusHandle, Window, div, point, prelude::*,
+    WeakEntity, WeakFocusHandle, Window, div, point, prelude::*,
     pulsating_between, px, relative, size,
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
@@ -1610,7 +1612,7 @@ pub struct RenameState {
     pub range: Range<Anchor>,
     pub old_name: Arc<str>,
     pub editor: Entity<Editor>,
-    language_server_id: Option<LanguageServerId>,
+    pub(crate) language_server_id: Option<LanguageServerId>,
     block_id: CustomBlockId,
 }
 
@@ -5248,6 +5250,11 @@ impl Editor {
     }
 
     pub fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(CodeContextMenu::CodeActions(menu)) = self.context_menu.borrow_mut().as_mut()
+            && menu.pop_filter_char(cx)
+        {
+            return;
+        }
         if self.read_only(cx) {
             return;
         }
@@ -8163,6 +8170,13 @@ impl Editor {
         if self.read_only(cx) {
             return None;
         }
+        // Pressing Rename (⇧F6) a second time while inline rename is active opens the dialog.
+        if self.pending_rename.is_some()
+            && let Some(rename) = self.take_rename(false, window, cx)
+        {
+            rename_dialog::open_rename_dialog_from_inline(self, rename, window, cx);
+            return Some(Task::ready(Ok(())));
+        }
         let provider = self.semantics_provider.clone()?;
         let selection = *self.selections.newest_anchor();
         let cursor = self.rename_target_anchor(&selection, cx);
@@ -8279,13 +8293,19 @@ impl Editor {
                         this.clear_background_highlights(HighlightKey::DocumentHighlightWrite, cx);
                     let read_highlights =
                         this.clear_background_highlights(HighlightKey::DocumentHighlightRead, cx);
-                    let ranges = write_highlights
+                    let ranges: Vec<Range<Anchor>> = write_highlights
                         .iter()
                         .flat_map(|(_, ranges)| ranges.iter())
                         .chain(read_highlights.iter().flat_map(|(_, ranges)| ranges.iter()))
                         .cloned()
                         .collect();
 
+                    this.highlight_background(
+                        HighlightKey::Rename,
+                        &ranges,
+                        |_, theme| theme.colors().editor_document_highlight_read_background,
+                        cx,
+                    );
                     this.highlight_text(
                         HighlightKey::Rename,
                         ranges,
@@ -8301,7 +8321,7 @@ impl Editor {
                         [BlockProperties {
                             style: BlockStyle::Flex,
                             placement: BlockPlacement::Below(range.start),
-                            height: Some(1),
+                            height: Some(2),
                             render: Arc::new({
                                 let rename_editor = rename_editor.clone();
                                 move |cx: &mut BlockContext| {
@@ -8311,7 +8331,8 @@ impl Editor {
                                     {
                                         text_style = text_style.highlight(highlight_style);
                                     }
-                                    div()
+                                    let colors = cx.theme().colors();
+                                    v_flex()
                                         .block_mouse_except_scroll()
                                         .pl(cx.anchor_x)
                                         .child(EditorElement::new(
@@ -8333,6 +8354,18 @@ impl Editor {
                                                 ..EditorStyle::default()
                                             },
                                         ))
+                                        .child(
+                                            h_flex()
+                                                .px_2()
+                                                .py(px(2.))
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(colors.border_variant)
+                                                .bg(colors.elevated_surface_background)
+                                                .text_size(rems(0.75))
+                                                .text_color(colors.text_muted)
+                                                .child(rename_dialog::inline_rename_hint_text()),
+                                        )
                                         .into_any_element()
                                 }
                             }),
@@ -8427,6 +8460,7 @@ impl Editor {
             Some(Autoscroll::fit()),
             cx,
         );
+        self.clear_background_highlights(HighlightKey::Rename, cx);
         self.clear_highlights(HighlightKey::Rename, cx);
         self.show_local_selections = true;
 

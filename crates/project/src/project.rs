@@ -4917,6 +4917,32 @@ impl Project {
         self.request_lsp(buffer, server_to_query, request, cx)
     }
 
+    pub fn preview_rename<T: ToPointUtf16>(
+        &mut self,
+        buffer: Entity<Buffer>,
+        position: T,
+        new_name: String,
+        language_server_id: Option<LanguageServerId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<(lsp::WorkspaceEdit, LanguageServerId)>>> {
+        let position = position.to_point_utf16(buffer.read(cx));
+        self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.preview_rename(buffer, position, new_name, language_server_id, cx)
+        })
+    }
+
+    pub fn apply_workspace_edit(
+        &mut self,
+        edit: lsp::WorkspaceEdit,
+        server_id: LanguageServerId,
+        push_to_history: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        self.lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.apply_workspace_edit(edit, server_id, push_to_history, cx)
+        })
+    }
+
     pub fn on_type_format<T: ToPointUtf16>(
         &mut self,
         buffer: Entity<Buffer>,

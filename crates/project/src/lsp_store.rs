@@ -6810,6 +6810,108 @@ impl LspStore {
         })
     }
 
+    pub fn preview_rename(
+        &mut self,
+        buffer: Entity<Buffer>,
+        position: text::PointUtf16,
+        new_name: String,
+        language_server_id: Option<LanguageServerId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<(lsp::WorkspaceEdit, LanguageServerId)>>> {
+        if self.upstream_client().is_some() {
+            return Task::ready(Err(anyhow!(
+                "Rename preview is not yet supported for remote projects"
+            )));
+        }
+
+        let Some(local) = self.as_local() else {
+            return Task::ready(Ok(None));
+        };
+        let request = PerformRename {
+            position,
+            new_name: new_name.clone(),
+            push_to_history: false,
+            language_server_id,
+        };
+        let language_server = buffer.update(cx, |buffer, cx| {
+            for (adapter, server) in local.language_servers_for_buffer(buffer, cx) {
+                if let Some(id) = language_server_id
+                    && server.server_id() != id
+                {
+                    continue;
+                }
+                let capable = applicable_lsp_command_capabilities_for_buffer(
+                    local,
+                    &request,
+                    buffer,
+                    adapter,
+                    server,
+                    cx,
+                )
+                .next()
+                .is_some();
+                if capable {
+                    return Some(Arc::clone(server));
+                }
+                if language_server_id.is_some() {
+                    break;
+                }
+            }
+            None
+        });
+        let Some(language_server) = language_server else {
+            return Task::ready(Ok(None));
+        };
+        let Some(file) = File::from_dyn(buffer.read(cx).file()).and_then(File::as_local) else {
+            return Task::ready(Ok(None));
+        };
+        let lsp_params = match crate::lsp_command::make_lsp_text_document_position(
+            &file.abs_path(cx),
+            position,
+        ) {
+            Ok(text_document_position) => lsp::RenameParams {
+                text_document_position,
+                new_name,
+                work_done_progress_params: Default::default(),
+            },
+            Err(err) => return Task::ready(Err(err)),
+        };
+        let server_id = language_server.server_id();
+        let request_timeout = ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout();
+        cx.background_spawn(async move {
+            let edit = language_server
+                .request::<lsp::request::Rename>(lsp_params, request_timeout)
+                .await
+                .into_response()?;
+            Ok(edit.map(|edit| (edit, server_id)))
+        })
+    }
+
+    pub fn apply_workspace_edit(
+        &mut self,
+        edit: lsp::WorkspaceEdit,
+        server_id: LanguageServerId,
+        push_to_history: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        let Some(language_server) = self.language_server_for_id(server_id) else {
+            return Task::ready(Err(anyhow!("Language server {server_id:?} not found")));
+        };
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
+            LocalLspStore::deserialize_workspace_edit(
+                this,
+                edit,
+                push_to_history,
+                language_server,
+                cx,
+            )
+            .await
+        })
+    }
+
     fn on_settings_changed(&mut self, cx: &mut Context<Self>) {
         self.request_workspace_config_refresh();
 

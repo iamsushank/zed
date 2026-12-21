@@ -601,6 +601,13 @@ impl EditorElement {
         register_action(editor, window, Editor::show_completions);
         register_action(editor, window, Editor::show_word_completions);
         register_action(editor, window, Editor::toggle_code_actions);
+        register_action(editor, window, Editor::refactor_this);
+        register_action(editor, window, Editor::refactor_change_signature);
+        register_action(editor, window, Editor::refactor_extract_variable);
+        register_action(editor, window, Editor::refactor_extract_constant);
+        register_action(editor, window, Editor::refactor_extract_method);
+        register_action(editor, window, Editor::refactor_inline);
+        register_action(editor, window, Editor::refactor_move);
         register_action(editor, window, Editor::open_excerpts);
         register_action(editor, window, Editor::open_excerpts_in_split);
         register_action(editor, window, Editor::toggle_soft_wrap);

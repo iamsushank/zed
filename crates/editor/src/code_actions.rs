@@ -153,14 +153,23 @@ impl Editor {
                     return Task::ready(Ok(()));
                 }
 
+                let has_error_diagnostic = {
+                    let buffer_snapshot = buffer.read(cx).snapshot();
+                    let line_start = Point::new(buffer_row, 0);
+                    let line_end = Point::new(buffer_row, buffer_snapshot.line_len(buffer_row));
+                    buffer_snapshot
+                        .diagnostics_in_range::<_, Point>(line_start..line_end, false)
+                        .any(|entry| {
+                            entry.diagnostic.severity == lsp::DiagnosticSeverity::ERROR
+                        })
+                };
                 *editor.context_menu.borrow_mut() =
-                    Some(CodeContextMenu::CodeActions(CodeActionsMenu {
+                    Some(CodeContextMenu::CodeActions(CodeActionsMenu::new(
                         buffer,
                         actions,
-                        selected_item: Default::default(),
-                        scroll_handle: UniformListScrollHandle::default(),
                         deployed_from,
-                    }));
+                        has_error_diagnostic,
+                    )));
                 cx.notify();
                 if spawn_straight_away
                     && let Some(task) = editor.confirm_code_action(
@@ -203,7 +212,9 @@ impl Editor {
                 return None;
             };
 
-        let action_ix = action.item_ix.unwrap_or(actions_menu.selected_item);
+        let action_ix = action
+            .item_ix
+            .or_else(|| actions_menu.selected_action_index())?;
         let action = actions_menu.actions.get(action_ix)?;
         let title = action.label();
         let runnable_task_key =
@@ -339,10 +350,23 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let show_tooltip = !self.context_menu_visible();
-        IconButton::new("inline_code_actions", ui::IconName::BoltFilled)
+        let has_error_diagnostic = {
+            let display_snapshot = self.display_snapshot(cx);
+            let row = DisplayPoint::new(display_row, 0).to_point(&display_snapshot).row;
+            let buffer_snapshot = self.buffer.read(cx).snapshot(cx);
+            let line_len = buffer_snapshot.line_len(MultiBufferRow(row));
+            buffer_snapshot
+                .diagnostics_in_range(Point::new(row, 0)..Point::new(row, line_len))
+                .any(|entry| entry.diagnostic.severity == lsp::DiagnosticSeverity::ERROR)
+        };
+        IconButton::new("inline_code_actions", ui::IconName::Lightbulb)
             .icon_size(icon_size)
             .shape(ui::IconButtonShape::Square)
-            .icon_color(ui::Color::Hidden)
+            .icon_color(if has_error_diagnostic {
+                ui::Color::Error
+            } else {
+                ui::Color::Warning
+            })
             .toggle_state(is_active)
             .when(show_tooltip, |this| {
                 this.tooltip({

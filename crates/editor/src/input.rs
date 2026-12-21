@@ -70,6 +70,13 @@ impl Editor {
     }
 
     pub fn handle_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(CodeContextMenu::CodeActions(menu)) = self.context_menu.borrow_mut().as_mut()
+            && menu.visible()
+            && menu.accept_filter_input(text, cx)
+        {
+            return;
+        }
+
         let text: Arc<str> = text.into();
 
         if self.read_only(cx) {
