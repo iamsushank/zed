@@ -26,6 +26,7 @@ pub(crate) fn format_git_date(timestamp: OffsetDateTime, style: GitDateStyle, cx
     format_git_timestamp(timestamp, format, cx)
 }
 
+#[cfg(test)]
 pub(crate) fn longest_git_dates(cx: &App) -> [String; 3] {
     let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
     let now = OffsetDateTime::now_utc();
@@ -74,7 +75,6 @@ mod tests {
     use gpui::UpdateGlobal;
     use settings::SettingsStore;
     use time::macros::{datetime, offset};
-    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn absolute_formats_use_local_time() {
@@ -181,37 +181,32 @@ mod tests {
         init(cx);
         assert_eq!(
             GitBlameRenderer.max_timestamp_width(cx),
-            editor::MAX_RELATIVE_TIMESTAMP.len()
+            editor::annotate::ANNOTATE_DATE_COLUMN_CHARS
         );
-
-        for (format, width) in [
-            ("iso", "2024-09-25 23:59".len()),
-            ("%d", "25".len()),
-            ("%B %Y", "September 2024".len()),
-            ("%A %H:%M", "Wednesday 23:59".len()),
-            ("%-m/%-d/%Y", "12/25/2024".len()),
-            ("%H:%M:%-S", "23:59:59".len()),
-            ("%Y年%m月", 10),
-        ] {
-            set_blame_date_format(format, cx);
-            assert_eq!(GitBlameRenderer.max_timestamp_width(cx), width, "{format}");
-        }
-
-        set_blame_date_format("locale", cx);
-        let locale_dates = longest_git_dates(cx);
         assert!(
-            locale_dates
+            longest_git_dates(cx)
                 .iter()
                 .any(|date| date.starts_with("Yesterday at ")),
-            "{locale_dates:?}"
+            "{:?}",
+            longest_git_dates(cx)
         );
-        assert_eq!(
-            GitBlameRenderer.max_timestamp_width(cx),
-            locale_dates
-                .iter()
-                .map(|date| UnicodeWidthStr::width(date.as_str()))
-                .max()
-                .unwrap_or(0)
-        );
+
+        for format in [
+            "iso",
+            "%d",
+            "%B %Y",
+            "%A %H:%M",
+            "%-m/%-d/%Y",
+            "%H:%M:%-S",
+            "%Y年%m月",
+            "locale",
+        ] {
+            set_blame_date_format(format, cx);
+            assert_eq!(
+                GitBlameRenderer.max_timestamp_width(cx),
+                editor::annotate::ANNOTATE_DATE_COLUMN_CHARS,
+                "{format}"
+            );
+        }
     }
 }

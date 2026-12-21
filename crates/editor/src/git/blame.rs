@@ -130,6 +130,7 @@ pub trait BlameRenderer {
         _: Entity<Editor>,
         _: usize,
         _: Hsla,
+        _: bool,
         window: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement>;
@@ -191,6 +192,7 @@ impl BlameRenderer for () {
         _: Entity<Editor>,
         _: usize,
         _: Hsla,
+        _: bool,
         _: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement> {

@@ -12,6 +12,7 @@
 //!
 //! If you're looking to improve Vim mode, you should check out Vim crate that wraps Editor and overrides its behavior.
 pub mod actions;
+pub mod annotate;
 pub mod blink_manager;
 mod bracket_colorization;
 mod clangd_ext;
@@ -4487,11 +4488,7 @@ impl Editor {
             "Set Breakpoint"
         };
 
-        let git_blame_msg = if self.show_git_blame_gutter {
-            "Close Git Blame"
-        } else {
-            "Open Git Blame"
-        };
+        let git_blame_msg = crate::annotate::annotate_toggle_label(self.show_git_blame_gutter);
 
         let bookmark = self.bookmark_at_row(row, &snapshot, cx);
 
@@ -4715,7 +4712,11 @@ impl Editor {
         let (color, icon) = {
             let is_conditional =
                 breakpoint.condition.is_some() || breakpoint.hit_condition.is_some();
-            let icon = match (is_conditional, breakpoint.message.is_some(), breakpoint.is_disabled()) {
+            let icon = match (
+                is_conditional,
+                breakpoint.message.is_some(),
+                breakpoint.is_disabled(),
+            ) {
                 (_, true, false) => ui::IconName::DebugLogBreakpoint,
                 (_, true, true) => ui::IconName::DebugDisabledLogBreakpoint,
                 (true, false, false) => ui::IconName::DebugConditionalBreakpoint,
@@ -12560,8 +12561,12 @@ impl EditorSnapshot {
                         let renderer = cx.global::<GlobalBlameRenderer>().0.clone();
 
                         let max_char_count = max_author_length.min(renderer.max_author_length())
-                            + ::git::SHORT_SHA_LENGTH
-                            + renderer.max_timestamp_width(cx);
+                            + renderer.max_timestamp_width(cx)
+                            + if crate::annotate::SHOW_ANNOTATE_REVISION_COLUMN {
+                                crate::annotate::ANNOTATE_REVISION_COLUMN_CHARS
+                            } else {
+                                0
+                            };
 
                         ch_advance * max_char_count
                             + renderer.blame_entry_non_text_width(window, cx)

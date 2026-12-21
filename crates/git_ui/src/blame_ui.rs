@@ -1,14 +1,14 @@
 use crate::{
     commit_tooltip::{
-        CommitAvatar, CommitTooltip, blame_entry_timestamp, commit_tag_chips,
-        shallow_boundary_notice,
+        CommitAvatar, blame_entry_timestamp, commit_tag_chips, shallow_boundary_notice,
     },
     commit_view::{
         CommitView, CommitViewOptions, GitBlob, build_buffer, worktree_id_for_repo_path,
     },
+    git_tool_window,
 };
 use anyhow::Context as _;
-use editor::{BlameRenderer, Editor, GitBlame, MultiBuffer, hover_markdown_style};
+use editor::{BlameRenderer, Editor, GitBlame, MultiBuffer, annotate, hover_markdown_style};
 use git::{
     Oid,
     blame::BlameEntry,
@@ -16,8 +16,9 @@ use git::{
     repository::{CommitSummary, RepoPath},
 };
 use gpui::{
-    ClipboardItem, Entity, Hsla, MouseButton, Pixels, Rems, ScrollHandle, Subscription, TextStyle,
-    TextStyleRefinement, UnderlineStyle, WeakEntity, prelude::*,
+    Action, App, ClipboardItem, Context, Entity, Hsla, MouseButton, Pixels, Rems, Render,
+    ScrollHandle, Subscription, Task, TextStyle, TextStyleRefinement, UnderlineStyle, WeakEntity,
+    Window, prelude::*,
 };
 use markdown::{Markdown, MarkdownElement};
 use project::{
@@ -27,15 +28,13 @@ use project::{
 use settings::Settings as _;
 use std::sync::Arc;
 use theme_settings::ThemeSettings;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 use ui::{ContextMenu, CopyButton, Divider, prelude::*, tooltip_container};
-use util::paths::PathStyle;
+use util::{ResultExt as _, paths::PathStyle};
 use workspace::{Workspace, notifications::NotifyTaskExt as _};
 
-const GIT_BLAME_MAX_AUTHOR_CHARS_DISPLAYED: usize = 20;
 const GIT_BLAME_GUTTER_MARGIN: Rems = rems(0.5);
 const GIT_BLAME_GUTTER_GAP: Rems = rems(0.5);
-const GIT_BLAME_AVATAR_SIZE: Rems = rems(1.);
 
 pub struct GitBlameRenderer;
 
@@ -145,32 +144,16 @@ impl workspace::StatusItemView for GitBlameStatus {
 
 impl BlameRenderer for GitBlameRenderer {
     fn max_author_length(&self) -> usize {
-        GIT_BLAME_MAX_AUTHOR_CHARS_DISPLAYED
+        annotate::ANNOTATE_AUTHOR_COLUMN_CHARS
     }
 
-    fn max_timestamp_width(&self, cx: &App) -> usize {
-        if ProjectSettings::get_global(cx).git.blame.date_style == settings::GitDateStyle::Relative
-        {
-            return editor::MAX_RELATIVE_TIMESTAMP.len();
-        }
-        crate::git_timestamp::longest_git_dates(cx)
-            .iter()
-            .map(|date| unicode_width::UnicodeWidthStr::width(date.as_str()))
-            .max()
-            .unwrap_or_default()
+    fn max_timestamp_width(&self, _cx: &App) -> usize {
+        annotate::ANNOTATE_DATE_COLUMN_CHARS
     }
 
-    fn blame_entry_non_text_width(&self, window: &Window, cx: &App) -> Pixels {
-        let show_avatar = ProjectSettings::get_global(cx).git.blame.show_avatar;
-        let gap_count = if show_avatar { 3. } else { 2. };
-        let width = GIT_BLAME_GUTTER_MARGIN.to_pixels(window.rem_size())
-            + GIT_BLAME_GUTTER_GAP.to_pixels(window.rem_size()) * gap_count;
-
-        if show_avatar {
-            width + CommitAvatar::rendered_size(GIT_BLAME_AVATAR_SIZE, window)
-        } else {
-            width
-        }
+    fn blame_entry_non_text_width(&self, window: &Window, _cx: &App) -> Pixels {
+        GIT_BLAME_GUTTER_MARGIN.to_pixels(window.rem_size())
+            + GIT_BLAME_GUTTER_GAP.to_pixels(window.rem_size()) * 2.
     }
 
     fn render_blame_entry(
@@ -183,68 +166,82 @@ impl BlameRenderer for GitBlameRenderer {
         workspace: WeakEntity<Workspace>,
         editor: Entity<Editor>,
         ix: usize,
-        sha_color: Hsla,
-        window: &mut Window,
+        _sha_color: Hsla,
+        show_labels: bool,
+        _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let timestamp = blame_entry_timestamp(
-            &blame_entry,
-            ProjectSettings::get_global(cx).git.blame.date_style,
-            cx,
-        );
-        let short_commit_id = blame_entry.sha.display_short();
-        let author_name = blame_entry.author.as_deref().unwrap_or("<no name>");
-        let name = util::truncate_and_trailoff(author_name, GIT_BLAME_MAX_AUTHOR_CHARS_DISPLAYED);
+        let uncommitted = blame_entry.sha.is_zero();
+        let timestamp = if show_labels && !uncommitted {
+            format_annotate_gutter_date(&blame_entry)
+        } else {
+            String::new()
+        };
+        let author_name = blame_entry.author.as_deref().unwrap_or("");
+        let name = if show_labels && !uncommitted {
+            util::truncate_and_trailoff(
+                &annotate::short_author_name(author_name),
+                annotate::ANNOTATE_AUTHOR_COLUMN_CHARS,
+            )
+        } else {
+            String::new()
+        };
+        let revision = if show_labels && !uncommitted && annotate::SHOW_ANNOTATE_REVISION_COLUMN {
+            blame_entry.sha.display_short()
+        } else {
+            String::new()
+        };
         let is_highlighted = editor
             .read(cx)
             .blame()
             .is_some_and(|blame| blame.read(cx).highlighted_sha() == Some(blame_entry.sha));
-
-        let avatar = if ProjectSettings::get_global(cx).git.blame.show_avatar {
-            let author_email = blame_entry.author_mail.as_ref().map(|email| {
-                SharedString::from(
-                    email
-                        .trim_start_matches('<')
-                        .trim_end_matches('>')
-                        .to_string(),
-                )
-            });
-            Some(
-                CommitAvatar::new(
-                    &blame_entry.sha.to_string().into(),
-                    author_email,
-                    details.as_ref().and_then(|it| it.remote.as_ref()),
-                )
-                .size(GIT_BLAME_AVATAR_SIZE)
-                .render(window, cx),
-            )
-        } else {
+        let age_tint = if uncommitted {
             None
+        } else {
+            blame_entry.author_time.map(|commit_unix| {
+                let bucket = annotate::annotate_age_bucket(
+                    commit_unix,
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                );
+                cx.theme()
+                    .status()
+                    .info
+                    .opacity(annotate::annotate_age_opacity(bucket))
+            })
         };
 
         Some(
             div()
-                .mr_2()
+                .w_full()
+                .h_full()
+                .when_some(age_tint, |this, color| this.bg(color))
                 .child(
                     h_flex()
                         .id(("blame", ix))
                         .w_full()
+                        .h_full()
+                        .px_1()
                         .gap_2()
-                        .justify_between()
                         .font(style.font())
                         .line_height(style.line_height)
-                        .text_color(cx.theme().status().hint)
+                        .text_color(cx.theme().colors().text_muted)
                         .when(is_highlighted, |this| {
                             this.bg(cx.theme().colors().element_selected)
                         })
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().text_color(sha_color).child(short_commit_id))
-                                .children(avatar)
+                            div()
+                                .w(rems(annotate::ANNOTATE_DATE_COLUMN_CHARS as f32 * 0.6))
+                                .child(timestamp),
+                        )
+                        .child(
+                            div()
+                                .w(rems(annotate::ANNOTATE_AUTHOR_COLUMN_CHARS as f32 * 0.55))
+                                .overflow_hidden()
                                 .child(name),
                         )
-                        .child(timestamp)
+                        .when(annotate::SHOW_ANNOTATE_REVISION_COLUMN, |this| {
+                            this.child(div().child(revision))
+                        })
                         .hover(|style| style.bg(cx.theme().colors().element_hover))
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Right, {
@@ -270,37 +267,48 @@ impl BlameRenderer for GitBlameRenderer {
                         })
                         .on_click({
                             let blame_entry = blame_entry.clone();
+                            let details = details.clone();
+                            let editor = editor.clone();
                             let repository = repository.clone();
                             let workspace = workspace.clone();
-                            move |_, window, cx| {
-                                CommitView::open(
-                                    blame_entry.sha.to_string(),
-                                    repository.downgrade(),
+                            move |event, window, cx| {
+                                deploy_blame_entry_context_menu(
+                                    &blame_entry,
+                                    details.as_ref(),
+                                    editor.clone(),
+                                    repository.clone(),
                                     workspace.clone(),
-                                    CommitViewOptions {
-                                        reveal_file: RepoPath::new(&blame_entry.filename).ok(),
-                                        ..Default::default()
-                                    },
+                                    event.position(),
                                     window,
                                     cx,
-                                )
+                                );
                             }
                         })
-                        .when(!editor.read(cx).has_mouse_context_menu(), |el| {
-                            el.hoverable_tooltip(move |_window, cx| {
-                                cx.new(|cx| {
-                                    CommitTooltip::blame_entry(
-                                        &blame_entry,
-                                        details.clone(),
-                                        tag_names.clone(),
-                                        repository.clone(),
-                                        workspace.clone(),
-                                        cx,
-                                    )
+                        .when(
+                            !uncommitted && !editor.read(cx).has_mouse_context_menu(),
+                            |el| {
+                                el.hoverable_tooltip({
+                                    let blame_entry = blame_entry.clone();
+                                    let details = details.clone();
+                                    let tag_names = tag_names.clone();
+                                    let repository = repository.clone();
+                                    let workspace = workspace.clone();
+                                    move |_window, cx| {
+                                        cx.new(|cx| {
+                                            AnnotateCommitPopup::new(
+                                                &blame_entry,
+                                                details.clone(),
+                                                tag_names.clone(),
+                                                repository.clone(),
+                                                workspace.clone(),
+                                                cx,
+                                            )
+                                        })
+                                        .into()
+                                    }
                                 })
-                                .into()
-                            })
-                        }),
+                            },
+                        ),
                 )
                 .into_any(),
         )
@@ -582,6 +590,245 @@ impl BlameRenderer for GitBlameRenderer {
     }
 }
 
+fn format_annotate_gutter_date(blame_entry: &BlameEntry) -> String {
+    let Ok(timestamp) = blame_entry.author_offset_date_time() else {
+        return String::new();
+    };
+    let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+    let local = timestamp.to_offset(offset);
+    let now = OffsetDateTime::now_utc().to_offset(offset);
+    let today = now.date();
+    let yesterday = today.previous_day().unwrap_or(today);
+    annotate::format_annotate_day(
+        local.year(),
+        u8::from(local.month()),
+        local.day(),
+        local.date() == today,
+        local.date() == yesterday,
+    )
+}
+
+struct AnnotateCommitPopup {
+    blame_entry: BlameEntry,
+    details: Option<ParsedCommitMessage>,
+    tag_names: Vec<SharedString>,
+    repository: Entity<Repository>,
+    workspace: WeakEntity<Workspace>,
+    markdown: Entity<Markdown>,
+    scroll_handle: ScrollHandle,
+    changed_files: Option<usize>,
+    _load_changed_files: Task<()>,
+}
+
+impl AnnotateCommitPopup {
+    fn new(
+        blame_entry: &BlameEntry,
+        details: Option<ParsedCommitMessage>,
+        tag_names: Vec<SharedString>,
+        repository: Entity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let markdown = cx.new(|cx| {
+            Markdown::new(
+                details
+                    .as_ref()
+                    .map(|message| message.message.clone())
+                    .unwrap_or_default(),
+                None,
+                None,
+                cx,
+            )
+        });
+        let sha = blame_entry.sha.to_string();
+        let load_changed_files = repository.update(cx, |repository, cx| {
+            repository.load_commit_diff(sha, false, cx)
+        });
+        let load_changed_files = cx.spawn(async move |this, cx| {
+            let changed_files = match load_changed_files.await {
+                Ok(diff) => Some(diff.files.len()),
+                Err(_) => None,
+            };
+            this.update(cx, |this, cx| {
+                this.changed_files = changed_files;
+                cx.notify();
+            })
+            .log_err();
+        });
+
+        Self {
+            blame_entry: blame_entry.clone(),
+            details,
+            tag_names,
+            repository,
+            workspace,
+            markdown,
+            scroll_handle: ScrollHandle::new(),
+            changed_files: None,
+            _load_changed_files: load_changed_files,
+        }
+    }
+}
+
+impl Render for AnnotateCommitPopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sha = self.blame_entry.sha.to_string();
+        let author = self
+            .blame_entry
+            .author
+            .clone()
+            .unwrap_or_else(|| "<no name>".to_string());
+        let author_email = self.blame_entry.author_mail.clone().unwrap_or_default();
+        let date = format_annotate_gutter_date(&self.blame_entry);
+        let markdown_style = hover_markdown_style(window, cx);
+        let message = if self.details.is_some() {
+            MarkdownElement::new(self.markdown.clone(), markdown_style)
+                .scroll_handle(self.scroll_handle.clone())
+                .into_any()
+        } else {
+            div()
+                .child(
+                    self.blame_entry
+                        .summary
+                        .clone()
+                        .unwrap_or_else(|| "<no commit message>".to_string()),
+                )
+                .into_any()
+        };
+        let changed_files = match self.changed_files {
+            Some(1) => "1 changed file".to_string(),
+            Some(count) => format!("{count} changed files"),
+            None => "Loading changed files…".to_string(),
+        };
+        let previous_revision = self.blame_entry.previous_revision_target();
+        let tag_names = self.tag_names.clone();
+        let repository = self.repository.clone();
+        let workspace = self.workspace.clone();
+        let filename = self.blame_entry.filename.clone();
+        let message_max_height = window.line_height() * 8;
+
+        tooltip_container(cx, move |this, cx| {
+            this.occlude()
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    v_flex()
+                        .w(rems(30.))
+                        .gap_1()
+                        .child(div().child(format!("commit {sha}")))
+                        .child(div().child(format!(
+                            "Author: {author}{}",
+                            if author_email.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {author_email}")
+                            }
+                        )))
+                        .child(div().child(format!("Date: {date}")))
+                        .child(
+                            div()
+                                .id("annotate-commit-message")
+                                .max_h(message_max_height)
+                                .overflow_y_scroll()
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .text_color(cx.theme().colors().text_muted)
+                                .child(changed_files),
+                        )
+                        .children(commit_tag_chips(&tag_names))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .pt_1()
+                                .child({
+                                    let sha = sha.clone();
+                                    let repository = repository.clone();
+                                    let workspace = workspace.clone();
+                                    let filename = filename.clone();
+                                    Button::new(
+                                        "annotate-show-diff",
+                                        annotate::AnnotatePopupAction::ShowDiff.label(),
+                                    )
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            CommitView::open(
+                                                sha.clone(),
+                                                repository.downgrade(),
+                                                workspace.clone(),
+                                                CommitViewOptions {
+                                                    reveal_file: RepoPath::new(&filename).ok(),
+                                                    ..Default::default()
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )
+                                })
+                                .child({
+                                    let sha = sha.clone();
+                                    Button::new(
+                                        "annotate-copy-revision",
+                                        annotate::AnnotatePopupAction::CopyRevisionNumber.label(),
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                sha.clone(),
+                                            ));
+                                        },
+                                    )
+                                })
+                                .when_some(previous_revision, |this, (revision, path)| {
+                                    let repository = repository.clone();
+                                    let workspace = workspace.clone();
+                                    this.child(
+                                        Button::new(
+                                            "annotate-previous-revision",
+                                            annotate::AnnotatePopupAction::AnnotatePreviousRevision
+                                                .label(),
+                                        )
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                open_buffer_blame_at_revision(
+                                                    repository.clone(),
+                                                    workspace.clone(),
+                                                    path.clone(),
+                                                    revision,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                })
+                                .child({
+                                    let sha = sha.clone();
+                                    let workspace = workspace.clone();
+                                    Button::new(
+                                        "annotate-show-in-log",
+                                        annotate::AnnotatePopupAction::ShowInGitLog.label(),
+                                    )
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            git_tool_window::show_commit_in_git_log(
+                                                sha.clone(),
+                                                workspace.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )
+                                }),
+                        ),
+                )
+        })
+    }
+}
+
 fn deploy_blame_entry_context_menu(
     blame_entry: &BlameEntry,
     details: Option<&ParsedCommitMessage>,
@@ -592,18 +839,82 @@ fn deploy_blame_entry_context_menu(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let highlighted_sha = editor
-        .read(cx)
-        .blame()
-        .and_then(|blame| blame.read(cx).highlighted_sha());
+    let show_git_blame_gutter = editor.read(cx).show_git_blame_gutter();
+    let editor_for_menu = editor.clone();
     let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {
         let sha = format!("{}", blame_entry.sha);
-        let blame_revision = blame_entry.revision_target(highlighted_sha);
         let blame_previous_revision = blame_entry.previous_revision_target();
-        let has_blame_targets = blame_revision.is_some() || blame_previous_revision.is_some();
+        let filename = blame_entry.filename.clone();
         menu.on_blur_subscription(Subscription::new(|| {}))
-            .entry("Copy Commit SHA", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
+            .entry(
+                annotate::annotate_toggle_label(show_git_blame_gutter),
+                Some(git::Blame.boxed_clone()),
+                {
+                    let editor = editor_for_menu.clone();
+                    move |window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.toggle_git_blame(&git::Blame, window, cx);
+                        });
+                    }
+                },
+            )
+            .separator()
+            .entry(annotate::AnnotatePopupAction::ShowDiff.label(), None, {
+                let sha = sha.clone();
+                let repository = repository.clone();
+                let workspace = workspace.clone();
+                move |window, cx| {
+                    CommitView::open(
+                        sha.clone(),
+                        repository.downgrade(),
+                        workspace.clone(),
+                        CommitViewOptions {
+                            reveal_file: RepoPath::new(&filename).ok(),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .entry(
+                annotate::AnnotatePopupAction::CopyRevisionNumber.label(),
+                None,
+                {
+                    let sha = sha.clone();
+                    move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
+                    }
+                },
+            )
+            .when_some(blame_previous_revision, |this, (revision, path)| {
+                let repository = repository.clone();
+                let workspace = workspace.clone();
+                this.entry(
+                    annotate::AnnotatePopupAction::AnnotatePreviousRevision.label(),
+                    None,
+                    move |window, cx| {
+                        open_buffer_blame_at_revision(
+                            repository.clone(),
+                            workspace.clone(),
+                            path.clone(),
+                            revision,
+                            window,
+                            cx,
+                        );
+                    },
+                )
+            })
+            .entry(annotate::AnnotatePopupAction::ShowInGitLog.label(), None, {
+                let workspace = workspace.clone();
+                move |window, cx| {
+                    git_tool_window::show_commit_in_git_log(
+                        sha.clone(),
+                        workspace.clone(),
+                        window,
+                        cx,
+                    );
+                }
             })
             .when_some(
                 details.and_then(|details| details.permalink.clone()),
@@ -613,35 +924,6 @@ fn deploy_blame_entry_context_menu(
                     })
                 },
             )
-            .when(has_blame_targets, |this| this.separator())
-            .when_some(blame_revision, |this, (revision, path)| {
-                let repository = repository.clone();
-                let workspace = workspace.clone();
-                this.entry("Blame Revision", None, move |window, cx| {
-                    open_buffer_blame_at_revision(
-                        repository.clone(),
-                        workspace.clone(),
-                        path.clone(),
-                        revision,
-                        window,
-                        cx,
-                    );
-                })
-            })
-            .when_some(blame_previous_revision, |this, (revision, path)| {
-                let repository = repository.clone();
-                let workspace = workspace.clone();
-                this.entry("Blame Previous Revision", None, move |window, cx| {
-                    open_buffer_blame_at_revision(
-                        repository.clone(),
-                        workspace.clone(),
-                        path.clone(),
-                        revision,
-                        window,
-                        cx,
-                    );
-                })
-            })
     });
 
     editor.update(cx, move |editor, cx| {
