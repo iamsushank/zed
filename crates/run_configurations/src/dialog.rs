@@ -20,7 +20,7 @@ use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
 use workspace::{ModalView, OpenOptions, Workspace};
 
-use crate::icons::config_type_icon;
+use crate::icons::{config_icon, config_type_icon};
 use crate::model::{
     CargoCommand, ConfigurationScope, DebugConfig, GoRunKind, GoTestKind, RunConfiguration,
     RunConfigurationKind, RunConfigurationType, ShellScriptMode, ValidationError, ValidationField,
@@ -915,6 +915,53 @@ impl EditConfigurationsDialog {
         cx.notify();
     }
 
+    fn sort_configurations(&mut self, cx: &mut Context<Self>) {
+        let scope_type = self
+            .selected_config()
+            .filter(|c| !c.config_type().is_debug())
+            .map(|c| c.config_type());
+
+        let types_to_sort: Vec<RunConfigurationType> = match scope_type {
+            Some(config_type) => vec![config_type],
+            None => {
+                let mut seen = Vec::new();
+                for config in &self.draft {
+                    let config_type = config.config_type();
+                    if !config_type.is_debug() && !seen.contains(&config_type) {
+                        seen.push(config_type);
+                    }
+                }
+                seen
+            }
+        };
+
+        let mut changed = false;
+        for config_type in types_to_sort {
+            let slots: Vec<usize> = self
+                .draft
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.config_type() == config_type)
+                .map(|(i, _)| i)
+                .collect();
+            if slots.len() < 2 {
+                continue;
+            }
+            let mut sorted: Vec<RunConfiguration> =
+                slots.iter().map(|&i| self.draft[i].clone()).collect();
+            sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            for (slot, config) in slots.into_iter().zip(sorted.into_iter()) {
+                if self.draft[slot].id != config.id {
+                    changed = true;
+                }
+                self.draft[slot] = config;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn select_adjacent(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let config_ids: Vec<usize> = self
             .build_tree_rows()
@@ -1164,13 +1211,15 @@ impl EditConfigurationsDialog {
         let has_editable_selection = self
             .selected_config()
             .is_some_and(|c| !c.config_type().is_debug());
+        let has_editable_configs = self.draft.iter().any(|c| !c.config_type().is_debug());
         let popup_open = self.add_popup.is_some();
 
+        // Exact order from OpenIDEA EditConfigsDialog.tsx: +, -, copy, folder, sort, up, down.
         h_flex()
             .w_full()
-            .px_1p5()
-            .py_1()
-            .gap_0p5()
+            .px(px(6.))
+            .py(px(4.))
+            .gap(px(2.))
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
@@ -1183,7 +1232,7 @@ impl EditConfigurationsDialog {
                     })),
             )
             .child(
-                IconButton::new("run-config-remove", IconName::SquareMinus)
+                IconButton::new("run-config-remove", IconName::Minus)
                     .icon_size(IconSize::Small)
                     .disabled(!has_editable_selection)
                     .tooltip(Tooltip::text("Remove Configuration"))
@@ -1193,7 +1242,7 @@ impl EditConfigurationsDialog {
             )
             .child(
                 IconButton::new("run-config-copy", IconName::Copy)
-                    .icon_size(IconSize::Small)
+                    .icon_size(IconSize::Custom(rems_from_px(13_f32)))
                     .disabled(!has_editable_selection)
                     .tooltip(Tooltip::text("Copy Configuration"))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1201,8 +1250,25 @@ impl EditConfigurationsDialog {
                     })),
             )
             .child(
+                IconButton::new("run-config-new-folder", IconName::Folder)
+                    .icon_size(IconSize::Custom(rems_from_px(13_f32)))
+                    .disabled(true)
+                    .tooltip(Tooltip::text(
+                        "Folders are not supported in tasks.json",
+                    )),
+            )
+            .child(
+                IconButton::new("run-config-sort", IconName::SortAlphabetically)
+                    .icon_size(IconSize::Custom(rems_from_px(13_f32)))
+                    .disabled(!has_editable_configs)
+                    .tooltip(Tooltip::text("Sort Configurations"))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.sort_configurations(cx);
+                    })),
+            )
+            .child(
                 IconButton::new("run-config-move-up", IconName::ArrowUp)
-                    .icon_size(IconSize::Small)
+                    .icon_size(IconSize::Custom(rems_from_px(13_f32)))
                     .disabled(!has_editable_selection)
                     .tooltip(Tooltip::text("Move Up"))
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -1211,7 +1277,7 @@ impl EditConfigurationsDialog {
             )
             .child(
                 IconButton::new("run-config-move-down", IconName::ArrowDown)
-                    .icon_size(IconSize::Small)
+                    .icon_size(IconSize::Custom(rems_from_px(13_f32)))
                     .disabled(!has_editable_selection)
                     .tooltip(Tooltip::text("Move Down"))
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -1292,8 +1358,15 @@ impl EditConfigurationsDialog {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.build_tree_rows();
-        let selected_bg = cx.theme().colors().element_selected;
-        let hover_bg = cx.theme().colors().ghost_element_hover;
+        let colors = cx.theme().colors();
+        let selected_bg = colors.element_selected;
+        let hover_bg = colors.element_hover;
+        let fg = colors.text;
+        let fg_muted = colors.text_placeholder;
+        let fg_faint = colors.text_disabled;
+        let link_color = colors.text_accent;
+        let error_color = cx.theme().status().error;
+        let row_icon_size = IconSize::Custom(rems_from_px(13_f32));
 
         v_flex()
             .id("run-config-tree")
@@ -1302,14 +1375,30 @@ impl EditConfigurationsDialog {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.tree_scroll_handle)
-            .py_1()
+            .py(px(4.))
             .when(rows.is_empty(), |this| {
                 this.child(
-                    div().px_3().py_2().child(
-                        Label::new("No configurations yet. Click + to add one.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .py(px(24.))
+                        .text_size(px(13.))
+                        .text_color(fg_muted)
+                        .child("No run configurations added.")
+                        .child(
+                            div()
+                                .id("empty-add-config-link")
+                                .cursor_pointer()
+                                .text_color(link_color)
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_add_popup(window, cx);
+                                }))
+                                .child("Add new…"),
+                        ),
                 )
             })
             .children(rows.into_iter().map(|row| match row {
@@ -1324,8 +1413,10 @@ impl EditConfigurationsDialog {
                         .id(SharedString::from(format!("group-{}", config_type.label())))
                         .w_full()
                         .h(px(24.))
-                        .px_2()
-                        .gap_1()
+                        .pl(px(6.))
+                        .pr(px(12.))
+                        .gap(px(8.))
+                        .items_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |this, _, _window, cx| {
@@ -1341,11 +1432,16 @@ impl EditConfigurationsDialog {
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                         )
-                        .child(config_type_icon(config_type, IconSize::Small))
+                        .child(config_type_icon(config_type, row_icon_size))
                         .child(
-                            Label::new(config_type.label())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(config_type.label()),
                         )
                         .into_any_element()
                 }
@@ -1356,32 +1452,24 @@ impl EditConfigurationsDialog {
                     let is_selected = self.selected_id == Some(id);
                     let is_dirty = self.is_config_dirty(config);
                     let has_error = self.validation_errors.contains_key(&id);
-                    let display_name = if is_dirty {
-                        format!("{} *", config.name)
+                    let command = match &config.kind {
+                        RunConfigurationKind::Generic(generic) => Some(generic.command.as_str()),
+                        _ => None,
+                    };
+                    let display_name = if config.name.is_empty() {
+                        "Unnamed".to_string()
                     } else {
                         config.name.clone()
                     };
-                    let mut label =
-                        Label::new(display_name)
-                            .size(LabelSize::Small)
-                            .color(if has_error {
-                                Color::Error
-                            } else if is_selected {
-                                Color::Selected
-                            } else {
-                                Color::Default
-                            });
-                    if is_dirty {
-                        label = label.weight(FontWeight::BOLD);
-                    }
 
                     h_flex()
                         .id(SharedString::from(format!("config-{id}")))
                         .w_full()
                         .h(px(24.))
-                        .pl_6()
-                        .pr_2()
-                        .gap_1p5()
+                        .pl(px(34.))
+                        .pr(px(12.))
+                        .gap(px(8.))
+                        .items_center()
                         .cursor_pointer()
                         .when(is_selected, |this| this.bg(selected_bg))
                         .when(!is_selected, |this| this.hover(move |s| s.bg(hover_bg)))
@@ -1389,13 +1477,41 @@ impl EditConfigurationsDialog {
                             this.select_config(id, window, cx);
                             this.tree_focus_handle.focus(window, cx);
                         }))
-                        .child(config_type_icon(config.config_type(), IconSize::Small))
-                        .child(div().min_w_0().flex_1().child(label))
+                        .child(config_icon(config.config_type(), command, row_icon_size))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .when(is_dirty, |this| this.font_weight(FontWeight::MEDIUM))
+                                .text_color(if has_error {
+                                    error_color
+                                } else if config.name.is_empty() {
+                                    fg_muted
+                                } else {
+                                    fg
+                                })
+                                .child(if is_dirty {
+                                    format!("{display_name} •")
+                                } else {
+                                    display_name
+                                }),
+                        )
+                        .when(has_error, |this| {
+                            this.child(
+                                Icon::new(IconName::XCircleFilled)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Error),
+                            )
+                        })
                         .when(config.scope == ConfigurationScope::Global, |this| {
                             this.child(
-                                Label::new("Global")
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(fg_faint)
+                                    .child("user"),
                             )
                         })
                         .into_any_element()
