@@ -134,15 +134,17 @@ impl Workspace {
             let task = cx.spawn_in(window, async move |workspace, cx| {
                 Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
 
+                // The provider reads and updates the workspace itself, so it has to be called
+                // while the workspace isn't being updated.
                 let test_runner_task = workspace
-                    .update_in(cx, |workspace, window, cx| {
-                        workspace
-                            .test_runner_provider
-                            .as_ref()
-                            .and_then(|provider| provider.try_run(&spawn_in_terminal, window, cx))
-                    })
+                    .read_with(cx, |workspace, _| workspace.test_runner_provider.clone())
                     .ok()
-                    .flatten();
+                    .flatten()
+                    .and_then(|provider| {
+                        cx.update(|window, cx| provider.try_run(&spawn_in_terminal, window, cx))
+                            .ok()
+                            .flatten()
+                    });
                 let spawn_task = test_runner_task.or_else(|| {
                     workspace
                         .update_in(cx, |workspace, window, cx| {

@@ -2380,6 +2380,45 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
     }
 
     #[gpui::test]
+    async fn test_scheduling_a_test_task_runs_it_in_the_panel(cx: &mut TestAppContext) {
+        let (workspace, _project, panel, window) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+
+        workspace.update(cx, |workspace, cx| {
+            let weak_workspace = cx.weak_entity();
+            workspace.set_test_runner_provider(WorkspaceTestRunnerProvider {
+                workspace: weak_workspace,
+            });
+        });
+        panel.update(cx, |panel, _| {
+            panel.set_env_resolver_for_test(|_project, _cwd, _cx| {
+                Task::ready(Some(Default::default()))
+            });
+            panel.set_spawn_override_for_test(|_task, _framework, _env| {});
+        });
+
+        let template = task::TaskTemplate {
+            label: "go test .".to_string(),
+            command: "go".to_string(),
+            args: vec!["test".to_string(), ".".to_string()],
+            ..Default::default()
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.schedule_task(
+                project::TaskSourceKind::UserInput,
+                &template,
+                &task::TaskContext::default(),
+                true,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        assert_eq!(panel.read_with(cx, |panel, _| panel.runs_len()), 1);
+    }
+
+    #[gpui::test]
     async fn test_remote_project_is_not_intercepted(cx: &mut TestAppContext) {
         use workspace::TestRunnerProvider as _;
 
