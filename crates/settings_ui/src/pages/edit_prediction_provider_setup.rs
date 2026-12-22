@@ -47,7 +47,6 @@ pub(crate) fn render_edit_prediction_setup_page(
                     settings_window
                         .render_sub_page_items_section(
                             mercury_settings().iter().enumerate(),
-                            true,
                             window,
                             cx,
                         )
@@ -71,7 +70,6 @@ pub(crate) fn render_edit_prediction_setup_page(
                     settings_window
                         .render_sub_page_items_section(
                             codestral_settings().iter().enumerate(),
-                            true,
                             window,
                             cx,
                         )
@@ -96,7 +94,6 @@ pub(crate) fn render_edit_prediction_setup_page(
                     settings_window
                         .render_sub_page_items_section(
                             open_ai_compatible_settings().iter().enumerate(),
-                            true,
                             window,
                             cx,
                         )
@@ -116,7 +113,7 @@ pub(crate) fn render_edit_prediction_setup_page(
                 .id("ep-setup-page")
                 .min_w_0()
                 .size_full()
-                .px_8()
+                .px_4()
                 .pb_16()
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
@@ -360,7 +357,7 @@ fn render_ollama_provider(
 ) -> impl IntoElement {
     let ollama_settings = ollama_settings();
     let additional_fields = settings_window
-        .render_sub_page_items_section(ollama_settings.iter().enumerate(), true, window, cx)
+        .render_sub_page_items_section(ollama_settings.iter().enumerate(), window, cx)
         .into_any_element();
 
     v_flex()
@@ -918,7 +915,7 @@ fn render_zed_provider(
 ) -> impl IntoElement {
     let zed_settings = zed_settings();
     let additional_fields = settings_window
-        .render_sub_page_items_section(zed_settings.iter().enumerate(), true, window, cx)
+        .render_sub_page_items_section(zed_settings.iter().enumerate(), window, cx)
         .into_any_element();
 
     v_flex()
@@ -986,7 +983,7 @@ fn render_github_copilot_provider(
     });
 
     let additional_fields = settings_window
-        .render_sub_page_items_section(copilot_settings().iter().enumerate(), true, window, cx)
+        .render_sub_page_items_section(copilot_settings().iter().enumerate(), window, cx)
         .into_any_element();
 
     Some(

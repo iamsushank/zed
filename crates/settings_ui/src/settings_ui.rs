@@ -5,15 +5,15 @@ pub mod pages;
 use agent_skills::SkillIndex;
 use anyhow::{Context as _, Result};
 use cloud_api_types::OrganizationConfiguration;
-use editor::{Editor, EditorEvent};
+use editor::{Editor, EditorEvent, actions::Cancel as EditorCancel};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
     Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
-    Entity, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
-    ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
+    Entity, FocusHandle, Focusable, FontWeight, Global, KeyContext, ListState, ReadGlobal as _,
+    Role, ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
-    list, point, prelude::*, px, uniform_list,
+    list, point, prelude::*, px, relative, uniform_list,
 };
 
 use language::Buffer;
@@ -36,9 +36,8 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
-    KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar,
-    prelude::*,
+    Banner, ContextMenu, Disclosure, DropdownMenu, DropdownStyle, IconButtonShape, PopoverMenu,
+    Scrollbars, Tooltip, WithScrollbar, prelude::*,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
@@ -49,12 +48,13 @@ use workspace::{
 use zed_actions::{
     AGENT_SKILLS_SETTINGS_PATH, OpenProjectSettings, OpenSettings, OpenSettingsAt,
     OpenSettingsAtTarget, OpenSettingsPage,
+    editor::{MoveDown, MoveUp},
 };
 
 use crate::components::{
-    EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
-    SettingsSectionHeader, font_picker, icon_theme_picker, render_ollama_model_picker,
-    text_field_a11y_state, theme_picker,
+    EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsCheckbox,
+    SettingsInputField, SettingsSectionHeader, font_picker, highlighted_text, icon_theme_picker,
+    match_ranges, render_ollama_model_picker, settings_px, text_field_a11y_state, theme_picker,
 };
 use crate::pages::{
     CustomAgentForm, LlmProviderForm, McpServerForm, render_input_audio_device_dropdown,
@@ -1300,27 +1300,14 @@ impl SettingsPageItem {
         &self,
         settings_window: &SettingsWindow,
         item_index: usize,
-        bottom_border: bool,
-        extra_bottom_padding: bool,
+        is_first: bool,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> AnyElement {
         let file = settings_window.current_file.clone();
 
-        let apply_padding = |element: Stateful<Div>| -> Stateful<Div> {
-            let element = element.pt_4();
-            if extra_bottom_padding {
-                element.pb_10()
-            } else {
-                element.pb_4()
-            }
-        };
-
         let mut render_setting_item_inner =
-            |setting_item: &SettingItem,
-             padding: bool,
-             sub_field: bool,
-             cx: &mut Context<SettingsWindow>| {
+            |setting_item: &SettingItem, sub_field: bool, cx: &mut Context<SettingsWindow>| {
                 let renderer = cx.default_global::<SettingFieldRenderer>().clone();
                 let (_, found) = setting_item.field.file_set_in(file.clone(), cx);
 
@@ -1365,98 +1352,70 @@ impl SettingsPageItem {
                     ),
                 };
 
-                let field = if padding {
-                    field.map(apply_padding)
-                } else {
-                    field
-                };
-
                 (field, field_renderer_or_warning.is_ok())
             };
 
         match self {
-            SettingsPageItem::SectionHeader(header) => {
-                SettingsSectionHeader::new(SharedString::new_static(header)).into_any_element()
-            }
-            SettingsPageItem::SettingItem(setting_item) => {
-                let (field_with_padding, _) =
-                    render_setting_item_inner(setting_item, true, false, cx);
-
-                v_flex()
-                    .group("setting-item")
-                    .px_8()
-                    .child(field_with_padding)
-                    .when(bottom_border, |this| this.child(Divider::horizontal()))
-                    .into_any_element()
-            }
-            SettingsPageItem::SubPageLink(sub_page_link) => v_flex()
-                .group("setting-item")
-                .px_8()
+            SettingsPageItem::SectionHeader(header) => div()
+                .when(!is_first, |this| this.pt(settings_px(22.)))
                 .child(
-                    h_flex()
-                        .id(sub_page_link.title.clone())
-                        .w_full()
-                        .min_w_0()
-                        .justify_between()
-                        .map(apply_padding)
-                        .child(
-                            v_flex()
-                                .relative()
-                                .w_full()
-                                .max_w_1_2()
-                                .child(Label::new(sub_page_link.title.clone()))
-                                .when_some(
-                                    sub_page_link.description.as_ref(),
-                                    |this, description| {
-                                        this.child(
-                                            Label::new(description.clone())
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(
-                            Button::new(
-                                ("sub-page".into(), sub_page_link.title.clone()),
-                                "Configure",
-                            )
-                            .aria_label(format!("Configure {}", sub_page_link.title))
-                            .tab_index(0_isize)
-                            .end_icon(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .style(ButtonStyle::OutlinedGhost)
-                            .size(ButtonSize::Medium)
-                            .on_click({
-                                let sub_page_link = sub_page_link.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    let header_text = this
-                                        .sub_page_stack
-                                        .last()
-                                        .map(|sub_page| sub_page.link.title.clone())
-                                        .or_else(|| {
-                                            this.current_page()
-                                                .items
-                                                .iter()
-                                                .take(item_index)
-                                                .rev()
-                                                .find_map(|item| {
-                                                    item.header_text().map(SharedString::new_static)
-                                                })
-                                        });
+                    SettingsSectionHeader::new(SharedString::new_static(header))
+                        .query(settings_window.highlight_query(cx)),
+                )
+                .into_any_element(),
+            SettingsPageItem::SettingItem(setting_item) => {
+                let (field, _) = render_setting_item_inner(setting_item, false, cx);
 
-                                    let Some(header) = header_text else {
-                                        unreachable!(
-                                            "All items always have a section header above them"
-                                        )
-                                    };
+                section_body().child(field).into_any_element()
+            }
+            SettingsPageItem::SubPageLink(sub_page_link) => {
+                let button = Button::new(
+                    ("sub-page".into(), sub_page_link.title.clone()),
+                    "Configure",
+                )
+                .aria_label(format!("Configure {}", sub_page_link.title))
+                .tab_index(0_isize)
+                .end_icon(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .style(ButtonStyle::OutlinedGhost)
+                .size(ButtonSize::Medium)
+                .on_click({
+                    let sub_page_link = sub_page_link.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        let header_text = this
+                            .sub_page_stack
+                            .last()
+                            .map(|sub_page| sub_page.link.title.clone())
+                            .or_else(|| {
+                                this.current_page()
+                                    .items
+                                    .iter()
+                                    .take(item_index)
+                                    .rev()
+                                    .find_map(|item| {
+                                        item.header_text().map(SharedString::new_static)
+                                    })
+                            });
 
-                                    this.push_sub_page(sub_page_link.clone(), header, window, cx)
-                                })
-                            }),
+                        let Some(header) = header_text else {
+                            unreachable!("All items always have a section header above them")
+                        };
+
+                        this.push_sub_page(sub_page_link.clone(), header, window, cx)
+                    })
+                });
+
+                section_body()
+                    .child(
+                        render_link_row(
+                            settings_window,
+                            sub_page_link.title.clone(),
+                            sub_page_link.description.clone(),
+                            button.into_any_element(),
+                            cx,
                         )
                         .child(render_settings_item_link(
                             sub_page_link.title.clone(),
@@ -1465,9 +1424,9 @@ impl SettingsPageItem {
                             settings_window,
                             cx,
                         )),
-                )
-                .when(bottom_border, |this| this.child(Divider::horizontal()))
-                .into_any_element(),
+                    )
+                    .into_any_element()
+            }
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: discriminant_setting_item,
                 pick_discriminant,
@@ -1479,109 +1438,154 @@ impl SettingsPageItem {
                     .1;
 
                 let (discriminant_element, rendered_ok) =
-                    render_setting_item_inner(discriminant_setting_item, true, false, cx);
-
-                let has_sub_fields =
-                    rendered_ok && discriminant.is_some_and(|d| !fields[d].is_empty());
+                    render_setting_item_inner(discriminant_setting_item, false, cx);
 
                 let mut content = v_flex()
                     .id("dynamic-item")
-                    .child(
-                        div()
-                            .group("setting-item")
-                            .px_8()
-                            .child(discriminant_element.when(has_sub_fields, |this| this.pb_4())),
-                    )
-                    .when(!has_sub_fields && bottom_border, |this| {
-                        this.child(h_flex().px_8().child(Divider::horizontal()))
-                    });
+                    .child(section_body().child(discriminant_element));
 
                 if rendered_ok {
                     let discriminant =
                         discriminant.expect("This should be Some if rendered_ok is true");
-                    let sub_fields = &fields[discriminant];
-                    let sub_field_count = sub_fields.len();
 
-                    for (index, field) in sub_fields.iter().enumerate() {
-                        let is_last_sub_field = index == sub_field_count - 1;
-                        let (raw_field, _) = render_setting_item_inner(field, false, true, cx);
+                    for field in &fields[discriminant] {
+                        let (raw_field, _) = render_setting_item_inner(field, true, cx);
 
                         content = content.child(
-                            raw_field
+                            section_body()
                                 .group("setting-sub-item")
-                                .mx_8()
-                                .p_4()
-                                .border_t_1()
-                                .when(is_last_sub_field, |this| this.border_b_1())
-                                .when(is_last_sub_field && extra_bottom_padding, |this| {
-                                    this.mb_8()
-                                })
-                                .border_dashed()
-                                .border_color(cx.theme().colors().border_variant)
-                                .bg(cx.theme().colors().element_background.opacity(0.2)),
+                                .pl(settings_px(SECTION_INSET + SECTION_INDENT))
+                                .child(raw_field),
                         );
                     }
                 }
 
-                return content.into_any_element();
+                content.into_any_element()
             }
-            SettingsPageItem::ActionLink(action_link) => v_flex()
-                .group("setting-item")
-                .px_8()
-                .child(
-                    h_flex()
-                        .id(action_link.title.clone())
-                        .w_full()
-                        .min_w_0()
-                        .justify_between()
-                        .map(apply_padding)
-                        .child(
-                            v_flex()
-                                .relative()
-                                .w_full()
-                                .max_w_1_2()
-                                .child(Label::new(action_link.title.clone()))
-                                .when_some(
-                                    action_link.description.as_ref(),
-                                    |this, description| {
-                                        this.child(
-                                            Label::new(description.clone())
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(
-                            Button::new(
-                                ("action-link".into(), action_link.title.clone()),
-                                action_link.button_text.clone(),
-                            )
-                            .tab_index(0_isize)
-                            .end_icon(
-                                Icon::new(IconName::ArrowUpRight)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .style(ButtonStyle::OutlinedGhost)
-                            .size(ButtonSize::Medium)
-                            .on_click({
-                                let on_click = action_link.on_click.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    on_click(this, window, cx);
-                                })
-                            }),
-                        ),
+            SettingsPageItem::ActionLink(action_link) => {
+                let button = Button::new(
+                    ("action-link".into(), action_link.title.clone()),
+                    action_link.button_text.clone(),
                 )
-                .when(bottom_border, |this| this.child(Divider::horizontal()))
-                .into_any_element(),
+                .tab_index(0_isize)
+                .end_icon(
+                    Icon::new(IconName::ArrowUpRight)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .style(ButtonStyle::OutlinedGhost)
+                .size(ButtonSize::Medium)
+                .on_click({
+                    let on_click = action_link.on_click.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        on_click(this, window, cx);
+                    })
+                });
+
+                section_body()
+                    .child(render_link_row(
+                        settings_window,
+                        action_link.title.clone(),
+                        action_link.description.clone(),
+                        button.into_any_element(),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
         }
     }
 }
 
+/// Distance from the pane's edge to a section title.
+const SECTION_INSET: f32 = 16.;
+/// How far a section's rows are indented below its title.
+const SECTION_INDENT: f32 = 22.;
+const LABEL_COLUMN_WIDTH: f32 = 220.;
+
+fn section_body() -> Div {
+    v_flex()
+        .group("setting-item")
+        .w_full()
+        .min_w_0()
+        .pl(settings_px(SECTION_INSET + SECTION_INDENT))
+        .pr(settings_px(SECTION_INSET))
+}
+
+enum RowLayout {
+    /// "Label:" followed by the control.
+    Field,
+    /// A checkbox followed by its label, which toggles it too.
+    Toggle(Option<Rc<dyn Fn(&mut Window, &mut App)>>),
+}
+
+/// The row's frame, tinted when its label matches the search.
+fn setting_row(id: impl Into<ElementId>, title: &str, query: &str, cx: &App) -> Stateful<Div> {
+    let matched = !match_ranges(title, query).is_empty();
+
+    h_flex()
+        .id(id.into())
+        .relative()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(settings_px(8.))
+        .py(settings_px(2.))
+        .px(settings_px(6.))
+        .mx(settings_px(-6.))
+        .rounded(px(4.))
+        .when(matched, |this| {
+            this.bg(cx.theme().status().warning.opacity(0.08))
+        })
+}
+
+fn row_label_column(label: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .w(settings_px(LABEL_COLUMN_WIDTH))
+        .max_w(relative(0.45))
+        .min_h(settings_px(28.))
+        .child(div().min_w_0().text_ui(cx).child(label))
+}
+
+fn row_hint(description: SharedString) -> Div {
+    div().w_full().pb(settings_px(2.)).child(
+        Label::new(description)
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .render_code_spans(),
+    )
+}
+
+/// A row that leads elsewhere instead of editing a value.
+fn render_link_row(
+    settings_window: &SettingsWindow,
+    title: SharedString,
+    description: Option<SharedString>,
+    button: AnyElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let query = settings_window.highlight_query(cx);
+
+    setting_row(title.clone(), &title, &query, cx)
+        .child(row_label_column(
+            highlighted_text(format!("{title}:"), &query, cx),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .items_start()
+                .child(h_flex().min_h(settings_px(28.)).child(button))
+                .when_some(description, |this, description| {
+                    this.child(row_hint(description))
+                }),
+        )
+}
+
 /// Shared layout for both JSON-backed and non-JSON-backed setting items.
 ///
-/// Renders title + description on the left, control on the right, with
+/// Renders the label, then the control with its description below, with
 /// optional reset button and copy-link icon.
 fn render_settings_item_layout(
     settings_window: &SettingsWindow,
@@ -1594,62 +1598,166 @@ fn render_settings_item_layout(
     sub_field: bool,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
+    render_setting_row(
+        settings_window,
+        title,
+        description,
+        control,
+        reset_fn,
+        modified_in,
+        json_path,
+        sub_field,
+        RowLayout::Field,
+        cx,
+    )
+}
+
+fn render_setting_row(
+    settings_window: &SettingsWindow,
+    title: &'static str,
+    description: &'static str,
+    control: AnyElement,
+    reset_fn: Option<Box<dyn Fn(&mut Window, &mut App)>>,
+    modified_in: Option<String>,
+    json_path: Option<&'static str>,
+    sub_field: bool,
+    layout: RowLayout,
+    cx: &mut Context<'_, SettingsWindow>,
+) -> Stateful<Div> {
+    let query = settings_window.highlight_query(cx);
+    // A value that differs from its default is drawn in the accent colour.
+    let modified = reset_fn.is_some();
+    let accent = cx.theme().colors().text_accent;
+
+    let reset_button = reset_fn.map(|reset_to_default| {
+        IconButton::new("reset-to-default-btn", IconName::Undo)
+            .icon_color(Color::Muted)
+            .icon_size(IconSize::Small)
+            .aria_label("Reset to Default")
+            .tooltip(Tooltip::text("Reset to Default"))
+            .on_click(move |_, window, cx| {
+                reset_to_default(window, cx);
+            })
+    });
+    let modified_in = modified_in.map(|modified_in| {
+        Label::new(format!("\u{2014}  Modified in {modified_in}"))
+            .color(Color::Muted)
+            .size(LabelSize::Small)
+    });
+    let link_id = SharedString::new_static(description);
+    let description = (!description.is_empty()).then(|| row_hint(link_id.clone()));
+
     // Note: the row itself is intentionally not exposed as a labeled group.
     // Each control names and describes itself (via the setting title and
     // description), so adding a group with the same label here would make
     // screen readers announce the setting name twice.
-    h_flex()
-        .id(title)
-        .min_w_0()
-        .justify_between()
-        .child(
+    let row = setting_row(title, title, &query, cx);
+    let row = match layout {
+        RowLayout::Field => row
+            .child(
+                row_label_column(highlighted_text(format!("{title}:"), &query, cx), cx)
+                    .when(modified, |this| this.text_color(accent)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_start()
+                    .child(
+                        h_flex()
+                            .max_w_full()
+                            .min_h(settings_px(28.))
+                            .flex_wrap()
+                            .gap(settings_px(8.))
+                            .child(control)
+                            .children(reset_button)
+                            .children(modified_in),
+                    )
+                    .children(description),
+            ),
+        RowLayout::Toggle(on_label_click) => row.child(
             v_flex()
-                .relative()
-                .w_full()
-                .max_w_2_3()
+                .flex_1()
                 .min_w_0()
+                .items_start()
                 .child(
                     h_flex()
-                        .w_full()
-                        .gap_1()
-                        .child(Label::new(SharedString::new_static(title)))
-                        .when_some(reset_fn, |this, reset_to_default| {
-                            this.child(
-                                IconButton::new("reset-to-default-btn", IconName::Undo)
-                                    .icon_color(Color::Muted)
-                                    .icon_size(IconSize::Small)
-                                    .aria_label("Reset to Default")
-                                    .tooltip(Tooltip::text("Reset to Default"))
-                                    .on_click(move |_, window, cx| {
-                                        reset_to_default(window, cx);
-                                    }),
-                            )
-                        })
-                        .when_some(modified_in, |this, modified_in| {
-                            this.child(
-                                Label::new(format!("\u{2014}  Modified in {modified_in}"))
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            )
-                        }),
+                        .max_w_full()
+                        .min_h(settings_px(28.))
+                        .gap(settings_px(8.))
+                        .child(control)
+                        .child(
+                            div()
+                                .id((title, 1_usize))
+                                .min_w_0()
+                                .text_ui(cx)
+                                .when(modified, |this| this.text_color(accent))
+                                .when_some(on_label_click, |this, on_label_click| {
+                                    this.cursor_pointer()
+                                        .on_click(move |_, window, cx| on_label_click(window, cx))
+                                })
+                                .child(highlighted_text(title, &query, cx)),
+                        )
+                        .children(reset_button)
+                        .children(modified_in),
                 )
-                .child(
-                    Label::new(SharedString::new_static(description))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .render_code_spans(),
+                .children(
+                    description
+                        // Lines the hint up with the label, past the checkbox and its gap.
+                        .map(|description| description.pl(settings_px(24.))),
                 ),
-        )
-        .child(control)
-        .when(settings_window.sub_page_stack.is_empty(), |this| {
-            this.child(render_settings_item_link(
-                description,
-                json_path,
-                sub_field,
-                settings_window,
-                cx,
-            ))
-        })
+        ),
+    };
+
+    row.when(settings_window.sub_page_stack.is_empty(), |this| {
+        this.child(render_settings_item_link(
+            link_id,
+            json_path,
+            sub_field,
+            settings_window,
+            cx,
+        ))
+    })
+}
+
+fn toggle_setting<B: From<bool> + Copy + 'static>(
+    field: SettingField<B>,
+    file: SettingsUiFile,
+    value: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    telemetry::event!("Settings Change", setting = field.json_path, type = file.setting_type());
+
+    update_settings_file(file, field.json_path, window, cx, move |settings, app| {
+        (field.write)(settings, Some(value.into()), app);
+    })
+    .log_err(); // todo(settings_ui) don't log err
+}
+
+/// What clicking a checkbox's label does, if `setting_item` is a checkbox of type `B`.
+fn toggle_layout<B>(
+    setting_item: &SettingItem,
+    file: &SettingsUiFile,
+    cx: &App,
+) -> Option<RowLayout>
+where
+    B: Into<bool> + From<bool> + Copy + PartialEq + Send + Sync + 'static,
+{
+    let field = *setting_item
+        .field
+        .as_any()
+        .downcast_ref::<SettingField<B>>()?;
+    let current = get_current_value(SettingsStore::global(cx), file, &field, cx);
+    let on_label_click = current.filter(|current| !current.disabled).map(|current| {
+        let checked: bool = (*current.value).into();
+        let file = file.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            toggle_setting(field, file.clone(), !checked, window, cx)
+        }) as Rc<dyn Fn(&mut Window, &mut App)>
+    });
+
+    Some(RowLayout::Toggle(on_label_click))
 }
 
 fn render_settings_item(
@@ -1674,6 +1782,10 @@ fn render_settings_item(
     let modified_in = file_set_in
         .filter(|f| f != &file)
         .and_then(|f| settings_window.display_name(&f));
+
+    let layout = toggle_layout::<bool>(setting_item, &file, cx)
+        .or_else(|| toggle_layout::<settings::SaturatingBool>(setting_item, &file, cx))
+        .unwrap_or(RowLayout::Field);
 
     let control = if setting_item.field.is_overridden_by_organization(cx) {
         h_flex()
@@ -1704,7 +1816,7 @@ fn render_settings_item(
         control
     };
 
-    render_settings_item_layout(
+    render_setting_row(
         settings_window,
         setting_item.title,
         setting_item.description,
@@ -1713,6 +1825,7 @@ fn render_settings_item(
         modified_in,
         setting_item.field.json_path(),
         sub_field,
+        layout,
         cx,
     )
 }
@@ -1735,14 +1848,13 @@ fn render_settings_item_link(
 
     div()
         .absolute()
-        .top(rems_from_px(18_f32))
+        .top(settings_px(4.))
+        .left(settings_px(-18.))
         .map(|this| {
             if sub_field {
                 this.visible_on_hover("setting-sub-item")
-                    .left(rems_from_px(-8.5_f32))
             } else {
                 this.visible_on_hover("setting-item")
-                    .left(rems_from_px(-22.0_f32))
             }
         })
         .child(
@@ -1971,11 +2083,7 @@ impl SettingsWindow {
         .detach();
 
         let current_file = SettingsUiFile::User;
-        let search_bar = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search settings…", window, cx);
-            editor
-        });
+        let search_bar = cx.new(|cx| Editor::single_line(window, cx));
         cx.subscribe(&search_bar, |this, _, event: &EditorEvent, cx| {
             let EditorEvent::Edited { transaction_id: _ } = event else {
                 return;
@@ -2936,9 +3044,28 @@ impl SettingsWindow {
     }
 
     fn open_best_matching_nav_page(&mut self, query_words: &[&str]) {
-        let mut entries = self.visible_navbar_entries().peekable();
-        let first_entry = entries.peek().map(|(index, _)| (0, *index));
-        let best_match = entries
+        let query = query_words.join(" ");
+        // A page named like the query wins over pages that only mention it.
+        let titled_page = self
+            .visible_navbar_entries()
+            .enumerate()
+            .filter_map(|(logical_index, (index, entry))| {
+                let title = entry.title.to_lowercase();
+                (entry.is_root && title.starts_with(&query)).then_some((
+                    title != query,
+                    logical_index,
+                    index,
+                ))
+            })
+            .min()
+            .map(|(_, logical_index, index)| (logical_index, index));
+        let first_page = self
+            .visible_navbar_entries()
+            .enumerate()
+            .find(|(_, (_, entry))| entry.is_root)
+            .map(|(logical_index, (index, _))| (logical_index, index));
+        let best_match = self
+            .visible_navbar_entries()
             .enumerate()
             .filter(|(_, (_, entry))| !entry.is_root && !entry.is_category)
             .map(|(logical_index, (index, entry))| {
@@ -2956,7 +3083,8 @@ impl SettingsWindow {
             .filter(|(_, _, count)| *count > 0)
             .max_by_key(|(_, _, count)| *count)
             .map(|(logical_index, index, _)| (logical_index, index));
-        if let Some((logical_index, navbar_entry_index)) = best_match.or(first_entry) {
+        if let Some((logical_index, navbar_entry_index)) = titled_page.or(best_match).or(first_page)
+        {
             self.open_navbar_entry_page(navbar_entry_index);
             self.navbar_scroll_handle
                 .scroll_to_item(logical_index + 1, gpui::ScrollStrategy::Top);
@@ -3291,16 +3419,22 @@ impl SettingsWindow {
             .aria_value(a11y_value)
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
-            .py_1()
-            .pl_1p5()
-            .pr_0p5()
-            .h_7()
-            .mb_3()
-            .gap_1p5()
-            .rounded_sm()
-            .bg(cx.theme().colors().editor_background)
+            .flex_none()
+            .h(settings_px(28.))
+            .mt(settings_px(7.))
+            .mx(settings_px(8.))
+            .mb(settings_px(9.))
+            .pl(settings_px(8.))
+            .pr(settings_px(4.))
+            .gap(settings_px(6.))
+            .rounded(px(4.))
+            .bg(cx.theme().colors().element_background)
             .border_1()
-            .border_color(cx.theme().colors().border)
+            .border_color(if self.search_bar.focus_handle(cx).is_focused(window) {
+                cx.theme().colors().border_focused
+            } else {
+                cx.theme().colors().border
+            })
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(self.search_bar.clone())
             .when(has_query, |this| {
@@ -3322,20 +3456,6 @@ impl SettingsWindow {
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement {
         let visible_count = self.visible_navbar_entries().count();
-
-        let focus_keybind_label = if self
-            .navbar_focus_handle
-            .read(cx)
-            .handle
-            .contains_focused(window, cx)
-            || self
-                .visible_navbar_entries()
-                .any(|(_, entry)| entry.focus_handle.is_focused(window))
-        {
-            "Focus Content"
-        } else {
-            "Focus Navbar"
-        };
 
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("NavigationMenu");
@@ -3463,14 +3583,33 @@ impl SettingsWindow {
                     cx,
                 );
             }))
+            // The search field is focused while typing, so these reach the tree from there.
+            .capture_action(cx.listener(|this, _: &EditorCancel, window, cx| {
+                if this.search_bar.focus_handle(cx).is_focused(window)
+                    && !this.search_bar.read(cx).is_empty(cx)
+                {
+                    this.clear_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.search_bar.focus_handle(cx).is_focused(window) {
+                    this.select_adjacent_nav_entry(true, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.search_bar.focus_handle(cx).is_focused(window) {
+                    this.select_adjacent_nav_entry(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w(SIDEBAR_WIDTH)
             .h_full()
-            .p_2p5()
-            .when(cfg!(target_os = "macos"), |this| this.pt_10())
             .flex_none()
+            .pb(settings_px(6.))
             .border_r_1()
-            .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().panel_background)
+            .border_color(cx.theme().colors().border_variant)
             .child(self.render_search(window, cx))
             .child(
                 v_flex()
@@ -3482,104 +3621,131 @@ impl SettingsWindow {
                     .track_focus(&self.navbar_focus_handle.focus_handle(cx))
                     .tab_group()
                     .tab_index(NAVBAR_GROUP_TAB_INDEX)
-                    .child(
-                        uniform_list(
-                            "settings-ui-nav-bar",
-                            visible_count + 1,
-                            cx.processor(move |this, range: Range<usize>, _, cx| {
-                                this.visible_navbar_entries()
-                                    .skip(range.start.saturating_sub(1))
-                                    .take(range.len())
-                                    .map(|(entry_index, entry)| {
-                                        div().when(entry.depth > 0, |this| this.pl_3()).child(TreeViewItem::new(
-                                            ("settings-ui-navbar-entry", entry_index),
-                                            entry.title,
-                                        )
-                                        .track_focus(&entry.focus_handle)
-                                        .root_item(entry.is_root || entry.is_category)
-                                        .toggle_state(this.is_navbar_entry_selected(entry_index))
-                                        .when(entry.is_root || entry.is_category, |item| {
-                                            item.expanded(entry.expanded || this.has_query)
-                                                .on_toggle(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.toggle_and_focus_navbar_entry(
-                                                            entry_index,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
+                    .map(|this| {
+                        if visible_count == 0 {
+                            return this.child(
+                                div()
+                                    .px(settings_px(12.))
+                                    .py(settings_px(8.))
+                                    .child(Label::new("No matches").color(Color::Muted)),
+                            );
+                        }
+                        this.child(
+                            uniform_list(
+                                "settings-ui-nav-bar",
+                                visible_count + 1,
+                                cx.processor(move |this, range: Range<usize>, _, cx| {
+                                    let query = this.highlight_query(cx);
+                                    this.visible_navbar_entries()
+                                        .skip(range.start.saturating_sub(1))
+                                        .take(range.len())
+                                        .map(|(entry_index, _)| {
+                                            this.render_nav_entry(entry_index, &query, cx)
                                         })
-                                        .on_click({
-                                            let category = this.pages[entry.page_index].title;
-                                            let subcategory =
-                                                (!entry.is_root).then_some(entry.title);
-                                            let is_category = entry.is_category;
-
-                                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                                if is_category {
-                                                    this.toggle_and_focus_navbar_entry(
-                                                        entry_index,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    return;
-                                                }
-                                                if this.toggle_navbar_entry_on_double_click(
-                                                        entry_index,
-                                                        event,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                {
-                                                    return;
-                                                }
-
-                                                telemetry::event!(
-                                                    "Settings Navigation Clicked",
-                                                    category = category,
-                                                    subcategory = subcategory
-                                                );
-
-                                                this.open_and_scroll_to_navbar_entry(
-                                                    entry_index,
-                                                    None,
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                        }))
-                                    })
-                                    .collect()
-                            }),
+                                        .collect()
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&self.navbar_scroll_handle),
                         )
-                        .size_full()
-                        .track_scroll(&self.navbar_scroll_handle),
-                    )
-                    .vertical_scrollbar_for(&self.navbar_scroll_handle, window, cx),
+                        .vertical_scrollbar_for(
+                            &self.navbar_scroll_handle,
+                            window,
+                            cx,
+                        )
+                    }),
+            )
+    }
+
+    fn render_nav_entry(
+        &self,
+        entry_index: usize,
+        query: &str,
+        cx: &mut Context<SettingsWindow>,
+    ) -> AnyElement {
+        let entry = &self.navbar_entries[entry_index];
+        let selected = self.is_navbar_entry_selected(entry_index);
+        let expanded = entry.expanded || self.has_query;
+        let has_children = self
+            .navbar_entries
+            .get(entry_index + 1)
+            .is_some_and(|next| next.depth > entry.depth);
+        let category = self.pages[entry.page_index].title;
+        let subcategory = entry.item_index.map(|_| entry.title);
+        let is_category = entry.is_category;
+        let colors = cx.theme().colors();
+
+        h_flex()
+            .id(("settings-ui-navbar-entry", entry_index))
+            .role(Role::TreeItem)
+            .aria_label(entry.title)
+            .aria_selected(selected)
+            .aria_level(entry.depth + 1)
+            .when(has_children, |this| this.aria_expanded(expanded))
+            .w_full()
+            .h(settings_px(24.))
+            .pl(settings_px(10. + 16. * entry.depth as f32))
+            .pr(settings_px(2.))
+            .gap(settings_px(4.))
+            .border_1()
+            .border_color(colors.border_transparent)
+            .focus_visible(|style| style.border_color(colors.border_focused))
+            .map(|this| {
+                if selected {
+                    this.bg(colors.ghost_element_selected)
+                } else {
+                    this.hover(|style| style.bg(colors.ghost_element_hover))
+                }
+            })
+            .track_focus(&entry.focus_handle)
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if is_category {
+                        this.toggle_and_focus_navbar_entry(entry_index, window, cx);
+                        return;
+                    }
+                    if this.toggle_navbar_entry_on_double_click(entry_index, event, window, cx) {
+                        return;
+                    }
+
+                    telemetry::event!(
+                        "Settings Navigation Clicked",
+                        category = category,
+                        subcategory = subcategory
+                    );
+
+                    this.open_and_scroll_to_navbar_entry(entry_index, None, true, window, cx);
+                }),
             )
             .child(
                 h_flex()
-                    .w_full()
-                    .h_8()
-                    .p_2()
-                    .pb_0p5()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        KeybindingHint::new(
-                            KeyBinding::for_action_in(
-                                &ToggleFocusNav,
-                                &self.navbar_focus_handle.focus_handle(cx),
-                                cx,
-                            ),
-                            cx.theme().colors().surface_background.opacity(0.5),
+                    .flex_none()
+                    .w(settings_px(16.))
+                    .justify_center()
+                    .when(has_children, |this| {
+                        this.child(
+                            Disclosure::new(("toggle", entry_index), expanded)
+                                .opened_icon(IconName::ChevronDown)
+                                .closed_icon(IconName::ChevronRight)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_and_focus_navbar_entry(entry_index, window, cx);
+                                })),
                         )
-                        .suffix(focus_keybind_label),
-                    ),
+                    }),
             )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_ui(cx)
+                    .when(entry.depth == 0, |this| {
+                        this.font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(highlighted_text(entry.title, query, cx)),
+            )
+            .into_any_element()
     }
 
     fn open_and_scroll_to_navbar_entry(
@@ -3602,7 +3768,6 @@ impl SettingsWindow {
                 scroll_handle.set_offset(point(px(0.), px(0.)));
             }
 
-            // A category has no items of its own to focus.
             if focus_content && !self.navbar_entries[navbar_entry_index].is_category {
                 let Some(first_item_index) =
                     self.visible_page_items().next().map(|(index, _)| index)
@@ -3700,6 +3865,48 @@ impl SettingsWindow {
                 entry.expanded = true;
                 depth = entry.depth;
             }
+        }
+    }
+
+    /// Moves the tree selection while the focus stays in the search field.
+    fn select_adjacent_nav_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let visible = self
+            .visible_navbar_entries()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let position = visible.iter().position(|&index| index == self.navbar_entry);
+        let next_position = match position {
+            Some(position) if forward => position + 1,
+            Some(position) => position.saturating_sub(1),
+            None => 0,
+        };
+        let Some(&next) = visible.get(next_position) else {
+            return;
+        };
+        self.open_navbar_entry_page(next);
+        match self.navbar_entries[next].item_index {
+            Some(item_index) => {
+                let position = self
+                    .visible_page_items()
+                    .position(|(index, _)| index == item_index)
+                    .unwrap_or(0);
+                self.list_state.scroll_to(gpui::ListOffset {
+                    item_ix: position + 1,
+                    offset_in_item: px(0.),
+                });
+            }
+            None => self.list_state.scroll_to(gpui::ListOffset::default()),
+        }
+        self.navbar_scroll_handle
+            .scroll_to_item(next_position, gpui::ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn highlight_query(&self, cx: &App) -> String {
+        if self.has_query {
+            self.search_bar.read(cx).text(cx)
+        } else {
+            String::new()
         }
     }
 
@@ -3892,49 +4099,19 @@ impl SettingsWindow {
         if has_no_results {
             page_content = page_content.child(self.render_no_results(cx))
         } else {
-            let last_non_header_index = self
-                .visible_page_items()
-                .filter_map(|(index, item)| {
-                    (!matches!(item, SettingsPageItem::SectionHeader(_))).then_some(index)
-                })
-                .last();
-
-            let root_nav_label = self
-                .navbar_entries
-                .iter()
-                .find(|entry| entry.is_root && entry.page_index == self.current_page_index())
-                .map(|entry| entry.title);
-
             let render_item = cx.processor(move |settings_window, index, window, cx| {
+                // Row 0 is the content's top inset.
                 if index == 0 {
-                    return div()
-                        .px_8()
-                        .when(settings_window.sub_page_stack.is_empty(), |element| {
-                            element.when_some(root_nav_label, |element, title| {
-                                element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
-                            })
-                        })
-                        .into_any_element();
+                    return div().h(settings_px(11.)).into_any_element();
                 }
 
-                let mut visible_items = settings_window.visible_page_items();
-                let Some((actual_item_index, item)) = visible_items.nth(index - 1) else {
+                let Some((actual_item_index, item)) =
+                    settings_window.visible_page_items().nth(index - 1)
+                else {
                     return div()
                         .h(settings_window.bottom_spacer_height)
                         .into_any_element();
                 };
-
-                let next_is_header = visible_items
-                    .next()
-                    .map(|(_, item)| matches!(item, SettingsPageItem::SectionHeader(_)))
-                    .unwrap_or(false);
-
-                let is_last = Some(actual_item_index) == last_non_header_index;
-                let is_last_in_section = next_is_header || is_last;
-
-                let bottom_border = !is_last_in_section;
-                let extra_bottom_padding = is_last_in_section;
 
                 let item_focus_handle = settings_window.content_handles[current_page_index]
                     [actual_item_index]
@@ -3945,14 +4122,7 @@ impl SettingsWindow {
                     .track_focus(&item_focus_handle)
                     .w_full()
                     .min_w_0()
-                    .child(item.render(
-                        settings_window,
-                        actual_item_index,
-                        bottom_border,
-                        extra_bottom_padding,
-                        window,
-                        cx,
-                    ))
+                    .child(item.render(settings_window, actual_item_index, index == 1, window, cx))
                     .into_any_element()
             });
 
@@ -4014,29 +4184,31 @@ impl SettingsWindow {
             .id("settings-ui-page")
             .size_full()
             .overflow_y_scroll()
+            .pt(settings_px(11.))
             .track_scroll(scroll_handle);
-        self.render_sub_page_items_in(page_content, items, false, window, cx)
+        self.render_sub_page_items_in(page_content, items, window, cx)
     }
 
     fn render_sub_page_items_section<'a, Items>(
         &self,
         items: Items,
-        is_inline_section: bool,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement
     where
         Items: Iterator<Item = (usize, &'a SettingsPageItem)>,
     {
-        let page_content = v_flex().id("settings-ui-sub-page-section").size_full();
-        self.render_sub_page_items_in(page_content, items, is_inline_section, window, cx)
+        // These rows sit inside a page that is already padded.
+        let page_content = v_flex()
+            .id("settings-ui-sub-page-section")
+            .mx(settings_px(-SECTION_INSET));
+        self.render_sub_page_items_in(page_content, items, window, cx)
     }
 
     fn render_sub_page_items_in<'a, Items>(
         &self,
         page_content: Stateful<Div>,
         items: Items,
-        is_inline_section: bool,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement
@@ -4052,50 +4224,15 @@ impl SettingsWindow {
         if has_no_results {
             page_content.child(self.render_no_results(cx))
         } else {
-            let last_non_header_index = items
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, (_, item))| !matches!(item, SettingsPageItem::SectionHeader(_)))
-                .map(|(index, _)| index);
-
-            let root_nav_label = self
-                .navbar_entries
-                .iter()
-                .find(|entry| entry.is_root && entry.page_index == self.current_page_index())
-                .map(|entry| entry.title);
-
-            page_content
-                .when(self.sub_page_stack.is_empty(), |this| {
-                    this.when_some(root_nav_label, |this, title| {
-                        this.child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
-                    })
-                })
-                .children(items.iter().copied().enumerate().map(
-                    |(index, (actual_item_index, item))| {
-                        let is_last_item = Some(index) == last_non_header_index;
-                        let next_is_header = items.get(index + 1).is_some_and(|(_, next_item)| {
-                            matches!(next_item, SettingsPageItem::SectionHeader(_))
-                        });
-                        let bottom_border = !is_inline_section && !next_is_header && !is_last_item;
-
-                        let extra_bottom_padding =
-                            !is_inline_section && (next_is_header || is_last_item);
-
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .id(("settings-page-item", actual_item_index))
-                            .child(item.render(
-                                self,
-                                actual_item_index,
-                                bottom_border,
-                                extra_bottom_padding,
-                                window,
-                                cx,
-                            ))
-                    },
-                ))
+            page_content.children(items.iter().copied().enumerate().map(
+                |(index, (actual_item_index, item))| {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .id(("settings-page-item", actual_item_index))
+                        .child(item.render(self, actual_item_index, index == 0, window, cx))
+                },
+            ))
         }
     }
 
@@ -4104,41 +4241,56 @@ impl SettingsWindow {
             return gpui::Empty.into_any_element();
         };
         let category_index = self.navbar_entry;
+        let colors = cx.theme().colors();
+        let link = colors.text_accent;
+        let link_hover = colors.link_text_hover;
 
         v_flex()
             .id("settings-category-landing")
             .size_full()
-            .gap_3()
-            .px_6()
-            .pt_4()
-            .child(Label::new(category.title).size(LabelSize::Large))
-            .child(Label::new(category_description(category.title)).color(Color::Muted))
+            .overflow_y_scroll()
+            .px(settings_px(SECTION_INSET))
+            .pt(settings_px(19.))
+            .text_ui(cx)
+            .child(
+                div()
+                    .max_w(settings_px(720.))
+                    .mb(settings_px(14.))
+                    .child(category_description(category.title)),
+            )
             .child(
                 v_flex()
-                    .pl_4()
-                    .gap_1()
-                    .children(category.category_pages.iter().copied().map(|page_index| {
-                        Button::new(
-                            ("settings-category-link", page_index),
-                            self.pages[page_index].title,
-                        )
-                        .color(Color::Accent)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.navbar_entries[category_index].expanded = true;
-                                let Some(page_entry) =
-                                    this.navbar_entries.iter().position(|entry| {
-                                        entry.is_root && entry.page_index == page_index
-                                    })
-                                else {
-                                    return;
-                                };
-                                this.open_and_scroll_to_navbar_entry(
-                                    page_entry, None, true, window, cx,
-                                );
-                            },
-                        ))
-                    })),
+                    .pl(settings_px(32.))
+                    .gap(px(2.))
+                    .items_start()
+                    .children(
+                        category
+                            .category_pages
+                            .iter()
+                            .copied()
+                            .filter_map(|page_index| {
+                                let page_entry = self.navbar_entries.iter().position(|entry| {
+                                    entry.is_root && entry.page_index == page_index
+                                })?;
+                                Some(
+                                    div()
+                                        .id(("settings-category-link", page_index))
+                                        .role(Role::Link)
+                                        .h(settings_px(20.))
+                                        .tab_index(0)
+                                        .cursor_pointer()
+                                        .text_color(link)
+                                        .hover(|style| style.underline().text_color(link_hover))
+                                        .child(self.navbar_entries[page_entry].title)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.navbar_entries[category_index].expanded = true;
+                                            this.open_and_scroll_to_navbar_entry(
+                                                page_entry, None, true, window, cx,
+                                            );
+                                        })),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -5414,7 +5566,7 @@ fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
         .into_any_element()
 }
 
-fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
+fn render_toggle_button<B: Into<bool> + From<bool> + Copy + 'static>(
     field: SettingField<B>,
     file: SettingsUiFile,
     _metadata: Option<&SettingsFieldMetadata>,
@@ -5428,30 +5580,13 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
         .map(|current_value| (*current_value.value, current_value.disabled))
         .unwrap_or((false.into(), false));
 
-    let toggle_state = if value.into() {
-        ToggleState::Selected
-    } else {
-        ToggleState::Unselected
-    };
-
-    Switch::new("toggle_button", toggle_state)
-        .tab_index(0_isize)
+    SettingsCheckbox::new("toggle_button", value.into())
         .aria_label(title)
         .when(!description.is_empty(), |this| {
             this.aria_description(description)
         })
         .disabled(disabled)
-        .on_click({
-            move |state, window, cx| {
-                telemetry::event!("Settings Change", setting = field.json_path, type = file.setting_type());
-
-                let state = *state == ui::ToggleState::Selected;
-                update_settings_file(file.clone(), field.json_path, window, cx, move |settings, app| {
-                    (field.write)(settings, Some(state.into()), app);
-                })
-                .log_err(); // todo(settings_ui) don't log err
-            }
-        })
+        .on_change(move |value, window, cx| toggle_setting(field, file.clone(), value, window, cx))
         .into_any_element()
 }
 
@@ -5839,56 +5974,6 @@ pub mod test {
         }
     }
 
-    #[gpui::test]
-    fn selecting_a_group_opens_its_page(cx: &mut gpui::TestAppContext) {
-        let (settings_window, cx) = cx.add_window_view(|window, cx| {
-            register_settings(cx);
-            let mut settings_window = SettingsWindow::test(window, cx);
-            settings_window.pages[0].title = "General";
-            settings_window.pages[0].items =
-                vec![SettingsPageItem::SectionHeader("First")].into_boxed_slice();
-            settings_window.build_filter_table();
-            settings_window.build_navbar(true, cx);
-            settings_window.build_content_handles(window, cx);
-            settings_window
-        });
-
-        settings_window.update_in(cx, |settings_window, window, cx| {
-            assert!(settings_window.navbar_entries[0].is_category);
-            settings_window.open_and_scroll_to_navbar_entry(0, None, false, window, cx);
-            settings_window.open_and_scroll_to_navbar_entry(0, None, true, window, cx);
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn descriptions_name_this_product(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            register_settings(cx);
-            let app_state = AppState::test(cx);
-            AppState::set_global(app_state, cx);
-            let product_name = page_data::product_name(cx);
-            let descriptions = page_data::settings_data(cx)
-                .iter()
-                .flat_map(|page| page.items.iter())
-                .filter_map(|item| match item {
-                    SettingsPageItem::SettingItem(item) => Some(item.description),
-                    SettingsPageItem::DynamicItem(item) => Some(item.discriminant.description),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-
-            assert!(descriptions.iter().all(|text| !text.contains("{product}")));
-            assert!(
-                descriptions.contains(
-                    &"Whether to disable all AI features in {product}."
-                        .replace("{product}", product_name)
-                        .as_str()
-                )
-            );
-        });
-    }
-
     /// A window holding the real pages under the real navigation tree.
     fn full_settings_window(
         window: &mut Window,
@@ -5923,14 +6008,6 @@ pub mod test {
             }
             SettingsPageItem::ActionLink(link) => vec![link.title.as_ref()],
         }
-    }
-
-    fn entry_titled(settings_window: &SettingsWindow, title: &str) -> usize {
-        settings_window
-            .navbar_entries
-            .iter()
-            .position(|entry| entry.title == title && (entry.is_root || entry.is_category))
-            .unwrap_or_else(|| panic!("no navigation entry titled {title}"))
     }
 
     #[gpui::test]
@@ -6017,6 +6094,155 @@ pub mod test {
             ] {
                 assert!(settings_window.page_entry_named(name).is_some(), "{name}");
             }
+        });
+    }
+
+    #[gpui::test]
+    fn search_selects_the_page_named_like_the_query(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            full_settings_window(window, cx)
+        });
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            settings_window.search_bar.update(cx, |editor, cx| {
+                editor.set_text("font", window, cx);
+            });
+            settings_window.update_matches(cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            let page = settings_window.root_entry_containing(settings_window.navbar_entry);
+            assert_eq!(settings_window.navbar_entries[page].title, "Font");
+            assert_eq!(settings_window.highlight_query(cx), "font");
+
+            settings_window.clear_search(window, cx);
+            settings_window.update_matches(cx);
+            assert_eq!(settings_window.highlight_query(cx), "");
+            assert!(settings_window.is_nav_entry_visible(settings_window.navbar_entry));
+        });
+    }
+
+    #[gpui::test]
+    fn selecting_a_group_opens_its_page(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            let mut settings_window = SettingsWindow::test(window, cx);
+            settings_window.pages[0].title = "General";
+            settings_window.pages[0].items =
+                vec![SettingsPageItem::SectionHeader("First")].into_boxed_slice();
+            settings_window.build_filter_table();
+            settings_window.build_navbar(true, cx);
+            settings_window.build_content_handles(window, cx);
+            settings_window
+        });
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            assert!(settings_window.navbar_entries[0].is_category);
+            settings_window.open_and_scroll_to_navbar_entry(0, None, false, window, cx);
+            settings_window.open_and_scroll_to_navbar_entry(0, None, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn every_page_renders(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            init_renderers(cx);
+            full_settings_window(window, cx)
+        });
+        let entries = settings_window.read_with(cx, |settings_window, _| {
+            (0..settings_window.navbar_entries.len())
+                .filter(|&index| settings_window.navbar_entries[index].item_index.is_none())
+                .collect::<Vec<_>>()
+        });
+
+        for entry in entries {
+            settings_window.update_in(cx, |settings_window, window, cx| {
+                settings_window.open_and_scroll_to_navbar_entry(entry, None, false, window, cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn arrows_and_escape_work_from_the_search_field(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            let settings_window = full_settings_window(window, cx);
+            settings_window
+                .search_bar
+                .focus_handle(cx)
+                .focus(window, cx);
+            settings_window
+        });
+        cx.run_until_parked();
+        let first_entry =
+            settings_window.read_with(cx, |settings_window, _| settings_window.navbar_entry);
+
+        cx.dispatch_action(MoveDown);
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            assert!(settings_window.navbar_entry > first_entry);
+            assert!(
+                settings_window
+                    .search_bar
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.dispatch_action(MoveUp);
+        settings_window.read_with(cx, |settings_window, _| {
+            assert_eq!(settings_window.navbar_entry, first_entry);
+        });
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            settings_window.search_bar.update(cx, |editor, cx| {
+                editor.set_text("font", window, cx);
+            });
+        });
+        cx.dispatch_action(EditorCancel);
+        settings_window.read_with(cx, |settings_window, cx| {
+            assert!(settings_window.search_bar.read(cx).is_empty(cx));
+        });
+    }
+
+    #[test]
+    fn search_marks_every_term() {
+        assert_eq!(match_ranges("Buffer Font Size", "font si"), [7..11, 12..14]);
+        assert_eq!(match_ranges("Font", "fo ont"), [0..4]);
+        assert!(match_ranges("Font", "#buffer_font_size").is_empty());
+        assert!(match_ranges("Font", "").is_empty());
+    }
+
+    #[gpui::test]
+    fn descriptions_name_this_product(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            register_settings(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+            let product_name = page_data::product_name(cx);
+            let descriptions = page_data::settings_data(cx)
+                .iter()
+                .flat_map(|page| page.items.iter())
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => Some(item.description),
+                    SettingsPageItem::DynamicItem(item) => Some(item.discriminant.description),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+
+            assert!(descriptions.iter().all(|text| !text.contains("{product}")));
+            assert!(
+                descriptions.contains(
+                    &"Whether to disable all AI features in {product}."
+                        .replace("{product}", product_name)
+                        .as_str()
+                )
+            );
         });
     }
 

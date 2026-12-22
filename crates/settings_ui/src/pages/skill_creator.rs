@@ -840,7 +840,7 @@ impl SkillCreatorPage {
         v_flex()
             .w_full()
             .py_2p5()
-            .px_8()
+            .px_4()
             .border_t_1()
             .border_color(cx.theme().colors().border_variant.opacity(0.4))
             .when(self.save_error.is_some(), |this| {
@@ -944,7 +944,7 @@ impl Render for SkillCreatorPage {
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .gap_4()
-                            .px_8()
+                            .px_4()
                             .py_4()
                             .child(self.render_url_import(cx))
                             .child(Divider::horizontal().flex_shrink_0().flex_grow_1())

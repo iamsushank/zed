@@ -53,7 +53,7 @@ pub(crate) fn render_sandbox_settings_page(
         .id("sandbox-settings-page")
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .gap_6()
         .overflow_y_scroll()

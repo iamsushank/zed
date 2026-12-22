@@ -52,7 +52,7 @@ pub(crate) fn render_mcp_servers_page(
         .child(
             v_flex()
                 .w_full()
-                .px_8()
+                .px_4()
                 .gap_2()
                 .child(
                     v_flex().child(Label::new("Configured Servers")).child(
@@ -88,7 +88,7 @@ fn render_context_server_timeout(
         files: USER | PROJECT,
     });
 
-    item.render(settings_window, 0, false, false, window, cx)
+    item.render(settings_window, 0, false, window, cx)
 }
 
 fn get_context_server_store(
@@ -977,7 +977,7 @@ fn render_mcp_server_form_page(
         .id("mcp-server-form-page")
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
