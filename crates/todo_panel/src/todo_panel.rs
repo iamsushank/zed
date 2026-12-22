@@ -1126,39 +1126,57 @@ impl TodoPanel {
         }
 
         let item_indent = indent_level + 1;
+        let indent_px = px(item_indent as f32 * 12.);
         for (item_index, item) in file_group.items.iter().enumerate() {
             let item_for_click = item.clone();
             let keyword_color = item.kind.color().color(cx);
             let location = format!("{}:{}", item.row + 1, item.column + 1);
             elements.push(
-                ListItem::new(("todo-item", index_prefix * 10_000 + item_index))
-                    .inset(true)
-                    .spacing(ListItemSpacing::Dense)
-                    .indent_level(item_indent)
+                h_flex()
+                    .id(("todo-item", index_prefix * 10_000 + item_index))
+                    .w_full()
+                    .min_w_0()
+                    .pl(indent_px + px(4.))
+                    .pr_2()
+                    .py_0p5()
+                    .gap_2()
+                    .rounded_sm()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                    .active(|style| style.bg(cx.theme().colors().ghost_element_active))
                     .child(
                         h_flex()
-                            .w_full()
-                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
                             .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(keyword_color)
-                                            .child(item.keyword.clone()),
-                                    )
-                                    .when(!item.rest_text.is_empty(), |this| {
-                                        this.child(Label::new(item.rest_text.clone()).truncate())
-                                    }),
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(keyword_color)
+                                    .child(item.keyword.clone()),
                             )
+                            .when(!item.rest_text.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "todo-item-text".to_string())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_color(cx.theme().colors().text)
+                                        .child(item.rest_text.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "todo-item-location".to_string())
+                            .flex_none()
                             .child(
                                 Label::new(location)
-                                    .flex_none()
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             ),
@@ -1281,6 +1299,7 @@ impl Render for TodoPanel {
 
         h_flex()
             .id("todo-panel")
+            .debug_selector(|| "todo-panel-root".to_string())
             .key_context("TodoPanel")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -1310,7 +1329,10 @@ impl Render for TodoPanel {
                         v_flex()
                             .id("todo-panel-list")
                             .flex_1()
+                            .w_full()
+                            .min_w_0()
                             .min_h_0()
+                            .overflow_x_hidden()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .when(tree_rows.is_empty(), |this| {
@@ -1842,5 +1864,58 @@ mod tests {
             panel.toggle_group_by_directory(cx);
             assert!(!panel.group_by_directory());
         });
+    }
+
+    #[gpui::test]
+    async fn test_location_stays_within_narrow_panel_bounds(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let root = path!("/project");
+        let long_comment = "this is a very long todo comment that must be truncated with an ellipsis instead of pushing the line and column label past the right edge of the panel";
+        fs.insert_tree(
+            root,
+            json!({
+                "src": {
+                    "main.rs": format!("// TODO {long_comment}\n"),
+                },
+            }),
+        )
+        .await;
+
+        let project = Project::test(fs, [Path::new(root)], cx).await;
+        let (window, panel) = create_panel(&project, cx).await;
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        let workspace =
+            panel.read_with(cx, |panel, _| panel.workspace.upgrade().expect("workspace"));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TodoPanel>(window, cx);
+        });
+        cx.simulate_resize(gpui::size(px(280.), px(240.)));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(true, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let panel_bounds = cx
+            .debug_bounds("todo-panel-root")
+            .expect("todo panel root should be rendered");
+        let text_bounds = cx
+            .debug_bounds("todo-item-text")
+            .expect("todo item text should be rendered");
+        let location_bounds = cx
+            .debug_bounds("todo-item-location")
+            .expect("todo item location label should be rendered");
+        assert!(location_bounds.size.width > px(0.));
+        assert!(
+            location_bounds.right() <= panel_bounds.right(),
+            "location right edge ({:?}) must stay within panel right edge ({:?}, panel_width={:?}, text_width={:?})",
+            location_bounds.right(),
+            panel_bounds.right(),
+            panel_bounds.size.width,
+            text_bounds.size.width,
+        );
     }
 }
