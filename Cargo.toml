@@ -185,6 +185,7 @@ members = [
     "crates/screen_capture",
     "crates/search",
     "crates/search_everywhere",
+    "crates/services_panel",
     "crates/session",
     "crates/settings",
     "crates/settings_content",
@@ -455,6 +456,7 @@ sandbox_linux = { path = "crates/sandbox_linux" }
 screen_capture = { path = "crates/screen_capture" }
 search = { path = "crates/search" }
 search_everywhere = { path = "crates/search_everywhere" }
+services_panel = { path = "crates/services_panel" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }

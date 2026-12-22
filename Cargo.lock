@@ -17227,6 +17227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "services_panel"
+version = "0.1.0"
+dependencies = [
+ "run_configurations",
+]
+
+[[package]]
 name = "session"
 version = "0.1.0"
 dependencies = [
