@@ -156,7 +156,10 @@ impl TestRun {
             }
             text
         } else if counts.skipped > 0 {
-            format!("Tests ignored: {} of {} tests", counts.skipped, counts.total)
+            format!(
+                "Tests ignored: {} of {} tests",
+                counts.skipped, counts.total
+            )
         } else if self.running {
             format!("Running {} tests…", counts.running)
         } else {
@@ -284,12 +287,12 @@ fn search_dir_for_test_fn(
             continue;
         };
         if let Some(matched) = regex.find(&content) {
-            let line = content[..matched.start()].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
-            return Some(ResolvedLocation {
-                path,
-                line,
-                col: 1,
-            });
+            let line = content[..matched.start()]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count() as u32
+                + 1;
+            return Some(ResolvedLocation { path, line, col: 1 });
         }
     }
     if framework == TestFramework::Cargo {
@@ -302,7 +305,11 @@ fn search_dir_for_test_fn(
     None
 }
 
-fn resolve_link_path(link_path: &str, cwd: Option<&Path>, project_roots: &[PathBuf]) -> Option<PathBuf> {
+fn resolve_link_path(
+    link_path: &str,
+    cwd: Option<&Path>,
+    project_roots: &[PathBuf],
+) -> Option<PathBuf> {
     let candidate = PathBuf::from(link_path);
     if candidate.is_absolute() && candidate.exists() {
         return Some(candidate);
@@ -343,13 +350,15 @@ pub struct TestRunnerPanel {
     #[cfg(test)]
     env_resolver: Option<
         Box<
-            dyn Fn(&Entity<Project>, Option<Arc<Path>>, &mut App) -> Task<Option<HashMap<String, String>>>,
+            dyn Fn(
+                &Entity<Project>,
+                Option<Arc<Path>>,
+                &mut App,
+            ) -> Task<Option<HashMap<String, String>>>,
         >,
     >,
     #[cfg(test)]
-    spawn_override: Option<
-        Arc<dyn Fn(&SpawnInTerminal, TestFramework, &HashMap<String, String>)>,
-    >,
+    spawn_override: Option<Arc<dyn Fn(&SpawnInTerminal, TestFramework, &HashMap<String, String>)>>,
 }
 
 impl TestRunnerPanel {
@@ -386,7 +395,11 @@ impl TestRunnerPanel {
     #[cfg(test)]
     pub fn set_env_resolver_for_test(
         &mut self,
-        resolver: impl Fn(&Entity<Project>, Option<Arc<Path>>, &mut App) -> Task<Option<HashMap<String, String>>>
+        resolver: impl Fn(
+            &Entity<Project>,
+            Option<Arc<Path>>,
+            &mut App,
+        ) -> Task<Option<HashMap<String, String>>>
         + 'static,
     ) {
         self.env_resolver = Some(Box::new(resolver));
@@ -864,8 +877,14 @@ impl TestRunnerPanel {
             TestSortMode::Default => {}
             TestSortMode::Alphabetical => {
                 out.sort_by(|a, b| {
-                    let name_a = results.get(a).map(|n| n.name.to_lowercase()).unwrap_or_default();
-                    let name_b = results.get(b).map(|n| n.name.to_lowercase()).unwrap_or_default();
+                    let name_a = results
+                        .get(a)
+                        .map(|n| n.name.to_lowercase())
+                        .unwrap_or_default();
+                    let name_b = results
+                        .get(b)
+                        .map(|n| n.name.to_lowercase())
+                        .unwrap_or_default();
                     name_a.cmp(&name_b)
                 });
             }
@@ -1011,7 +1030,13 @@ impl TestRunnerPanel {
         let sanitized: String = run
             .label
             .chars()
-            .map(|ch| if ch.is_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' })
+            .map(|ch| {
+                if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let suggested = format!("test-results-{sanitized}.{ext}");
         let cwd = run
@@ -1047,9 +1072,7 @@ impl TestRunnerPanel {
                 return;
             };
             let result = cx
-                .background_spawn(async move {
-                    std::fs::write(&path, content).map(|_| path)
-                })
+                .background_spawn(async move { std::fs::write(&path, content).map(|_| path) })
                 .await;
             this.update(cx, |panel, cx| {
                 if let Some(workspace) = panel.workspace.upgrade() {
@@ -1057,7 +1080,10 @@ impl TestRunnerPanel {
                         Ok(path) => {
                             let id = NotificationId::unique::<TestRunnerPanel>();
                             workspace.show_toast(
-                                Toast::new(id, format!("Exported test results to {}", path.display())),
+                                Toast::new(
+                                    id,
+                                    format!("Exported test results to {}", path.display()),
+                                ),
                                 cx,
                             );
                         }
@@ -1106,9 +1132,7 @@ impl TestRunnerPanel {
     }
 
     fn jump_to_link(&mut self, link: OutputLink, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self
-            .active_run()
-            .and_then(|run| run.base_task.cwd.clone());
+        let cwd = self.active_run().and_then(|run| run.base_task.cwd.clone());
         let project_roots: Vec<PathBuf> = self
             .project
             .read(cx)
@@ -1165,9 +1189,7 @@ impl TestRunnerPanel {
                 }
             }
             "up" => {
-                let prev = current_idx
-                    .map(|idx| idx.saturating_sub(1))
-                    .unwrap_or(0);
+                let prev = current_idx.map(|idx| idx.saturating_sub(1)).unwrap_or(0);
                 if let Some(row) = rows.get(prev) {
                     self.selected_id = Some(row.id.clone());
                     cx.notify();
@@ -1472,15 +1494,13 @@ impl TestRunnerPanel {
                     .px_2()
                     .gap_1p5()
                     .child(Self::render_status_icon(overall_status, cx))
-                    .child(
-                        Label::new(summary_text)
-                            .size(LabelSize::Small)
-                            .color(match overall_status {
-                                Some(TestStatus::Failed) => Color::Custom(status_colors.error),
-                                Some(TestStatus::Passed) => Color::Custom(status_colors.success),
-                                _ => Color::Muted,
-                            }),
-                    )
+                    .child(Label::new(summary_text).size(LabelSize::Small).color(
+                        match overall_status {
+                            Some(TestStatus::Failed) => Color::Custom(status_colors.error),
+                            Some(TestStatus::Passed) => Color::Custom(status_colors.success),
+                            _ => Color::Muted,
+                        },
+                    ))
                     .when_some(run, |this, run| {
                         this.child(div().flex_1()).child(
                             Label::new(run.label.clone())
@@ -1751,7 +1771,11 @@ impl TestRunnerPanel {
                                     .into_any_element(),
                             );
                         }
-                        h_flex().w_full().flex_wrap().children(segments).into_any_element()
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .children(segments)
+                            .into_any_element()
                     }))
                     .into_any_element()
             })
@@ -1790,10 +1814,21 @@ fn collect_gutter_statuses(
 ) -> HashMap<String, RunnableTaskStatus> {
     let mut out = HashMap::default();
     for node in results.all_nodes() {
-        if !node.is_leaf() {
-            continue;
-        }
-        let Some(status) = node.own else {
+        let status = match framework {
+            TestFramework::Go => {
+                if node.path.len() < 2 {
+                    continue;
+                }
+                node.own.or_else(|| results.node_status(&node.id))
+            }
+            TestFramework::Cargo => {
+                if !node.is_leaf() {
+                    continue;
+                }
+                node.own
+            }
+        };
+        let Some(status) = status else {
             continue;
         };
         let mapped = match status {
@@ -1803,19 +1838,16 @@ fn collect_gutter_statuses(
             TestStatus::Skipped => continue,
         };
         let name = match framework {
-            TestFramework::Go => node.path.get(1).cloned(),
-            TestFramework::Cargo => Some(node.name.clone()),
+            TestFramework::Go => node.path[1..].join("/"),
+            TestFramework::Cargo => node.name.clone(),
         };
-        if let Some(name) = name {
-            out.entry(name)
-                .and_modify(|existing| {
-                    if *existing != RunnableTaskStatus::Failed && mapped == RunnableTaskStatus::Failed
-                    {
-                        *existing = RunnableTaskStatus::Failed;
-                    }
-                })
-                .or_insert(mapped);
-        }
+        out.entry(name)
+            .and_modify(|existing| {
+                if *existing != RunnableTaskStatus::Failed && mapped == RunnableTaskStatus::Failed {
+                    *existing = RunnableTaskStatus::Failed;
+                }
+            })
+            .or_insert(mapped);
     }
     out
 }
@@ -1873,16 +1905,18 @@ impl Render for TestRunnerPanel {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_action(cx.listener(|this, _: &Rerun, window, cx| this.rerun(window, cx)))
-            .on_action(cx.listener(|this, _: &RerunFailed, window, cx| {
-                this.rerun_failed(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &RerunFailed, window, cx| this.rerun_failed(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Stop, _window, cx| this.stop(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleShowPassed, _window, cx| this.toggle_show_passed(cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleShowIgnored, _window, cx| {
-                this.toggle_show_ignored(cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleShowIgnored, _window, cx| {
+                    this.toggle_show_ignored(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ExpandAll, _window, cx| this.expand_all(cx)))
             .on_action(cx.listener(|this, _: &CollapseAll, _window, cx| this.collapse_all(cx)))
             .on_action(cx.listener(|this, _: &ExportHtml, window, cx| {
@@ -1891,9 +1925,9 @@ impl Render for TestRunnerPanel {
             .on_action(cx.listener(|this, _: &ExportXml, window, cx| {
                 this.export_with_format(ExportFormat::Xml, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenRawOutput, window, cx| {
-                this.open_raw_output(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenRawOutput, window, cx| this.open_raw_output(window, cx)),
+            )
             .size_full()
             .bg(colors.panel_background)
             .child(self.render_toolbar(cx))
@@ -2248,7 +2282,9 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 "#,
         )
         .expect("write script");
-        let mut perms = std::fs::metadata(&script_path).expect("metadata").permissions();
+        let mut perms = std::fs::metadata(&script_path)
+            .expect("metadata")
+            .permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&script_path, perms).expect("chmod");
 
@@ -2335,7 +2371,9 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         });
         assert!(status.expect("exit result").expect("exit ok").success());
         assert!(
-            raw_log.iter().any(|line| line == "PROJECT_ONLY=from_project"),
+            raw_log
+                .iter()
+                .any(|line| line == "PROJECT_ONLY=from_project"),
             "missing PROJECT_ONLY in {raw_log:?}"
         );
         assert!(
@@ -2400,7 +2438,13 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
         assert_eq!(panel.read_with(cx, |panel, _| panel.runs_len()), 0);
         assert_eq!(*spawned_labels.lock(), vec!["go test ./..."]);
-        assert!(result_task.await.expect("result").expect("exit ok").success());
+        assert!(
+            result_task
+                .await
+                .expect("result")
+                .expect("exit ok")
+                .success()
+        );
     }
 
     #[gpui::test]
@@ -2476,7 +2520,10 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
                 provider.try_run(&cargo_task, window, cx).is_some(),
             )
         });
-        assert!(!go_intercepted, "remote go test task must not be intercepted");
+        assert!(
+            !go_intercepted,
+            "remote go test task must not be intercepted"
+        );
         assert!(
             !cargo_intercepted,
             "remote cargo test task must not be intercepted"
@@ -2528,6 +2575,53 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         assert_eq!(
             text,
             "{\"Action\":\"run\",\"Test\":\"TestAlpha\"}\nstderr line"
+        );
+    }
+
+    #[test]
+    fn collect_gutter_statuses_includes_go_parent_and_subtests() {
+        let mut results = TestResults::new();
+        results.apply(&[
+            crate::TestEvent::Start {
+                path: vec!["example.com/app".into(), "TestFormatLabel".into()],
+            },
+            crate::TestEvent::Result {
+                path: vec![
+                    "example.com/app".into(),
+                    "TestFormatLabel".into(),
+                    "plain_label".into(),
+                ],
+                status: TestStatus::Passed,
+                duration_ms: Some(1.0),
+            },
+            crate::TestEvent::Result {
+                path: vec![
+                    "example.com/app".into(),
+                    "TestFormatLabel".into(),
+                    "with_error".into(),
+                ],
+                status: TestStatus::Failed,
+                duration_ms: Some(2.0),
+            },
+            crate::TestEvent::Result {
+                path: vec!["example.com/app".into(), "TestFormatLabel".into()],
+                status: TestStatus::Failed,
+                duration_ms: Some(3.0),
+            },
+        ]);
+
+        let statuses = collect_gutter_statuses(TestFramework::Go, &results);
+        assert_eq!(
+            statuses.get("TestFormatLabel"),
+            Some(&RunnableTaskStatus::Failed)
+        );
+        assert_eq!(
+            statuses.get("TestFormatLabel/plain_label"),
+            Some(&RunnableTaskStatus::Passed)
+        );
+        assert_eq!(
+            statuses.get("TestFormatLabel/with_error"),
+            Some(&RunnableTaskStatus::Failed)
         );
     }
 }

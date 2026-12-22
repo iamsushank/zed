@@ -463,6 +463,7 @@ impl Editor {
         if statuses.is_empty() {
             return;
         }
+        let has_subtests = statuses.keys().any(|name| name.contains('/'));
         let multi_buffer = self.buffer.read(cx);
         let mut updates = Vec::new();
         for (buffer_id, (_, rows)) in &self.runnables.runnables {
@@ -470,9 +471,66 @@ impl Editor {
                 continue;
             };
             let snapshot = buffer.read(cx).snapshot();
+            let max_row = snapshot.max_point().row;
+            if has_subtests {
+                let Some(last_row) = rows.keys().next_back().copied() else {
+                    continue;
+                };
+                let scan_end = last_row.min(max_row);
+                let mut stack: Vec<(i32, String)> = Vec::new();
+                let mut depth: i32 = 0;
+                let mut in_block_comment = false;
+                let mut in_raw_string = false;
+                for row in 0..=scan_end {
+                    let line_start = text::Point::new(row, 0);
+                    let line_end = text::Point::new(row, snapshot.line_len(row));
+                    let line_text: String = snapshot.text_for_range(line_start..line_end).collect();
+                    let delta =
+                        count_go_brace_delta(&line_text, &mut in_block_comment, &mut in_raw_string);
+                    let new_depth = depth + delta;
+
+                    if let Some(name) = extract_test_fn_name(&line_text) {
+                        stack.clear();
+                        if rows.contains_key(&row)
+                            && let Some(status) = statuses.get(name)
+                        {
+                            updates.push((*buffer_id, row, *status));
+                        }
+                        if new_depth > depth {
+                            stack.push((depth, name.to_string()));
+                        }
+                    } else if let Some(subname) = extract_go_subtest_name(&line_text)
+                        && !stack.is_empty()
+                    {
+                        let full_name = stack
+                            .iter()
+                            .map(|(_, segment)| segment.as_str())
+                            .chain(std::iter::once(subname.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if rows.contains_key(&row)
+                            && let Some(status) = statuses.get(&full_name)
+                        {
+                            updates.push((*buffer_id, row, *status));
+                        }
+                        if new_depth > depth {
+                            stack.push((depth, subname));
+                        }
+                    }
+
+                    depth = new_depth;
+                    while stack
+                        .last()
+                        .is_some_and(|(open_depth, _)| depth <= *open_depth)
+                    {
+                        stack.pop();
+                    }
+                }
+                continue;
+            }
             for row in rows.keys() {
                 let line_start = text::Point::new(*row, 0);
-                if line_start.row > snapshot.max_point().row {
+                if line_start.row > max_row {
                     continue;
                 }
                 let line_len = snapshot.line_len(line_start.row);
@@ -906,6 +964,145 @@ impl Editor {
         let tasks = Arc::new(tasks.to_owned());
         Some((buffer, row, tasks))
     }
+}
+
+fn go_rewrite_subtest_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_whitespace() {
+            out.push('_');
+        } else if ch.is_control() {
+            let quoted = format!("{ch:?}");
+            if let Some(inner) = quoted
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+            {
+                out.push_str(inner);
+            } else {
+                out.push_str(&quoted);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn unescape_go_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn extract_go_subtest_name(line: &str) -> Option<String> {
+    let run_idx = line.find(".Run(")?;
+    let prefix = line[..run_idx].trim();
+    if prefix.is_empty() || prefix.contains("//") {
+        return None;
+    }
+    let after = line[run_idx + ".Run(".len()..].trim_start();
+    let mut chars = after.char_indices();
+    let (_, quote) = chars.next()?;
+    let raw = match quote {
+        '"' => {
+            let mut escaped = false;
+            let mut end = None;
+            for (idx, ch) in chars {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    end = Some(idx);
+                    break;
+                }
+            }
+            unescape_go_string(&after[1..end?])
+        }
+        '`' => {
+            let end = after[1..].find('`')?;
+            after[1..1 + end].to_string()
+        }
+        _ => return None,
+    };
+    Some(go_rewrite_subtest_name(&raw))
+}
+
+fn count_go_brace_delta(line: &str, in_block_comment: &mut bool, in_raw_string: &mut bool) -> i32 {
+    let mut delta = 0;
+    let mut chars = line.chars().peekable();
+    let mut in_string = false;
+    let mut in_rune = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if *in_block_comment {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                *in_block_comment = false;
+            }
+            continue;
+        }
+        if *in_raw_string {
+            if ch == '`' {
+                *in_raw_string = false;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if in_rune {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '\'' {
+                in_rune = false;
+            }
+            continue;
+        }
+        match ch {
+            '/' if chars.peek() == Some(&'/') => break,
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                *in_block_comment = true;
+            }
+            '`' => *in_raw_string = true,
+            '"' => in_string = true,
+            '\'' => in_rune = true,
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 fn extract_test_fn_name(line: &str) -> Option<&str> {
@@ -1665,5 +1862,108 @@ mod tests {
             Some("my_async_test")
         );
         assert_eq!(super::extract_test_fn_name("let x = 1;"), None);
+    }
+
+    #[test]
+    fn rewrites_and_extracts_go_subtest_names() {
+        assert_eq!(
+            super::extract_go_subtest_name(r#"    t.Run("plain label", func(t *testing.T) {"#),
+            Some("plain_label".to_string())
+        );
+        assert_eq!(
+            super::extract_go_subtest_name(
+                r#"    t.Run("with \"quotes\" here", func(t *testing.T) {"#
+            ),
+            Some("with_\"quotes\"_here".to_string())
+        );
+        assert_eq!(
+            super::extract_go_subtest_name("    t.Run(`raw subtest`, func(t *testing.T) {"),
+            Some("raw_subtest".to_string())
+        );
+        assert_eq!(
+            super::extract_go_subtest_name(r#"    // t.Run("commented", func(t *testing.T) {"#),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn applies_go_subtest_statuses_to_parent_and_subtest_rows(cx: &mut TestAppContext) {
+        use crate::{EditorMode, RunnableTaskStatus, RunnableTasks};
+        use collections::HashMap;
+        use gpui::VisualTestContext;
+        use multi_buffer::BufferOffset;
+        use std::collections::BTreeMap;
+
+        init_test(cx, |_| {});
+        let text = indoc! {r#"
+            package main
+
+            import "testing"
+
+            func TestFormatLabel(t *testing.T) {
+                t.Run("plain label", func(t *testing.T) {
+                    if "a" != "a" {
+                        t.Fatal("fail")
+                    }
+                })
+                t.Run("with error", func(t *testing.T) {
+                    t.Fatal("boom")
+                })
+            }
+        "#};
+        let buffer = cx.new(|cx| language::Buffer::local(text, cx));
+        let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let buffer_version = buffer.read_with(cx, |buffer, _| buffer.version());
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let editor = cx.add_window(|window, cx| {
+            Editor::new(EditorMode::full(), multi_buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(editor.into(), cx);
+
+        editor
+            .update(cx, |editor, _, cx| {
+                for row in [4, 5, 10] {
+                    let tasks = RunnableTasks {
+                        templates: Vec::new(),
+                        offset: multi_buffer::Anchor::Min,
+                        column: 0,
+                        extra_variables: HashMap::default(),
+                        context_range: BufferOffset(0)..BufferOffset(0),
+                    };
+                    editor
+                        .runnables
+                        .runnables
+                        .entry(buffer_id)
+                        .or_insert_with(|| (buffer_version.clone(), BTreeMap::new()))
+                        .1
+                        .insert(row, tasks);
+                }
+
+                let mut statuses = HashMap::default();
+                statuses.insert("TestFormatLabel".to_string(), RunnableTaskStatus::Failed);
+                statuses.insert(
+                    "TestFormatLabel/plain_label".to_string(),
+                    RunnableTaskStatus::Passed,
+                );
+                statuses.insert(
+                    "TestFormatLabel/with_error".to_string(),
+                    RunnableTaskStatus::Failed,
+                );
+                editor.apply_test_statuses_by_name(&statuses, cx);
+
+                assert_eq!(
+                    editor.runnable_task_status(buffer_id, 4),
+                    Some(RunnableTaskStatus::Failed)
+                );
+                assert_eq!(
+                    editor.runnable_task_status(buffer_id, 5),
+                    Some(RunnableTaskStatus::Passed)
+                );
+                assert_eq!(
+                    editor.runnable_task_status(buffer_id, 10),
+                    Some(RunnableTaskStatus::Failed)
+                );
+            })
+            .expect("editor update");
     }
 }
