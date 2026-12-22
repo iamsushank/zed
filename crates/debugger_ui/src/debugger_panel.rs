@@ -894,7 +894,7 @@ impl DebugPanel {
                 .w_full()
                 .py_1()
                 .px_1p5()
-                .justify_between()
+                .gap_x_1()
                 .flex_wrap()
                 .gap_y_1()
                 .border_b_1()
@@ -904,6 +904,7 @@ impl DebugPanel {
                 })
                 .child(
                     h_flex()
+                        .debug_selector(|| "debug-toolbar-actions".into())
                         .gap_0p5()
                         .flex_wrap()
                         .child(
@@ -1267,41 +1268,43 @@ impl DebugPanel {
         let selected_text = colors.text;
         let inactive_text = colors.text_muted;
 
-        h_flex().gap_0p5().children(tabs.into_iter().map(|tab| {
-            let is_selected = selected == tab
-                || (tab == DebuggerPaneItem::Variables
-                    && selected == DebuggerPaneItem::Frames);
-            let running_state = running_state.clone();
-            div()
-                .id(SharedString::from(format!(
-                    "debug-content-tab-{}",
-                    tab.to_shared_string()
-                )))
-                .h(px(24.0))
-                .px_2()
-                .rounded_sm()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .when(is_selected, |this| {
-                    this.bg(selected_bg).text_color(selected_text)
-                })
-                .when(!is_selected, |this| {
-                    this.text_color(inactive_text)
-                        .hover(|style| style.bg(hover_bg))
-                })
-                .tooltip(Tooltip::text(tab.tab_tooltip()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_item(tab, window, cx);
-                    running_state.update(cx, |_, cx| cx.notify());
-                }))
-                .child(
-                    Label::new(tab.to_shared_string())
-                        .size(LabelSize::Small)
-                        .when(is_selected, |this| this.color(Color::Default))
-                        .when(!is_selected, |this| this.color(Color::Muted)),
-                )
-        }))
+        h_flex()
+            .debug_selector(|| "debug-content-tabs".into())
+            .gap_0p5()
+            .children(tabs.into_iter().map(|tab| {
+                let is_selected = selected == tab
+                    || (tab == DebuggerPaneItem::Variables && selected == DebuggerPaneItem::Frames);
+                let running_state = running_state.clone();
+                div()
+                    .id(SharedString::from(format!(
+                        "debug-content-tab-{}",
+                        tab.to_shared_string()
+                    )))
+                    .h(px(24.0))
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .when(is_selected, |this| {
+                        this.bg(selected_bg).text_color(selected_text)
+                    })
+                    .when(!is_selected, |this| {
+                        this.text_color(inactive_text)
+                            .hover(|style| style.bg(hover_bg))
+                    })
+                    .tooltip(Tooltip::text(tab.tab_tooltip()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_item(tab, window, cx);
+                        running_state.update(cx, |_, cx| cx.notify());
+                    }))
+                    .child(
+                        Label::new(tab.to_shared_string())
+                            .size(LabelSize::Small)
+                            .when(is_selected, |this| this.color(Color::Default))
+                            .when(!is_selected, |this| this.color(Color::Muted)),
+                    )
+            }))
     }
 
     pub(crate) fn activate_pane_in_direction(

@@ -635,8 +635,10 @@ impl StackFrameList {
                 truncate_and_trailoff(&label, 80)
             })?;
 
+        // A full width button centers its text, unlike OpenIDEA's thread selector.
         let trigger = h_flex()
             .w_full()
+            .text_left()
             .min_w_0()
             .gap_1p5()
             .child(
