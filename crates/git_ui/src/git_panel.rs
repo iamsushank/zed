@@ -3360,6 +3360,7 @@ impl GitPanel {
                         right_buffer,
                         is_right_editable: is_right_editable
                             && !entry.status.is_deleted(),
+                        left_path: None,
                     });
                 }
 

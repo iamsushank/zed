@@ -1,8 +1,4 @@
-use std::{
-    ops::Range,
-    pin::pin,
-    time::Duration,
-};
+use std::{ops::Range, path::PathBuf, pin::pin, time::Duration};
 
 use anyhow::Result;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBuffer, RowHighlightOptions};
@@ -53,6 +49,8 @@ pub struct DiffRequest {
     pub left_text: String,
     pub right_buffer: Entity<Buffer>,
     pub is_right_editable: bool,
+    /// Where the left text comes from, when that is not the file shown on the right.
+    pub left_path: Option<PathBuf>,
 }
 
 impl DiffRequest {
@@ -78,6 +76,7 @@ impl DiffRequest {
             left_text,
             right_buffer,
             is_right_editable: false,
+            left_path: None,
         }
     }
 }
@@ -85,6 +84,7 @@ impl DiffRequest {
 pub struct SideBySideDiffView {
     focus_handle: FocusHandle,
     workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
     chain: Vec<DiffRequest>,
     current_index: usize,
     left_buffer: Entity<Buffer>,
@@ -153,11 +153,7 @@ impl SideBySideDiffView {
         let right_buffer = request.right_buffer.clone();
         let right_text = right_buffer.read(cx).text();
 
-        let left_buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(left_text.clone(), cx);
-            buffer.set_capability(Capability::ReadOnly, cx);
-            buffer
-        });
+        let left_buffer = Self::new_left_buffer(request, left_text.clone(), &project, cx);
 
         let computed = compute_diff(&left_text, &right_text, IgnoreWhitespace::None, true);
         let unified_lines = build_unified_lines(
@@ -240,6 +236,7 @@ impl SideBySideDiffView {
         let mut this = Self {
             focus_handle,
             workspace,
+            project,
             chain,
             current_index: initial_index,
             left_buffer,
@@ -270,6 +267,50 @@ impl SideBySideDiffView {
             this.active_hunk = Some(0);
         }
         this
+    }
+
+    fn new_left_buffer(
+        request: &DiffRequest,
+        text: String,
+        project: &Entity<Project>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Buffer> {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local(text, cx);
+            buffer.set_capability(Capability::ReadOnly, cx);
+            buffer
+        });
+        let right_buffer = request.right_buffer.read(cx);
+        let right_language = right_buffer.language().cloned();
+        let repo_path = request
+            .repo_path
+            .as_ref()
+            .map(|repo_path| repo_path.as_std_path().to_path_buf());
+        let right_path = repo_path.or_else(|| {
+            right_buffer
+                .file()
+                .map(|file| file.path().as_std_path().to_path_buf())
+        });
+        let right_is_detached = right_buffer.file().is_none() && right_language.is_none();
+
+        if right_is_detached && let Some(path) = &right_path {
+            crate::assign_language(&request.right_buffer, path, project, cx);
+        }
+        match (&request.left_path, right_language) {
+            (None, Some(language)) => {
+                let registry = project.read(cx).languages().clone();
+                buffer.update(cx, |buffer, cx| {
+                    buffer.set_language_registry(registry);
+                    buffer.set_language(Some(language), cx);
+                });
+            }
+            (left_path, _) => {
+                if let Some(path) = left_path.as_ref().or(right_path.as_ref()) {
+                    crate::assign_language(&buffer, path, project, cx);
+                }
+            }
+        }
+        buffer
     }
 
     fn subscribe_right_buffer(
@@ -578,11 +619,7 @@ impl SideBySideDiffView {
         let right_buffer = request.right_buffer.clone();
         let editable = request.is_right_editable;
 
-        self.left_buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(left_text, cx);
-            buffer.set_capability(Capability::ReadOnly, cx);
-            buffer
-        });
+        self.left_buffer = Self::new_left_buffer(request, left_text, &self.project, cx);
         self.right_buffer = right_buffer;
         self._buffer_subscription =
             Self::subscribe_right_buffer(&self.right_buffer, cx);
@@ -1266,4 +1303,87 @@ impl Render for SideBySideDiffView {
 /// Computes `line_count` helper re-exported for tests/helpers.
 pub fn diff_line_count(text: &str) -> u32 {
     line_count(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    async fn test_both_diff_panes_get_the_file_language(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", json!({ "main.rs": "fn main() {}\n" }))
+            .await;
+        let project = Project::test(fs, ["/project".as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::rust_lang());
+        });
+        let worktree_buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/project/main.rs", cx)
+            })
+            .await
+            .expect("open file");
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            let request = |right_buffer| DiffRequest {
+                title: "main.rs".into(),
+                repo_path: None,
+                left_label: "HEAD".into(),
+                right_label: "Working Copy".into(),
+                left_text: "fn old() {}\n".into(),
+                right_buffer,
+                is_right_editable: true,
+                left_path: None,
+            };
+            let historical = DiffRequest::from_texts(
+                "other.rs",
+                Some(RepoPath::new("other.rs").expect("repo path")),
+                "abc^",
+                "abc",
+                "fn before() {}\n".into(),
+                "fn after() {}\n".into(),
+                cx,
+            );
+            SideBySideDiffView::open_chain(
+                vec![request(worktree_buffer), historical],
+                0,
+                workspace,
+                window,
+                cx,
+            )
+            .expect("diff view")
+        });
+        cx.run_until_parked();
+
+        let language_names = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                [&view.left_buffer, &view.right_buffer].map(|buffer| {
+                    buffer
+                        .read(cx)
+                        .language()
+                        .map(|language| language.name().to_string())
+                })
+            })
+        };
+        let rust = [Some("Rust".to_string()), Some("Rust".to_string())];
+        assert_eq!(language_names(cx), rust);
+
+        view.update_in(cx, |view, window, cx| view.select_file(1, window, cx));
+        cx.run_until_parked();
+        assert_eq!(language_names(cx), rust);
+    }
 }

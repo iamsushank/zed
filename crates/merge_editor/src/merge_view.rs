@@ -153,6 +153,10 @@ impl MergeEditorView {
             buffer
         });
 
+        for buffer in [&yours_buffer, &result_buffer, &theirs_buffer] {
+            crate::assign_language(buffer, repo_path.as_std_path(), &project, cx);
+        }
+
         let yours_editor = cx.new(|cx| {
             let mut editor =
                 Editor::for_buffer(yours_buffer.clone(), Some(project.clone()), window, cx);
@@ -1138,5 +1142,72 @@ mod tests {
             remaining.is_empty(),
             "conflict should be resolved after apply, remaining={remaining:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_merge_editor_panes_get_the_file_language(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/project",
+            json!({
+                ".git": {},
+                "main.rs": "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n",
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            Path::new("/project/.git"),
+            &[(
+                "main.rs",
+                FileStatus::Unmerged(UnmergedStatus {
+                    first_head: UnmergedStatusCode::Updated,
+                    second_head: UnmergedStatusCode::Updated,
+                }),
+            )],
+        );
+
+        let project = Project::test(fs, ["/project".as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::rust_lang());
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let repo = workspace
+            .read_with(cx, |ws, cx| {
+                ws.project()
+                    .read(cx)
+                    .git_store()
+                    .read(cx)
+                    .active_repository()
+            })
+            .expect("repository should exist");
+
+        let view = cx
+            .update(|window, cx| {
+                MergeEditorView::open(
+                    repo,
+                    RepoPath::new("main.rs").expect("repo path"),
+                    "Yours",
+                    "Theirs",
+                    workspace.downgrade(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open merge editor");
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, cx| {
+            for buffer in [&view.yours_buffer, &view.result_buffer, &view.theirs_buffer] {
+                assert_eq!(
+                    buffer.read(cx).language().map(|language| language.name()),
+                    Some("Rust".into())
+                );
+            }
+        });
     }
 }
