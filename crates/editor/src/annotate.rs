@@ -1,4 +1,4 @@
-//! IntelliJ-style "Annotate with Git Blame" gutter labels, age tint, and popup actions.
+//! IntelliJ-style "Annotate with Git Blame" gutter labels and popup actions.
 
 pub const ANNOTATE_DATE_COLUMN_CHARS: usize = 10;
 pub const ANNOTATE_AUTHOR_COLUMN_CHARS: usize = 16;
@@ -6,15 +6,6 @@ pub const ANNOTATE_REVISION_COLUMN_CHARS: usize = 8;
 pub const SHOW_ANNOTATE_REVISION_COLUMN: bool = false;
 
 const NAME_DELIMITERS: &[char] = &['.', ',', '<', '>', '(', ')', '"', ':', '_', '-'];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnnotateAgeBucket {
-    Today,
-    ThisWeek,
-    ThisMonth,
-    ThisYear,
-    Older,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotatePopupAction {
@@ -60,36 +51,6 @@ pub fn annotate_gutter_column_chars(show_revision: bool) -> usize {
         } else {
             0
         }
-}
-
-pub fn annotate_show_labels(previous_sha: Option<&str>, current_sha: &str) -> bool {
-    previous_sha != Some(current_sha)
-}
-
-pub fn annotate_age_bucket(commit_unix: i64, now_unix: i64) -> AnnotateAgeBucket {
-    let age_seconds = now_unix.saturating_sub(commit_unix).max(0);
-    const DAY: i64 = 86_400;
-    if age_seconds < DAY {
-        AnnotateAgeBucket::Today
-    } else if age_seconds < 7 * DAY {
-        AnnotateAgeBucket::ThisWeek
-    } else if age_seconds < 30 * DAY {
-        AnnotateAgeBucket::ThisMonth
-    } else if age_seconds < 365 * DAY {
-        AnnotateAgeBucket::ThisYear
-    } else {
-        AnnotateAgeBucket::Older
-    }
-}
-
-pub fn annotate_age_opacity(bucket: AnnotateAgeBucket) -> f32 {
-    match bucket {
-        AnnotateAgeBucket::Today => 0.45,
-        AnnotateAgeBucket::ThisWeek => 0.34,
-        AnnotateAgeBucket::ThisMonth => 0.24,
-        AnnotateAgeBucket::ThisYear => 0.15,
-        AnnotateAgeBucket::Older => 0.08,
-    }
 }
 
 pub fn format_annotate_day(
@@ -190,39 +151,6 @@ mod tests {
             ANNOTATE_DATE_COLUMN_CHARS
                 + ANNOTATE_AUTHOR_COLUMN_CHARS
                 + ANNOTATE_REVISION_COLUMN_CHARS
-        );
-    }
-
-    #[test]
-    fn consecutive_commit_lines_show_labels_only_on_the_first_line() {
-        assert!(annotate_show_labels(None, "aaa"));
-        assert!(!annotate_show_labels(Some("aaa"), "aaa"));
-        assert!(annotate_show_labels(Some("aaa"), "bbb"));
-    }
-
-    #[test]
-    fn age_buckets_are_stronger_for_recent_commits() {
-        let now = 1_800_000_000;
-        assert_eq!(annotate_age_bucket(now, now), AnnotateAgeBucket::Today);
-        assert_eq!(
-            annotate_age_bucket(now - 2 * 86_400, now),
-            AnnotateAgeBucket::ThisWeek
-        );
-        assert_eq!(
-            annotate_age_bucket(now - 10 * 86_400, now),
-            AnnotateAgeBucket::ThisMonth
-        );
-        assert_eq!(
-            annotate_age_bucket(now - 40 * 86_400, now),
-            AnnotateAgeBucket::ThisYear
-        );
-        assert_eq!(
-            annotate_age_bucket(now - 400 * 86_400, now),
-            AnnotateAgeBucket::Older
-        );
-        assert!(
-            annotate_age_opacity(AnnotateAgeBucket::Today)
-                > annotate_age_opacity(AnnotateAgeBucket::Older)
         );
     }
 

@@ -4333,6 +4333,7 @@ impl ProjectPanel {
                                 left_text,
                                 right_buffer,
                                 is_right_editable: true,
+                                left_path: Some(file_path1),
                             }],
                             0,
                             workspace,

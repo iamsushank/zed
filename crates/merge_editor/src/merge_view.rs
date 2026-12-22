@@ -51,8 +51,8 @@ pub struct MergeEditorView {
     workspace: WeakEntity<Workspace>,
     repository: Entity<Repository>,
     repo_path: RepoPath,
-    ours_label: SharedString,
-    theirs_label: SharedString,
+    ours_title: SharedString,
+    theirs_title: SharedString,
     yours_buffer: Entity<Buffer>,
     result_buffer: Entity<Buffer>,
     theirs_buffer: Entity<Buffer>,
@@ -78,21 +78,43 @@ enum ScrollOrigin {
     Theirs,
 }
 
+/// Names the two sides after the current branch and the branch or commit being brought in, using
+/// only what the repository snapshot already holds. `merge_heads` are in the order the git store
+/// records them: merge, cherry-pick, rebase, revert, apply.
+fn pane_titles(
+    branch: Option<&str>,
+    merge_heads: &[Option<SharedString>],
+    merge_message: Option<&str>,
+) -> (SharedString, SharedString) {
+    let merged_branch = merge_heads
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|_| merge_message)
+        .and_then(|message| message.lines().next())
+        .filter(|subject| subject.starts_with("Merge "))
+        .and_then(|subject| subject.split('\'').nth(1));
+    let incoming = merged_branch.or_else(|| {
+        let head = merge_heads.iter().flatten().next()?;
+        Some(head.get(..7).unwrap_or(head))
+    });
+    let title = |side: &str, name: Option<&str>| match name {
+        Some(name) => format!("{side} ({name})").into(),
+        None => SharedString::from(side.to_string()),
+    };
+    (title("Yours", branch), title("Theirs", incoming))
+}
+
 impl MergeEditorView {
     /// Opens a 3-pane merge editor for `repo_path` in `repository`, loading `:1:` (base),
     /// `:2:` (ours), and `:3:` (theirs) blobs on the background executor.
     pub fn open(
         repository: Entity<Repository>,
         repo_path: RepoPath,
-        ours_label: impl Into<SharedString>,
-        theirs_label: impl Into<SharedString>,
         workspace: WeakEntity<Workspace>,
         on_resolved: Option<OnResolvedCallback>,
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Entity<Self>>> {
-        let ours_label = ours_label.into();
-        let theirs_label = theirs_label.into();
         let blobs_task = load_conflict_blobs(&repository, repo_path.clone(), cx);
 
         window.spawn(cx, async move |cx| {
@@ -108,8 +130,6 @@ impl MergeEditorView {
                         repository,
                         repo_path,
                         blobs,
-                        ours_label,
-                        theirs_label,
                         project,
                         workspace_weak,
                         on_resolved,
@@ -128,8 +148,6 @@ impl MergeEditorView {
         repository: Entity<Repository>,
         repo_path: RepoPath,
         blobs: ConflictBlobs,
-        ours_label: SharedString,
-        theirs_label: SharedString,
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
         on_resolved: Option<OnResolvedCallback>,
@@ -140,6 +158,18 @@ impl MergeEditorView {
         let ours = blobs.ours.unwrap_or_default();
         let theirs = blobs.theirs.unwrap_or_default();
         let model = MergeModel::start(&ours, &base, &theirs);
+        let (ours_title, theirs_title) = {
+            let repository = repository.read(cx);
+            pane_titles(
+                repository.branch.as_ref().map(|branch| branch.name()),
+                repository
+                    .merge
+                    .merge_heads_by_conflicted_path
+                    .get(&repo_path)
+                    .map_or(&[], Vec::as_slice),
+                repository.merge.message.as_deref(),
+            )
+        };
 
         let yours_buffer = cx.new(|cx| {
             let mut buffer = Buffer::local(model.left_text.clone(), cx);
@@ -152,6 +182,10 @@ impl MergeEditorView {
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer
         });
+
+        for buffer in [&yours_buffer, &result_buffer, &theirs_buffer] {
+            crate::assign_language(buffer, repo_path.as_std_path(), &project, cx);
+        }
 
         let yours_editor = cx.new(|cx| {
             let mut editor =
@@ -241,8 +275,8 @@ impl MergeEditorView {
             workspace,
             repository,
             repo_path,
-            ours_label,
-            theirs_label,
+            ours_title,
+            theirs_title,
             yours_buffer,
             result_buffer,
             theirs_buffer,
@@ -836,16 +870,12 @@ impl MergeEditorView {
             .border_b_1()
             .border_color(colors.border)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_2()
-                    .child(
-                        Label::new(format!("Yours ({})", self.ours_label))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
+                h_flex().flex_1().min_w_0().px_2().child(
+                    Label::new(self.ours_title.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
             )
             .child(div().flex_none().w(px(BAND_WIDTH)).border_l_1().border_r_1().border_color(colors.border))
             .child(
@@ -862,16 +892,27 @@ impl MergeEditorView {
             )
             .child(div().flex_none().w(px(BAND_WIDTH)).border_l_1().border_r_1().border_color(colors.border))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_2()
-                    .child(
-                        Label::new(format!("Theirs ({})", self.theirs_label))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
+                h_flex().flex_1().min_w_0().justify_center().px_2().child(
+                    Label::new("Result")
+                        .size(LabelSize::Small)
+                        .weight(gpui::FontWeight::MEDIUM),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(BAND_WIDTH))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(colors.border),
+            )
+            .child(
+                h_flex().flex_1().min_w_0().px_2().child(
+                    Label::new(self.theirs_title.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
             )
     }
 
@@ -1111,8 +1152,6 @@ mod tests {
                 MergeEditorView::open(
                     repo.clone(),
                     repo_path.clone(),
-                    "Yours",
-                    "Theirs",
                     workspace.downgrade(),
                     None,
                     window,
@@ -1137,6 +1176,103 @@ mod tests {
         assert!(
             remaining.is_empty(),
             "conflict should be resolved after apply, remaining={remaining:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_merge_editor_panes_get_the_file_language(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/project",
+            json!({
+                ".git": {},
+                "main.rs": "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n",
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            Path::new("/project/.git"),
+            &[(
+                "main.rs",
+                FileStatus::Unmerged(UnmergedStatus {
+                    first_head: UnmergedStatusCode::Updated,
+                    second_head: UnmergedStatusCode::Updated,
+                }),
+            )],
+        );
+
+        let project = Project::test(fs, ["/project".as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::rust_lang());
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let repo = workspace
+            .read_with(cx, |ws, cx| {
+                ws.project()
+                    .read(cx)
+                    .git_store()
+                    .read(cx)
+                    .active_repository()
+            })
+            .expect("repository should exist");
+
+        let view = cx
+            .update(|window, cx| {
+                MergeEditorView::open(
+                    repo,
+                    RepoPath::new("main.rs").expect("repo path"),
+                    workspace.downgrade(),
+                    None,
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open merge editor");
+        cx.run_until_parked();
+
+        view.read_with(cx, |view, cx| {
+            for buffer in [&view.yours_buffer, &view.result_buffer, &view.theirs_buffer] {
+                assert_eq!(
+                    buffer.read(cx).language().map(|language| language.name()),
+                    Some("Rust".into())
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn test_pane_titles_name_only_what_is_known() {
+        let titles = |branch, heads: &[Option<SharedString>], message| {
+            let (ours, theirs) = pane_titles(branch, heads, message);
+            (ours.to_string(), theirs.to_string())
+        };
+        let head = |sha: &'static str| Some(SharedString::from(sha));
+        let plain = ("Yours".to_string(), "Theirs".to_string());
+
+        assert_eq!(titles(None, &[], None), plain);
+        assert_eq!(
+            titles(None, &[None, None], Some("Merge branch 'stale'")),
+            plain
+        );
+        assert_eq!(
+            titles(
+                Some("main"),
+                &[head("0123456789")],
+                Some("Merge branch 'feature' into main\n\nConflicts:\n\ta.txt")
+            ),
+            ("Yours (main)".to_string(), "Theirs (feature)".to_string())
+        );
+        assert_eq!(
+            titles(
+                Some("main"),
+                &[None, head("0123456789")],
+                Some("Fix the 'parser'")
+            ),
+            ("Yours (main)".to_string(), "Theirs (0123456)".to_string())
         );
     }
 }

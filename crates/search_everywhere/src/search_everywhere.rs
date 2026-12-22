@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     path::Path,
     sync::{
@@ -31,7 +32,11 @@ use ui::{
     Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Divider, HighlightedLabel,
     KeyBinding, ListItem, ListItemSpacing, ToggleState, Toggleable, prelude::*,
 };
-use util::{ResultExt, paths::PathMatcher, rel_path::RelPath};
+use util::{
+    ResultExt,
+    paths::{PathExt as _, PathMatcher},
+    rel_path::RelPath,
+};
 use workspace::{ModalView, Workspace};
 
 actions!(
@@ -523,12 +528,50 @@ struct SettingMatch {
     tier: u8,
 }
 
+// A file from outside the project is a worktree of its own, whose relative path is only its name
+// and so cannot tell it apart from a project file of the same name.
+fn single_file_paths(project: &Project, cx: &App) -> HashMap<WorktreeId, Arc<Path>> {
+    project
+        .worktrees(cx)
+        .filter_map(|worktree| {
+            let worktree = worktree.read(cx);
+            worktree
+                .is_single_file()
+                .then(|| (worktree.id(), worktree.abs_path()))
+        })
+        .collect()
+}
+
 fn file_entry_from_parts(
     project_path: ProjectPath,
     path_prefix: &RelPath,
     positions: &[usize],
+    single_file_paths: &HashMap<WorktreeId, Arc<Path>>,
     path_style: util::paths::PathStyle,
 ) -> FileEntry {
+    if let Some(abs_path) = single_file_paths.get(&project_path.worktree_id) {
+        let file_name = abs_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let directory = abs_path
+            .parent()
+            .map(|parent| {
+                format!(
+                    "{}{}",
+                    parent.compact().display(),
+                    path_style.primary_separator()
+                )
+            })
+            .unwrap_or_default();
+        return FileEntry {
+            project_path,
+            file_name,
+            file_name_positions: positions.to_vec(),
+            directory,
+            directory_positions: Vec::new(),
+        };
+    }
     let full_path = path_prefix.join(&project_path.path);
     let file_name = full_path.file_name().unwrap_or("").to_string();
     let file_name_start = full_path
@@ -572,6 +615,8 @@ impl SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<FileMatches> {
         let path_style = self.project.read(cx).path_style(cx);
+        let include_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
+        let single_file_paths = single_file_paths(self.project.read(cx), cx);
 
         if query.is_empty() {
             let project = self.project.read(cx);
@@ -583,15 +628,22 @@ impl SearchEverywhereDelegate {
                         .iter()
                         .filter(|project_path| self.current_path.as_ref() != Some(*project_path)),
                 )
-                .filter(|project_path| {
-                    project
-                        .worktree_for_id(project_path.worktree_id, cx)
-                        .is_some()
+                .filter_map(|project_path| {
+                    let worktree = project.worktree_for_id(project_path.worktree_id, cx)?;
+                    let path_prefix = if include_root_name {
+                        worktree.read(cx).root_name()
+                    } else {
+                        RelPath::empty()
+                    };
+                    Some(file_entry_from_parts(
+                        project_path.clone(),
+                        path_prefix,
+                        &[],
+                        &single_file_paths,
+                        path_style,
+                    ))
                 })
                 .take(limit)
-                .map(|project_path| {
-                    file_entry_from_parts(project_path.clone(), RelPath::empty(), &[], path_style)
-                })
                 .collect();
             return Task::ready(FileMatches { entries });
         }
@@ -611,7 +663,6 @@ impl SearchEverywhereDelegate {
                 .visible_worktrees_and_single_files(cx)
                 .collect::<Vec<_>>()
         };
-        let include_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
         let candidate_sets = worktrees
             .into_iter()
             .map(|worktree| {
@@ -655,6 +706,7 @@ impl SearchEverywhereDelegate {
                         },
                         &path_match.path_prefix,
                         &path_match.positions,
+                        &single_file_paths,
                         path_style,
                     )
                 })
@@ -1603,6 +1655,50 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(names, vec!["alpha.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_same_file_name_outside_the_project_shows_its_directory(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/root", json!({ "main.go": "" })).await;
+        fs.insert_tree("/elsewhere", json!({ "main.go": "" })).await;
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        // Held because an outside file's worktree lives only as long as its buffer.
+        let _outside_buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/elsewhere/main.go", cx)
+            })
+            .await
+            .expect("open a file outside the project");
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.dispatch_action(ToggleFiles);
+        cx.simulate_input("main");
+        cx.run_until_parked();
+
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("search everywhere should be open")
+                .read(cx)
+                .picker
+                .clone()
+        });
+        picker.read_with(cx, |picker, _| {
+            let mut rows = picker
+                .delegate
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::File(file) => Some((file.file_name.as_str(), file.directory.as_str())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            assert_eq!(rows, vec![("main.go", ""), ("main.go", "/elsewhere/")]);
         });
     }
 

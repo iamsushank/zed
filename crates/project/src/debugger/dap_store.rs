@@ -670,8 +670,8 @@ impl DapStore {
                 .read(cx)
                 .variables_by_stack_frame_id(stack_frame_id, true, false);
 
-        fn format_value(mut value: String) -> String {
-            const LIMIT: usize = 100;
+        fn format_value(name: &str, mut value: String) -> String {
+            const LIMIT: usize = 40;
 
             if let Some(index) = value.find("\n") {
                 value.truncate(index);
@@ -688,7 +688,7 @@ impl DapStore {
                 value.push_str("…");
             }
 
-            format!(": {}", value)
+            format!("{name}: {value}")
         }
 
         cx.spawn(async move |_, cx| {
@@ -721,7 +721,10 @@ impl DapStore {
 
                         inlay_hints.push(InlayHint {
                             position,
-                            label: InlayHintLabel::String(format_value(variable.value.clone())),
+                            label: InlayHintLabel::String(format_value(
+                                &inline_value_location.variable_name,
+                                variable.value.clone(),
+                            )),
                             kind: Some(InlayHintKind::Type),
                             padding_left: false,
                             padding_right: false,
@@ -743,7 +746,10 @@ impl DapStore {
                         if let Some(response) = eval_task.await.log_err() {
                             inlay_hints.push(InlayHint {
                                 position,
-                                label: InlayHintLabel::String(format_value(response.result)),
+                                label: InlayHintLabel::String(format_value(
+                                    &inline_value_location.variable_name,
+                                    response.result,
+                                )),
                                 kind: Some(InlayHintKind::Type),
                                 padding_left: false,
                                 padding_right: false,

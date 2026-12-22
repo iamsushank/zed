@@ -3136,3 +3136,38 @@ async fn test_rerun_starts_a_new_session_after_termination(
         assert!(!session.is_terminated());
     });
 }
+
+#[gpui::test]
+async fn test_debug_tabs_follow_the_toolbar(executor: BackgroundExecutor, cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(path!("/project"), json!({ "main.rs": "" }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    start_debug_session(&workspace, cx, |_| {}).expect("start debug session");
+    workspace
+        .update(cx, |multi_workspace, window, cx| {
+            multi_workspace.workspace().update(cx, |workspace, cx| {
+                workspace.open_panel::<DebugPanel>(window, cx);
+            });
+        })
+        .expect("window is open");
+    cx.run_until_parked();
+
+    let actions = cx
+        .debug_bounds("debug-toolbar-actions")
+        .expect("toolbar is rendered");
+    let tabs = cx
+        .debug_bounds("debug-content-tabs")
+        .expect("tabs are rendered");
+    assert_eq!(actions.center().y, tabs.center().y);
+    assert!(
+        tabs.left() - actions.right() < gpui::px(24.),
+        "tabs at {:?} are detached from the toolbar ending at {:?}",
+        tabs.left(),
+        actions.right()
+    );
+}

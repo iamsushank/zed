@@ -71,6 +71,31 @@ struct GitBlameBuffer {
     buffer_edits: text::Subscription<usize>,
     commit_details: HashMap<Oid, ParsedCommitMessage>,
     commit_tag_names: HashMap<Oid, Vec<SharedString>>,
+    commit_recency: HashMap<Oid, f32>,
+}
+
+/// Places each commit of a file between its oldest (0.0) and newest (1.0).
+fn rank_commits_by_age(entries: &SumTree<GitBlameEntry>) -> HashMap<Oid, f32> {
+    let mut commit_times = HashMap::default();
+    for blame_entry in entries.iter().filter_map(|entry| entry.blame.as_ref()) {
+        if !blame_entry.sha.is_zero() {
+            commit_times.insert(blame_entry.sha, blame_entry.author_time.unwrap_or_default());
+        }
+    }
+    let commit_count = commit_times.len();
+    commit_times
+        .into_iter()
+        .sorted_by_key(|(sha, time)| (*time, sha.to_string()))
+        .enumerate()
+        .map(|(index, (sha, _))| {
+            let recency = if commit_count <= 1 {
+                1.0
+            } else {
+                index as f32 / (commit_count - 1) as f32
+            };
+            (sha, recency)
+        })
+        .collect()
 }
 
 /// Determines where the blame data comes from and whether it is kept up to date.
@@ -130,7 +155,7 @@ pub trait BlameRenderer {
         _: Entity<Editor>,
         _: usize,
         _: Hsla,
-        _: bool,
+        _: Option<f32>,
         window: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement>;
@@ -192,7 +217,7 @@ impl BlameRenderer for () {
         _: Entity<Editor>,
         _: usize,
         _: Hsla,
-        _: bool,
+        _: Option<f32>,
         _: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement> {
@@ -337,9 +362,11 @@ impl GitBlame {
                 &provider_registry,
             );
             let entries = build_blame_entry_sum_tree(blame.entries, snapshot.max_point().row);
+            let commit_recency = rank_commits_by_age(&entries);
             buffers.insert(
                 snapshot.remote_id(),
                 GitBlameBuffer {
+                    commit_recency,
                     entries,
                     buffer_snapshot: snapshot,
                     buffer_edits,
@@ -393,6 +420,10 @@ impl GitBlame {
 
     pub fn has_generated_entries(&self) -> bool {
         !self.buffers.is_empty()
+    }
+
+    pub fn commit_recency(&self, buffer: BufferId, sha: Oid) -> Option<f32> {
+        self.buffers.get(&buffer)?.commit_recency.get(&sha).copied()
     }
 
     pub fn details_for_entry(
@@ -742,9 +773,11 @@ impl GitBlame {
                     let Some(entries) = entries else {
                         continue;
                     };
+                    let commit_recency = rank_commits_by_age(&entries);
                     this.buffers.insert(
                         id,
                         GitBlameBuffer {
+                            commit_recency,
                             buffer_edits,
                             buffer_snapshot: snapshot,
                             entries,
@@ -1598,6 +1631,31 @@ mod tests {
             }
         }
         blame_entries
+    }
+
+    #[test]
+    fn test_commits_are_ranked_from_oldest_to_newest() {
+        let entry = |sha: &str, range: Range<u32>, author_time| BlameEntry {
+            author_time: Some(author_time),
+            ..blame_entry(sha, range)
+        };
+        let entries = build_blame_entry_sum_tree(
+            vec![
+                entry("bbbbbb", 0..1, 200),
+                entry("aaaaaa", 1..2, 100),
+                entry("cccccc", 2..3, 300),
+                entry("000000", 3..4, 400),
+                entry("bbbbbb", 4..5, 200),
+            ],
+            4,
+        );
+        let recency = rank_commits_by_age(&entries);
+        let recency_of = |sha: &str| recency.get(&sha.parse().expect("valid sha")).copied();
+
+        assert_eq!(recency_of("aaaaaa"), Some(0.0));
+        assert_eq!(recency_of("bbbbbb"), Some(0.5));
+        assert_eq!(recency_of("cccccc"), Some(1.0));
+        assert_eq!(recency_of("000000"), None);
     }
 
     fn blame_entry(sha: &str, range: Range<u32>) -> BlameEntry {

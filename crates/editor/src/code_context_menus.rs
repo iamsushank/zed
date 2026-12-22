@@ -2920,6 +2920,22 @@ impl CodeActionsMenu {
         }
     }
 
+    // The gutter run icon lists only run and debug choices, so its popup is a plain menu rather
+    // than the code actions popup.
+    fn is_run_menu(&self) -> bool {
+        matches!(self.deployed_from, Some(CodeActionSource::RunMenu(_)))
+    }
+
+    fn row_label(action: &CodeActionsItem, is_run_menu: bool) -> String {
+        match action {
+            CodeActionsItem::Task(..) if is_run_menu => format!("Run '{}'", action.menu_label()),
+            CodeActionsItem::DebugScenario(scenario) if is_run_menu => {
+                format!("Debug '{}'", scenario.label)
+            }
+            _ => action.menu_label(),
+        }
+    }
+
     fn header_bulb_color(&self) -> Color {
         if self.has_error_diagnostic {
             Color::Error
@@ -2942,24 +2958,29 @@ impl CodeActionsMenu {
         let has_error_diagnostic = self.has_error_diagnostic;
         let is_quick_action_bar = matches!(self.origin(), ContextMenuOrigin::QuickActionBar);
         let filter_query = self.filter_query.clone();
+        let is_run_menu = self.is_run_menu();
+        let show_header = !is_run_menu || !filter_query.is_empty();
 
         let header = h_flex()
+            .debug_selector(|| "code-actions-header".into())
             .h(px(28.))
             .px(px(10.))
             .gap_2()
             .border_b_1()
             .border_color(colors.border_variant)
-            .child(
-                Icon::new(IconName::Lightbulb)
-                    .size(IconSize::Small)
-                    .color(self.header_bulb_color()),
-            )
-            .child(
-                Label::new("Context Actions")
-                    .size(LabelSize::Small)
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Default),
-            )
+            .when(!is_run_menu, |this| {
+                this.child(
+                    Icon::new(IconName::Lightbulb)
+                        .size(IconSize::Small)
+                        .color(self.header_bulb_color()),
+                )
+                .child(
+                    Label::new("Context Actions")
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::SEMIBOLD)
+                        .color(Color::Default),
+                )
+            })
             .when(!filter_query.is_empty(), |this| {
                 this.child(
                     div()
@@ -2978,10 +2999,12 @@ impl CodeActionsMenu {
             .iter()
             .enumerate()
             .filter_map(|(row_ix, row)| match row {
-                CodeActionsMenuRow::Item { item_ix, .. } => self
-                    .actions
-                    .get(*item_ix)
-                    .map(|action| (row_ix, action.menu_label().chars().count())),
+                CodeActionsMenuRow::Item { item_ix, .. } => {
+                    self.actions.get(*item_ix).map(|action| {
+                        let label = Self::row_label(&action, is_run_menu);
+                        (row_ix, label.chars().count())
+                    })
+                }
                 CodeActionsMenuRow::Divider => None,
             })
             .max_by_key(|(_, len)| *len)
@@ -3049,12 +3072,19 @@ impl CodeActionsMenu {
                                         CodeActionGroup::Intention => {
                                             (IconName::Lightbulb, Color::Warning)
                                         }
-                                        CodeActionGroup::Task => match action {
-                                            CodeActionsItem::DebugScenario(_) => {
-                                                (IconName::Debug, Color::Muted)
+                                        CodeActionGroup::Task => {
+                                            let color = if is_run_menu {
+                                                Color::Success
+                                            } else {
+                                                Color::Muted
+                                            };
+                                            match action {
+                                                CodeActionsItem::DebugScenario(_) => {
+                                                    (IconName::Debug, color)
+                                                }
+                                                _ => (IconName::PlayFilled, color),
                                             }
-                                            _ => (IconName::PlayFilled, Color::Muted),
-                                        },
+                                        }
                                         CodeActionGroup::Disabled => {
                                             (IconName::Lightbulb, Color::Disabled)
                                         }
@@ -3098,7 +3128,10 @@ impl CodeActionsMenu {
                                                         .when(!disabled && selected, |this| {
                                                             this.text_color(colors.text_accent)
                                                         })
-                                                        .child(action.menu_label()),
+                                                        .child(Self::row_label(
+                                                            &action,
+                                                            is_run_menu,
+                                                        )),
                                                 )
                                                 .when(*has_options, |this| {
                                                     this.child(
@@ -3144,6 +3177,7 @@ impl CodeActionsMenu {
             "Alt+Enter Context actions · Enter Apply · Esc Cancel"
         };
         let footer = h_flex()
+            .debug_selector(|| "code-actions-footer".into())
             .h(px(24.))
             .px(px(10.))
             .gap_2()
@@ -3158,9 +3192,9 @@ impl CodeActionsMenu {
             .child(
                 v_flex()
                     .occlude()
-                    .child(header)
+                    .when(show_header, |this| this.child(header))
                     .child(div().py_1().child(body))
-                    .child(footer),
+                    .when(!is_run_menu, |this| this.child(footer)),
             )
             .into_any_element()
     }
@@ -3174,7 +3208,7 @@ impl CodeActionsMenu {
         let item_ix = self.selected_action_index()?;
         let action = self.actions.get(item_ix)?;
 
-        let label = action.menu_label();
+        let label = Self::row_label(&action, self.is_run_menu());
         let text_system = window.text_system();
         let mut line_wrapper = text_system.line_wrapper(
             window.text_style().font(),
@@ -3210,6 +3244,90 @@ impl CodeActionsMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn test_run_menu_has_no_context_actions_heading(cx: &mut gpui::TestAppContext) {
+        use language::Point;
+
+        crate::editor_tests::init_test(cx, |_| {});
+        let mut cx = crate::test::editor_test_context::EditorTestContext::new(cx).await;
+        cx.set_state("ˇfn main() {}");
+
+        let resolved_task = task::TaskTemplate {
+            label: "go test".to_string(),
+            command: "go".to_string(),
+            ..Default::default()
+        }
+        .resolve_task("test", &TaskContext::default())
+        .expect("template resolves");
+        let scenario = DebugScenario {
+            adapter: "Delve".into(),
+            label: "go test".into(),
+            build: None,
+            config: Default::default(),
+            tcp_connection: None,
+        };
+        assert_eq!(
+            CodeActionsMenu::row_label(&CodeActionsItem::DebugScenario(scenario.clone()), true),
+            "Debug 'go test'"
+        );
+        assert_eq!(
+            CodeActionsMenu::row_label(
+                &CodeActionsItem::Task(TaskSourceKind::UserInput, resolved_task.clone()),
+                true
+            ),
+            "Run 'go test'"
+        );
+
+        for (deployed_from, has_heading) in [
+            (CodeActionSource::RunMenu(DisplayRow(0)), false),
+            (CodeActionSource::Indicator(DisplayRow(0)), true),
+        ] {
+            cx.update_editor(|editor, _, cx| {
+                let buffer = editor
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .expect("singleton buffer");
+                let position = editor
+                    .buffer()
+                    .read(cx)
+                    .snapshot(cx)
+                    .anchor_before(Point::zero());
+                let tasks = ResolvedTasks {
+                    templates: [(TaskSourceKind::UserInput, resolved_task.clone())]
+                        .into_iter()
+                        .collect(),
+                    position,
+                };
+                *editor.context_menu.borrow_mut() =
+                    Some(CodeContextMenu::CodeActions(CodeActionsMenu::new(
+                        buffer,
+                        CodeActionContents::new(
+                            Some(tasks),
+                            None,
+                            vec![scenario.clone()],
+                            TaskContext::default(),
+                        ),
+                        Some(deployed_from.clone()),
+                        false,
+                    )));
+                cx.notify();
+            });
+            cx.run_until_parked();
+
+            assert_eq!(
+                cx.debug_bounds("code-actions-header").is_some(),
+                has_heading,
+                "{deployed_from:?}"
+            );
+            assert_eq!(
+                cx.debug_bounds("code-actions-footer").is_some(),
+                has_heading,
+                "{deployed_from:?}"
+            );
+        }
+    }
 
     fn bold() -> HighlightStyle {
         FontWeight::BOLD.into()

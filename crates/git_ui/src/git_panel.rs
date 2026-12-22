@@ -3224,8 +3224,6 @@ impl GitPanel {
             merge_editor::MergeEditorView::open(
                 repository,
                 repo_path,
-                "Yours",
-                "Theirs",
                 self.workspace.clone(),
                 Some(on_resolved),
                 window,
@@ -3360,6 +3358,7 @@ impl GitPanel {
                         right_buffer,
                         is_right_editable: is_right_editable
                             && !entry.status.is_deleted(),
+                        left_path: None,
                     });
                 }
 
@@ -3389,18 +3388,12 @@ impl GitPanel {
             self.open_side_by_side_diff(window, cx);
             return;
         }
-        let entry_primary_click_action =
-            GitPanelSettings::get_global(cx).entry_primary_click_action;
-        let action = match (entry_primary_click_action, secondary) {
-            (GitPanelClickBehavior::ProjectDiff, false) => GitPanelClickBehavior::ProjectDiff,
-            (GitPanelClickBehavior::ProjectDiff, true) => GitPanelClickBehavior::FileDiff,
-            (GitPanelClickBehavior::FileDiff, false) => GitPanelClickBehavior::FileDiff,
-            (GitPanelClickBehavior::FileDiff, true) => GitPanelClickBehavior::ProjectDiff,
-            (GitPanelClickBehavior::ViewFile, false) => GitPanelClickBehavior::ViewFile,
-            (GitPanelClickBehavior::ViewFile, true) => GitPanelClickBehavior::ProjectDiff,
-        };
-        match action {
-            GitPanelClickBehavior::ProjectDiff => {
+        match GitPanelSettings::get_global(cx).entry_primary_click_action {
+            // A branch comparison has no double-click diff of its own, so a click still opens it.
+            GitPanelClickBehavior::SelectOnly if !self.is_branch_mode() => {
+                self.list_focus_handle.focus(window, cx);
+            }
+            GitPanelClickBehavior::SelectOnly | GitPanelClickBehavior::ProjectDiff => {
                 self.open_diff(&Default::default(), window, cx);
                 self.list_focus_handle.focus(window, cx);
             }
@@ -16760,6 +16753,46 @@ mod tests {
         draw_panel_frames(cx);
         panel.update_in(cx, |panel, window, _| {
             assert!(panel.list_focus_handle.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_double_click_opens_only_the_side_by_side_diff(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "first": "modified\n",
+            }),
+            &[("first", StatusCode::Modified)],
+        )
+        .await;
+        let cx = &mut cx;
+        panel.update_in(cx, |panel, _, _| {
+            panel.selected_entry = entry_index_for_repo_path(panel, &repo_path("first"));
+        });
+        let opened_item_count = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count())
+        };
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open_selected_entry_on_click(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(opened_item_count(cx), 0, "a single click only selects");
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open_selected_entry_on_click(true, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(opened_item_count(cx), 1);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .item_of_type::<merge_editor::SideBySideDiffView>(cx)
+                    .is_some()
+            );
         });
     }
 

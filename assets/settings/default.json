@@ -1207,9 +1207,11 @@
     "commit_title_max_length": 0,
     // Default action when clicking a changed file in the Git panel.
     //
-    // Choices: project_diff, file_diff, view_file
-    // Default: project_diff
-    "entry_primary_click_action": "project_diff",
+    // A double-click always opens the side-by-side diff.
+    //
+    // Choices: select_only, project_diff, file_diff, view_file
+    // Default: select_only
+    "entry_primary_click_action": "select_only",
     // Whether the commit message editor is shown in the git panel by default.
     //
     // Choices: expanded, collapsed
