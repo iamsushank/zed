@@ -184,13 +184,7 @@ impl DapLocator for CargoLocator {
 
         let mut test_name = None;
         if is_test {
-            test_name = build_config
-                .args
-                .iter()
-                .rev()
-                .take_while(|name| "--" != name.as_str())
-                .find(|name| !name.starts_with("-"))
-                .cloned();
+            test_name = test_name_from_args(&build_config.args);
         }
         let executable = {
             if let Some(name) = test_name.as_ref().and_then(|name| {
@@ -236,9 +230,53 @@ fn build_test_binary_args(test_name: Option<&str>, is_test: bool, is_ignored: bo
     args
 }
 
+fn test_name_from_args(args: &[String]) -> Option<String> {
+    let mut args = args
+        .iter()
+        .rev()
+        .take_while(|arg| "--" != arg.as_str())
+        .peekable();
+    while let Some(arg) = args.next() {
+        let is_package_name = args
+            .peek()
+            .is_some_and(|previous| matches!(previous.as_str(), "-p" | "--package"));
+        // The last one left is the subcommand itself.
+        let is_subcommand = args.peek().is_none() && matches!(arg.as_str(), "test" | "t");
+        if !arg.starts_with('-') && !is_package_name && !is_subcommand {
+            return Some(arg.clone());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_test_binary_args;
+    use super::{build_test_binary_args, test_name_from_args};
+
+    #[test]
+    fn package_is_not_mistaken_for_a_test_name() {
+        let name = |args: &[&str]| {
+            test_name_from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(name(&["test", "-p", "demo", "--lib", "--no-run"]), None);
+        assert_eq!(name(&["test", "--no-run"]), None);
+        assert_eq!(
+            name(&["test", "-p", "demo", "parser", "--no-run"]),
+            Some("parser".to_owned())
+        );
+        assert_eq!(
+            name(&[
+                "test",
+                "-p",
+                "demo",
+                "--no-run",
+                "--",
+                "--include-ignored",
+                "parses"
+            ]),
+            Some("parses".to_owned())
+        );
+    }
 
     #[test]
     fn non_test_invocation_has_no_test_args() {

@@ -1080,7 +1080,7 @@ impl ContextProvider for RustContextProvider {
                     "test".into(),
                     "-p".into(),
                     RUST_PACKAGE_TASK_VARIABLE.template_value(),
-                    "--".into(),
+                    // Not after a `--`: this can be a flag for cargo, such as `--lib`.
                     RUST_TEST_FRAGMENT_TASK_VARIABLE.template_value(),
                 ],
                 tags: vec!["rust-mod-test".to_owned()],
@@ -2461,6 +2461,41 @@ path = "src/nested/main.rs"
             "--bin=x",
         );
         check([], "/project/src/main.rs", "--");
+    }
+
+    #[gpui::test]
+    async fn test_module_test_task_passes_its_target_to_cargo(cx: &mut TestAppContext) {
+        let templates = cx
+            .update(|cx| {
+                let settings_store = SettingsStore::test(cx);
+                cx.set_global(settings_store);
+                RustContextProvider.associated_tasks(None, cx)
+            })
+            .await
+            .expect("Rust has associated tasks");
+        let template = templates
+            .0
+            .iter()
+            .find(|template| template.tags.iter().any(|tag| tag == "rust-mod-test"))
+            .expect("Rust has a task for test modules");
+        let resolved = |fragment: &str| {
+            let context = task::TaskContext {
+                task_variables: TaskVariables::from_iter([
+                    (VariableName::Stem, "lib".to_owned()),
+                    (RUST_PACKAGE_TASK_VARIABLE, "demo".to_owned()),
+                    (RUST_MANIFEST_DIRNAME_TASK_VARIABLE, "/demo".to_owned()),
+                    (RUST_TEST_FRAGMENT_TASK_VARIABLE, fragment.to_owned()),
+                ]),
+                ..Default::default()
+            };
+            template
+                .resolve_task("test", &context)
+                .expect("the task resolves")
+                .resolved
+                .args
+        };
+        assert_eq!(resolved("--lib"), ["test", "-p", "demo", "--lib"]);
+        assert_eq!(resolved("parser"), ["test", "-p", "demo", "parser"]);
     }
 
     #[test]
