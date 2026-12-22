@@ -1057,8 +1057,10 @@ pub enum GitPanelCommitEditor {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum GitPanelClickBehavior {
-    /// Open the project diff, showing all changed files.
+    /// Only select the file; a double-click opens its side-by-side diff.
     #[default]
+    SelectOnly,
+    /// Open the project diff, showing all changed files.
     ProjectDiff,
     /// Open a single-file diff view.
     FileDiff,
