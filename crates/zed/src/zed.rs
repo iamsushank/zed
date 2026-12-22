@@ -193,6 +193,33 @@ actions!(
     ]
 );
 
+fn empty_pane_hints() -> Vec<workspace::EmptyPaneHint> {
+    vec![
+        workspace::EmptyPaneHint {
+            label: "Search Everywhere".into(),
+            action: Some(Box::new(|| search_everywhere::Toggle.boxed_clone())),
+        },
+        workspace::EmptyPaneHint {
+            label: "Project".into(),
+            action: Some(Box::new(|| {
+                zed_actions::project_panel::ToggleFocus.boxed_clone()
+            })),
+        },
+        workspace::EmptyPaneHint {
+            label: "Go to File".into(),
+            action: Some(Box::new(|| search_everywhere::ToggleFiles.boxed_clone())),
+        },
+        workspace::EmptyPaneHint {
+            label: "Recent Files".into(),
+            action: Some(Box::new(|| recent_files::Toggle.boxed_clone())),
+        },
+        workspace::EmptyPaneHint {
+            label: "Navigation Bar".into(),
+            action: None,
+        },
+    ]
+}
+
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -204,35 +231,7 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &RestoreBanner, cx| title_bar::restore_banner(cx));
 
-    workspace::set_empty_pane_hints(
-        vec![
-            workspace::EmptyPaneHint {
-                label: "Search Everywhere".into(),
-                action: Some(Box::new(|| search_everywhere::Toggle.boxed_clone())),
-            },
-            workspace::EmptyPaneHint {
-                label: "Project".into(),
-                action: Some(Box::new(|| {
-                    zed_actions::project_panel::ToggleFocus.boxed_clone()
-                })),
-            },
-            workspace::EmptyPaneHint {
-                label: "Go to File".into(),
-                action: Some(Box::new(|| search_everywhere::ToggleFiles.boxed_clone())),
-            },
-            workspace::EmptyPaneHint {
-                label: "Recent Files".into(),
-                action: Some(Box::new(|| {
-                    workspace::ToggleFileFinder::default().boxed_clone()
-                })),
-            },
-            workspace::EmptyPaneHint {
-                label: "Navigation Bar".into(),
-                action: None,
-            },
-        ],
-        cx,
-    );
+    workspace::set_empty_pane_hints(empty_pane_hints(), cx);
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
@@ -5940,6 +5939,16 @@ mod tests {
     }
 
     actions!(test_only, [ActionA, ActionB]);
+
+    #[test]
+    fn test_recent_files_hint_opens_recent_files() {
+        let action = empty_pane_hints()
+            .into_iter()
+            .find(|hint| hint.label == "Recent Files")
+            .and_then(|hint| hint.action)
+            .map(|action| action());
+        assert!(action.is_some_and(|action| action.partial_eq(&recent_files::Toggle)));
+    }
 
     #[gpui::test]
     fn test_all_bundled_base_keymaps_load(cx: &mut TestAppContext) {
