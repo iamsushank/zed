@@ -137,7 +137,11 @@ impl TitleBar {
         self.recent_run_configurations.insert(0, label.clone());
         self.recent_run_configurations
             .truncate(MAX_RECENT_RUN_CONFIGURATIONS);
-        self.persist_label_list(RUN_CONFIG_RECENT_KEY_PREFIX, &self.recent_run_configurations, cx);
+        self.persist_label_list(
+            RUN_CONFIG_RECENT_KEY_PREFIX,
+            &self.recent_run_configurations,
+            cx,
+        );
     }
 
     fn toggle_pinned_configuration(&mut self, label: &SharedString, cx: &mut gpui::App) {
@@ -150,7 +154,11 @@ impl TitleBar {
         } else {
             self.pinned_run_configurations.push(label.clone());
         }
-        self.persist_label_list(RUN_CONFIG_PINNED_KEY_PREFIX, &self.pinned_run_configurations, cx);
+        self.persist_label_list(
+            RUN_CONFIG_PINNED_KEY_PREFIX,
+            &self.pinned_run_configurations,
+            cx,
+        );
     }
 
     fn select_run_configuration(&mut self, label: SharedString, cx: &mut Context<Self>) {
@@ -236,7 +244,8 @@ impl TitleBar {
                             SharedString::from(task.display_label().to_string()),
                         );
                         config_types.insert(label.clone(), kind.config_type());
-                        commands.insert(label.clone(), SharedString::from(template.command.clone()));
+                        commands
+                            .insert(label.clone(), SharedString::from(template.command.clone()));
                         debuggable.insert(label.clone(), debug_adapter_for_task(&kind).is_some());
                         labels.push(label);
                     }
@@ -337,16 +346,7 @@ impl TitleBar {
             return;
         };
         self.record_recent_configuration(&label, cx);
-        let task_label = label.clone();
-        workspace.update(cx, |_, cx| {
-            tasks_ui::spawn_tasks_filtered(
-                move |(_, task)| task.label.as_str() == task_label.as_ref(),
-                None,
-                window,
-                cx,
-            )
-            .detach_and_log_err(cx);
-        });
+        run_labeled_configuration(workspace, label, window, cx);
         self.poll_running_state(window, cx);
     }
 
@@ -434,22 +434,18 @@ impl TitleBar {
     fn render_more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = cx.weak_entity();
         let current = self.current_run_configuration.clone();
-        let current_display = current
-            .as_ref()
-            .map(|label| {
-                self.run_configuration_display_labels
-                    .get(label)
-                    .unwrap_or(label)
-                    .clone()
-            });
-        let current_debuggable = current
-            .as_ref()
-            .is_some_and(|label| {
-                self.run_configuration_debuggable
-                    .get(label)
-                    .copied()
-                    .unwrap_or(false)
-            });
+        let current_display = current.as_ref().map(|label| {
+            self.run_configuration_display_labels
+                .get(label)
+                .unwrap_or(label)
+                .clone()
+        });
+        let current_debuggable = current.as_ref().is_some_and(|label| {
+            self.run_configuration_debuggable
+                .get(label)
+                .copied()
+                .unwrap_or(false)
+        });
         let has_running_task = self.has_running_task(cx);
         let hover_bg = cx.theme().colors().ghost_element_hover;
 
@@ -463,17 +459,13 @@ impl TitleBar {
                     {
                         let run_tb = title_bar.clone();
                         let run_label = label.clone();
-                        menu = menu.entry(
-                            format!("Run '{display}'"),
-                            None,
-                            move |window, cx| {
-                                run_tb
-                                    .update(cx, |tb, cx| {
-                                        tb.run_configuration_by_label(run_label.clone(), window, cx)
-                                    })
-                                    .log_err();
-                            },
-                        );
+                        menu = menu.entry(format!("Run '{display}'"), None, move |window, cx| {
+                            run_tb
+                                .update(cx, |tb, cx| {
+                                    tb.run_configuration_by_label(run_label.clone(), window, cx)
+                                })
+                                .log_err();
+                        });
                         if current_debuggable {
                             let debug_tb = title_bar.clone();
                             let debug_label = label;
@@ -500,7 +492,11 @@ impl TitleBar {
                     menu = menu.entry("Edit Configurations…", None, move |window, cx| {
                         edit_tb
                             .update(cx, |tb, cx| {
-                                tb.open_edit_configurations_dialog(edit_selected.clone(), window, cx)
+                                tb.open_edit_configurations_dialog(
+                                    edit_selected.clone(),
+                                    window,
+                                    cx,
+                                )
                             })
                             .log_err();
                     });
@@ -508,7 +504,9 @@ impl TitleBar {
                         let stop_tb = title_bar;
                         menu = menu.entry("Stop All", None, move |window, cx| {
                             stop_tb
-                                .update(cx, |title_bar, cx| title_bar.stop_running_tasks(window, cx))
+                                .update(cx, |title_bar, cx| {
+                                    title_bar.stop_running_tasks(window, cx)
+                                })
                                 .log_err();
                         });
                     }
@@ -575,27 +573,11 @@ impl TitleBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self
-            .workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
-        else {
+        let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let display_label = self.run_configuration_display_labels.get(label).cloned();
-        let terminals = panel.read(cx).running_task_terminals(cx);
-        for terminal in terminals {
-            let matches = terminal.read(cx).task().is_some_and(|task| {
-                let full_label = task.spawned_task.full_label.as_str();
-                full_label == label.as_ref()
-                    || display_label
-                        .as_ref()
-                        .is_some_and(|display| full_label == display.as_ref())
-            });
-            if matches {
-                terminal.update(cx, |terminal, _| terminal.kill_active_task());
-            }
-        }
+        stop_labeled_configuration(&workspace, label.as_ref(), display_label.as_deref(), cx);
         self.poll_running_state(window, cx);
     }
 
@@ -756,25 +738,22 @@ impl TitleBar {
                             .pr(px(2.))
                             .gap(px(6.))
                             .items_center()
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .child(trigger_icon)
-                                    .when(current_running, |this| {
-                                        this.child(
-                                            div()
-                                                .absolute()
-                                                .top(px(-2.))
-                                                .right(px(-2.))
-                                                .size(px(7.))
-                                                .rounded_full()
-                                                .bg(success_color)
-                                                .border_1()
-                                                .border_color(bg),
-                                        )
-                                    }),
-                            )
+                            .child(div().relative().flex_none().child(trigger_icon).when(
+                                current_running,
+                                |this| {
+                                    this.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-2.))
+                                            .right(px(-2.))
+                                            .size(px(7.))
+                                            .rounded_full()
+                                            .bg(success_color)
+                                            .border_1()
+                                            .border_color(bg),
+                                    )
+                                },
+                            ))
                             .child(
                                 h_flex()
                                     .min_w_0()
@@ -953,16 +932,12 @@ impl TitleBar {
                     )
                     .when(running_count > 1, |this| {
                         this.child(
-                            div()
-                                .absolute()
-                                .right(px(3.))
-                                .bottom(px(1.))
-                                .child(
-                                    Label::new(running_count.to_string())
-                                        .size(LabelSize::XSmall)
-                                        .weight(FontWeight::SEMIBOLD)
-                                        .color(Color::Custom(on_filled_color)),
-                                ),
+                            div().absolute().right(px(3.)).bottom(px(1.)).child(
+                                Label::new(running_count.to_string())
+                                    .size(LabelSize::XSmall)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(Color::Custom(on_filled_color)),
+                            ),
                         )
                     })
                     .into_any_element()
@@ -1109,6 +1084,50 @@ pub fn list_run_configurations(
             configurations
         })
     })
+}
+
+/// Runs the named run configuration, matching the toolbar Run button.
+pub fn run_labeled_configuration(
+    workspace: Entity<Workspace>,
+    label: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    workspace.update(cx, |_, cx| {
+        tasks_ui::spawn_tasks_filtered(
+            move |(_, task)| task.label.as_str() == label.as_ref(),
+            None,
+            window,
+            cx,
+        )
+        .detach_and_log_err(cx);
+    });
+}
+
+/// Stops running task terminals matching `label` or `display_label`, matching the toolbar Stop button.
+/// Returns the number of terminals stopped.
+pub fn stop_labeled_configuration(
+    workspace: &Entity<Workspace>,
+    label: &str,
+    display_label: Option<&str>,
+    cx: &mut App,
+) -> usize {
+    let Some(panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+        return 0;
+    };
+    let terminals = panel.read(cx).running_task_terminals(cx);
+    let mut stopped = 0;
+    for terminal in terminals {
+        let matches = terminal.read(cx).task().is_some_and(|task| {
+            let full_label = task.spawned_task.full_label.as_str();
+            full_label == label || display_label.is_some_and(|display| full_label == display)
+        });
+        if matches {
+            terminal.update(cx, |terminal, _| terminal.kill_active_task());
+            stopped += 1;
+        }
+    }
+    stopped
 }
 
 /// Starts debugging the named run configuration, matching the toolbar Debug button.
