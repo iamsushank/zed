@@ -10084,37 +10084,40 @@ impl Editor {
                 .context("refreshing debugger inlays")
                 .log_err()?;
 
-            let mut buffer_inline_values: HashMap<BufferId, Vec<InlayHint>> = HashMap::default();
-
-            for (buffer_id, inline_value) in inline_values
-                .into_iter()
-                .map(|hint| (hint.position.buffer_id, hint))
-            {
-                buffer_inline_values
-                    .entry(buffer_id)
-                    .or_default()
-                    .push(inline_value);
-            }
-
             editor
                 .update(cx, |editor, cx| {
                     let snapshot = editor.buffer.read(cx).snapshot(cx);
-                    let mut new_inlays = Vec::default();
 
-                    for (_buffer_id, inline_values) in buffer_inline_values {
-                        for hint in inline_values {
-                            let Some(anchor) = snapshot.anchor_in_excerpt(hint.position) else {
-                                continue;
-                            };
-                            let inlay = Inlay::debugger(
-                                post_inc(&mut editor.next_inlay_id),
-                                anchor,
-                                hint.text(),
-                            );
-                            if !inlay.text().chars().contains(&'\n') {
-                                new_inlays.push(inlay);
-                            }
+                    let mut values_by_row: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::default();
+                    for hint in inline_values {
+                        let Some(anchor) = snapshot.anchor_in_excerpt(hint.position) else {
+                            continue;
+                        };
+                        let point = anchor.to_point(&snapshot);
+                        let value = hint.text().to_string();
+                        if !value.contains('\n') {
+                            values_by_row
+                                .entry(point.row)
+                                .or_default()
+                                .push((point.column, value));
                         }
+                    }
+
+                    // As in OpenIDEA, a line's values follow its code rather than splitting it.
+                    let mut new_inlays = Vec::with_capacity(values_by_row.len());
+                    for (row, mut values) in values_by_row {
+                        values.sort_by_key(|(column, _)| *column);
+                        let values = values
+                            .into_iter()
+                            .map(|(_, value)| value)
+                            .unique()
+                            .join(", ");
+                        let line_end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+                        new_inlays.push(Inlay::debugger(
+                            post_inc(&mut editor.next_inlay_id),
+                            snapshot.anchor_after(line_end),
+                            format!("    {values}"),
+                        ));
                     }
 
                     let mut inlay_ids = new_inlays.iter().map(|inlay| inlay.id).collect();
