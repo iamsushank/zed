@@ -11772,8 +11772,30 @@ impl Editor {
         self.enable_lsp_data = false;
     }
 
-    fn disable_runnables(&mut self) {
+    pub fn disable_runnables(&mut self) {
         self.enable_runnables = false;
+    }
+
+    pub fn runnables_enabled(&self) -> bool {
+        self.enable_runnables && self.show_runnables != Some(false)
+    }
+
+    pub fn set_enable_runnables(
+        &mut self,
+        enable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enable_runnables == enable {
+            return;
+        }
+        self.enable_runnables = enable;
+        if enable {
+            self.refresh_runnables(None, window, cx);
+        } else {
+            self.clear_runnables(None);
+        }
+        cx.notify();
     }
 
     pub fn disable_code_lens(&mut self, cx: &mut Context<Self>) {

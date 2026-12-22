@@ -13,9 +13,7 @@ use language::{Buffer, BufferEvent, Capability, Point};
 use menu::Cancel;
 use project::Project;
 use theme::ActiveTheme as _;
-use ui::{
-    ContextMenu, Divider, IconButton, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
-};
+use ui::{ContextMenu, Divider, IconButton, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Item, ItemHandle, ItemNavHistory, SaveIntent, Workspace,
@@ -125,16 +123,8 @@ impl SideBySideDiffView {
         let clamped_index = initial_index.min(chain.len() - 1);
         let project = workspace.project().clone();
         let workspace_weak = workspace.weak_handle();
-        let view = cx.new(|cx| {
-            Self::new(
-                chain,
-                clamped_index,
-                project,
-                workspace_weak,
-                window,
-                cx,
-            )
-        });
+        let view =
+            cx.new(|cx| Self::new(chain, clamped_index, project, workspace_weak, window, cx));
         workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
         Some(view)
     }
@@ -191,16 +181,30 @@ impl SideBySideDiffView {
         });
 
         let left_editor = cx.new(|cx| {
-            let mut editor =
-                Editor::for_multibuffer(left_multibuffer.clone(), Some(project.clone()), window, cx);
+            let mut editor = Editor::for_multibuffer(
+                left_multibuffer.clone(),
+                Some(project.clone()),
+                window,
+                cx,
+            );
             editor.set_read_only(true);
+            editor.disable_runnables();
+            editor.set_show_runnables(false, cx);
             editor.set_should_serialize(false, cx);
             editor
         });
         let right_editor = cx.new(|cx| {
-            let mut editor =
-                Editor::for_multibuffer(right_multibuffer.clone(), Some(project.clone()), window, cx);
+            let mut editor = Editor::for_multibuffer(
+                right_multibuffer.clone(),
+                Some(project.clone()),
+                window,
+                cx,
+            );
             editor.set_read_only(!request.is_right_editable);
+            if !request.is_right_editable {
+                editor.disable_runnables();
+                editor.set_show_runnables(false, cx);
+            }
             editor.set_should_serialize(false, cx);
             editor
         });
@@ -212,10 +216,7 @@ impl SideBySideDiffView {
         let recompute_task = cx.spawn_in(window, async move |this, cx| {
             while left_changes_rx.recv().await.is_ok() {
                 loop {
-                    let mut timer = cx
-                        .background_executor()
-                        .timer(RECOMPUTE_DEBOUNCE)
-                        .fuse();
+                    let mut timer = cx.background_executor().timer(RECOMPUTE_DEBOUNCE).fuse();
                     let mut recv = pin!(left_changes_rx.recv().fuse());
                     select_biased! {
                         _ = timer => break,
@@ -313,13 +314,9 @@ impl SideBySideDiffView {
         buffer
     }
 
-    fn subscribe_right_buffer(
-        buffer: &Entity<Buffer>,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
+    fn subscribe_right_buffer(buffer: &Entity<Buffer>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(buffer, move |this, _, event, _| {
-            if matches!(event, BufferEvent::Edited { .. })
-                && this.left_changes_tx.send(()).is_err()
+            if matches!(event, BufferEvent::Edited { .. }) && this.left_changes_tx.send(()).is_err()
             {
                 log::debug!("diff recompute channel closed");
             }
@@ -332,12 +329,18 @@ impl SideBySideDiffView {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         let left_sub = cx.subscribe(left_editor, |this, _, event, cx| {
-            if matches!(event, EditorEvent::ScrollPositionChanged { local: true, .. }) {
+            if matches!(
+                event,
+                EditorEvent::ScrollPositionChanged { local: true, .. }
+            ) {
                 this.sync_scroll_from(true, cx);
             }
         });
         let right_sub = cx.subscribe(right_editor, |this, _, event, cx| {
-            if matches!(event, EditorEvent::ScrollPositionChanged { local: true, .. }) {
+            if matches!(
+                event,
+                EditorEvent::ScrollPositionChanged { local: true, .. }
+            ) {
                 this.sync_scroll_from(false, cx);
             }
         });
@@ -442,14 +445,20 @@ impl SideBySideDiffView {
                     .into_iter()
                     .map(|r| {
                         let start = Point::new(r.start.min(max.row), 0);
-                        let end = Point::new(r.end.min(max.row), if r.end > max.row { max.column } else { 0 });
+                        let end = Point::new(
+                            r.end.min(max.row),
+                            if r.end > max.row { max.column } else { 0 },
+                        );
                         start..end
                     })
                     .collect()
             };
             (to_points(l, left_max), to_points(r, right_max))
         } else {
-            (vec![Point::zero()..left_max], vec![Point::zero()..right_max])
+            (
+                vec![Point::zero()..left_max],
+                vec![Point::zero()..right_max],
+            )
         };
 
         self.left_multibuffer.update(cx, |mb, cx| {
@@ -487,19 +496,35 @@ impl SideBySideDiffView {
 
         let mut left_word_anchors = Vec::new();
         let mut right_word_anchors = Vec::new();
-        let mut left_row_highlights: Vec<(Range<multi_buffer::Anchor>, fn(&App) -> Hsla, DiffHunkKind)> = Vec::new();
-        let mut right_row_highlights: Vec<(Range<multi_buffer::Anchor>, fn(&App) -> Hsla, DiffHunkKind)> = Vec::new();
+        let mut left_row_highlights: Vec<(
+            Range<multi_buffer::Anchor>,
+            fn(&App) -> Hsla,
+            DiffHunkKind,
+        )> = Vec::new();
+        let mut right_row_highlights: Vec<(
+            Range<multi_buffer::Anchor>,
+            fn(&App) -> Hsla,
+            DiffHunkKind,
+        )> = Vec::new();
 
         for hunk in &self.computed.hunks {
             let left_color: fn(&App) -> Hsla = match hunk.kind {
-                DiffHunkKind::Deleted => |cx| cx.theme().colors().version_control_deleted.opacity(0.18),
-                DiffHunkKind::Modified => |cx| cx.theme().colors().version_control_modified.opacity(0.16),
+                DiffHunkKind::Deleted => {
+                    |cx| cx.theme().colors().version_control_deleted.opacity(0.18)
+                }
+                DiffHunkKind::Modified => {
+                    |cx| cx.theme().colors().version_control_modified.opacity(0.16)
+                }
                 DiffHunkKind::Added => |cx| cx.theme().colors().version_control_added.opacity(0.10),
             };
             let right_color: fn(&App) -> Hsla = match hunk.kind {
                 DiffHunkKind::Added => |cx| cx.theme().colors().version_control_added.opacity(0.18),
-                DiffHunkKind::Modified => |cx| cx.theme().colors().version_control_modified.opacity(0.16),
-                DiffHunkKind::Deleted => |cx| cx.theme().colors().version_control_deleted.opacity(0.10),
+                DiffHunkKind::Modified => {
+                    |cx| cx.theme().colors().version_control_modified.opacity(0.16)
+                }
+                DiffHunkKind::Deleted => {
+                    |cx| cx.theme().colors().version_control_deleted.opacity(0.10)
+                }
             };
 
             if !hunk.left_rows.is_empty() {
@@ -621,10 +646,11 @@ impl SideBySideDiffView {
 
         self.left_buffer = Self::new_left_buffer(request, left_text, &self.project, cx);
         self.right_buffer = right_buffer;
-        self._buffer_subscription =
-            Self::subscribe_right_buffer(&self.right_buffer, cx);
+        self._buffer_subscription = Self::subscribe_right_buffer(&self.right_buffer, cx);
         self.right_editor.update(cx, |editor, cx| {
             editor.set_read_only(!editable);
+            editor.set_enable_runnables(editable, window, cx);
+            editor.set_show_runnables(editable, cx);
             cx.notify();
         });
 
@@ -636,8 +662,7 @@ impl SideBySideDiffView {
     }
 
     pub fn step_difference(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next_idx) =
-            step_hunk_index(self.active_hunk, self.computed.hunks.len(), forward)
+        let Some(next_idx) = step_hunk_index(self.active_hunk, self.computed.hunks.len(), forward)
         else {
             return;
         };
@@ -730,13 +755,25 @@ impl SideBySideDiffView {
         }
     }
 
-    fn build_connector_bands(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<ConnectorBand> {
-        let left_scroll = self.left_editor.update(cx, |editor, cx| editor.scroll_position(cx)).y as f32;
-        let right_scroll = self.right_editor.update(cx, |editor, cx| editor.scroll_position(cx)).y as f32;
-        let line_height = f32::from(
-            self.left_editor
-                .update(cx, |editor, cx| editor.style(cx).text.line_height_in_pixels(window.rem_size())),
-        );
+    fn build_connector_bands(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<ConnectorBand> {
+        let left_scroll = self
+            .left_editor
+            .update(cx, |editor, cx| editor.scroll_position(cx))
+            .y as f32;
+        let right_scroll = self
+            .right_editor
+            .update(cx, |editor, cx| editor.scroll_position(cx))
+            .y as f32;
+        let line_height = f32::from(self.left_editor.update(cx, |editor, cx| {
+            editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size())
+        }));
         let colors = cx.theme().colors();
 
         self.computed
@@ -801,11 +838,14 @@ impl SideBySideDiffView {
             )
             .child(Divider::vertical().h(px(14.)).mx_1())
             .child(
-                IconButton::new("diff-mode-toggle", if view_mode == DiffViewMode::SideBySide {
-                    IconName::DiffUnified
-                } else {
-                    IconName::DiffSplit
-                })
+                IconButton::new(
+                    "diff-mode-toggle",
+                    if view_mode == DiffViewMode::SideBySide {
+                        IconName::DiffUnified
+                    } else {
+                        IconName::DiffSplit
+                    },
+                )
                 .icon_size(IconSize::Small)
                 .tooltip(Tooltip::text(if view_mode == DiffViewMode::SideBySide {
                     "Switch to Unified View"
@@ -977,9 +1017,17 @@ impl SideBySideDiffView {
                 .gap_2()
                 .border_b_1()
                 .border_color(colors.border)
-                .child(Label::new(left_label).size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    Label::new(left_label)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
                 .child(Label::new("→").size(LabelSize::Small).color(Color::Muted))
-                .child(Label::new(right_label).size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    Label::new(right_label)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
                 .into_any_element();
         }
 
@@ -995,21 +1043,38 @@ impl SideBySideDiffView {
                     .min_w_0()
                     .px_3()
                     .gap_2()
-                    .child(Label::new(left_label).size(LabelSize::Small).color(Color::Muted).truncate())
+                    .child(
+                        Label::new(left_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
                     .child(
                         Label::new("Read-only")
                             .size(LabelSize::XSmall)
                             .color(Color::Placeholder),
                     ),
             )
-            .child(div().flex_none().w(px(BAND_WIDTH)).border_l_1().border_r_1().border_color(colors.border))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(BAND_WIDTH))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(colors.border),
+            )
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .px_3()
                     .gap_2()
-                    .child(Label::new(right_label).size(LabelSize::Small).color(Color::Muted).truncate())
+                    .child(
+                        Label::new(right_label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
                     .when(!editable, |this| {
                         this.child(
                             Label::new("Read-only")
@@ -1038,97 +1103,99 @@ impl SideBySideDiffView {
             .bg(colors.editor_background)
             .font_buffer(cx)
             .text_sm()
-            .children(self.unified_lines.iter().enumerate().map(|(ix, line)| match line {
-                UnifiedLine::Collapsed { hidden_lines } => h_flex()
-                    .id(("unified-collapsed", ix))
-                    .w_full()
-                    .h(px(22.))
-                    .justify_center()
-                    .bg(colors.surface_background)
-                    .border_y_1()
-                    .border_color(colors.border_variant)
-                    .cursor_pointer()
-                    .child(
-                        Label::new(format!("··· {hidden_lines} unchanged lines ···"))
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_collapse_unchanged(window, cx);
-                    }))
-                    .into_any_element(),
-                UnifiedLine::Context {
-                    left_line,
-                    right_line,
-                    text,
-                } => h_flex()
-                    .w_full()
-                    .px_2()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_color(colors.text_muted)
-                            .child(format!("{left_line:>4}")),
-                    )
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_color(colors.text_muted)
-                            .child(format!("{right_line:>4}")),
-                    )
-                    .child(div().flex_1().min_w_0().child(text.clone()))
-                    .into_any_element(),
-                UnifiedLine::Deleted {
-                    left_line,
-                    text,
-                    word_ranges,
-                    ..
-                } => h_flex()
-                    .w_full()
-                    .px_2()
-                    .gap_2()
-                    .when(show_lines, |this| this.bg(deleted_bg))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_color(colors.text_muted)
-                            .child(format!("{left_line:>4}")),
-                    )
-                    .child(div().w(px(40.)).flex_none().child("-"))
-                    .child(render_text_with_word_highlights(
+            .children(self.unified_lines.iter().enumerate().map(|(ix, line)| {
+                match line {
+                    UnifiedLine::Collapsed { hidden_lines } => h_flex()
+                        .id(("unified-collapsed", ix))
+                        .w_full()
+                        .h(px(22.))
+                        .justify_center()
+                        .bg(colors.surface_background)
+                        .border_y_1()
+                        .border_color(colors.border_variant)
+                        .cursor_pointer()
+                        .child(
+                            Label::new(format!("··· {hidden_lines} unchanged lines ···"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_collapse_unchanged(window, cx);
+                        }))
+                        .into_any_element(),
+                    UnifiedLine::Context {
+                        left_line,
+                        right_line,
                         text,
-                        if show_words { word_ranges } else { &[] },
-                        deleted_word_bg,
-                    ))
-                    .into_any_element(),
-                UnifiedLine::Added {
-                    right_line,
-                    text,
-                    word_ranges,
-                    ..
-                } => h_flex()
-                    .w_full()
-                    .px_2()
-                    .gap_2()
-                    .when(show_lines, |this| this.bg(added_bg))
-                    .child(div().w(px(40.)).flex_none().child("+"))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_color(colors.text_muted)
-                            .child(format!("{right_line:>4}")),
-                    )
-                    .child(render_text_with_word_highlights(
+                    } => h_flex()
+                        .w_full()
+                        .px_2()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_none()
+                                .text_color(colors.text_muted)
+                                .child(format!("{left_line:>4}")),
+                        )
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_none()
+                                .text_color(colors.text_muted)
+                                .child(format!("{right_line:>4}")),
+                        )
+                        .child(div().flex_1().min_w_0().child(text.clone()))
+                        .into_any_element(),
+                    UnifiedLine::Deleted {
+                        left_line,
                         text,
-                        if show_words { word_ranges } else { &[] },
-                        added_word_bg,
-                    ))
-                    .into_any_element(),
+                        word_ranges,
+                        ..
+                    } => h_flex()
+                        .w_full()
+                        .px_2()
+                        .gap_2()
+                        .when(show_lines, |this| this.bg(deleted_bg))
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_none()
+                                .text_color(colors.text_muted)
+                                .child(format!("{left_line:>4}")),
+                        )
+                        .child(div().w(px(40.)).flex_none().child("-"))
+                        .child(render_text_with_word_highlights(
+                            text,
+                            if show_words { word_ranges } else { &[] },
+                            deleted_word_bg,
+                        ))
+                        .into_any_element(),
+                    UnifiedLine::Added {
+                        right_line,
+                        text,
+                        word_ranges,
+                        ..
+                    } => h_flex()
+                        .w_full()
+                        .px_2()
+                        .gap_2()
+                        .when(show_lines, |this| this.bg(added_bg))
+                        .child(div().w(px(40.)).flex_none().child("+"))
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_none()
+                                .text_color(colors.text_muted)
+                                .child(format!("{right_line:>4}")),
+                        )
+                        .child(render_text_with_word_highlights(
+                            text,
+                            if show_words { word_ranges } else { &[] },
+                            added_word_bg,
+                        ))
+                        .into_any_element(),
+                }
             }))
     }
 }
@@ -1139,7 +1206,11 @@ fn render_text_with_word_highlights(
     highlight_bg: Hsla,
 ) -> impl IntoElement {
     if ranges.is_empty() {
-        return div().flex_1().min_w_0().child(text.to_string()).into_any_element();
+        return div()
+            .flex_1()
+            .min_w_0()
+            .child(text.to_string())
+            .into_any_element();
     }
     let mut row = h_flex().flex_1().min_w_0();
     let mut cursor = 0usize;
@@ -1233,7 +1304,13 @@ impl Item for SideBySideDiffView {
         self.right_editor.save(options, project, window, cx)
     }
 
-    fn set_nav_history(&mut self, _nav_history: ItemNavHistory, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn set_nav_history(
+        &mut self,
+        _nav_history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 }
 
 impl Render for SideBySideDiffView {
@@ -1268,14 +1345,26 @@ impl Render for SideBySideDiffView {
                 .min_h_0()
                 .w_full()
                 .bg(editor_bg)
-                .child(div().flex_1().min_w_0().h_full().child(self.left_editor.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.left_editor.clone()),
+                )
                 .child(render_connector_bands(
                     px(BAND_WIDTH),
                     bands,
                     border_color,
                     band_bg,
                 ))
-                .child(div().flex_1().min_w_0().h_full().child(self.right_editor.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.right_editor.clone()),
+                )
                 .into_any_element()
         };
 
@@ -1381,9 +1470,17 @@ mod tests {
         };
         let rust = [Some("Rust".to_string()), Some("Rust".to_string())];
         assert_eq!(language_names(cx), rust);
+        view.read_with(cx, |view, cx| {
+            assert!(!view.left_editor.read(cx).runnables_enabled());
+            assert!(view.right_editor.read(cx).runnables_enabled());
+        });
 
         view.update_in(cx, |view, window, cx| view.select_file(1, window, cx));
         cx.run_until_parked();
         assert_eq!(language_names(cx), rust);
+        view.read_with(cx, |view, cx| {
+            assert!(!view.left_editor.read(cx).runnables_enabled());
+            assert!(!view.right_editor.read(cx).runnables_enabled());
+        });
     }
 }

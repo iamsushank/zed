@@ -1,8 +1,4 @@
-use std::{
-    pin::pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{pin::pin, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use editor::{Editor, EditorEvent, RowHighlightOptions};
@@ -29,9 +25,7 @@ use crate::{
     NextDifference, PreviousDifference,
     connector_band::{ConnectorBand, render_connector_bands},
     diff3::ChangeKind,
-    git_ops::{
-        ConflictBlobs, ConflictSide, load_conflict_blobs, write_and_stage_file,
-    },
+    git_ops::{ConflictBlobs, ConflictSide, load_conflict_blobs, write_and_stage_file},
     merge_model::{MergeChange, MergeModel, MergeSide},
 };
 
@@ -44,7 +38,8 @@ struct MergeRightHighlight;
 struct MergeBothHighlight;
 struct MergeResolvedHighlight;
 
-pub type OnResolvedCallback = Arc<dyn Fn(RepoPath, WeakEntity<Workspace>, &mut Window, &mut App) + Send + Sync>;
+pub type OnResolvedCallback =
+    Arc<dyn Fn(RepoPath, WeakEntity<Workspace>, &mut Window, &mut App) + Send + Sync>;
 
 pub struct MergeEditorView {
     focus_handle: FocusHandle,
@@ -191,6 +186,8 @@ impl MergeEditorView {
             let mut editor =
                 Editor::for_buffer(yours_buffer.clone(), Some(project.clone()), window, cx);
             editor.set_read_only(true);
+            editor.disable_runnables();
+            editor.set_show_runnables(false, cx);
             editor.set_should_serialize(false, cx);
             editor
         });
@@ -205,6 +202,8 @@ impl MergeEditorView {
             let mut editor =
                 Editor::for_buffer(theirs_buffer.clone(), Some(project.clone()), window, cx);
             editor.set_read_only(true);
+            editor.disable_runnables();
+            editor.set_show_runnables(false, cx);
             editor.set_should_serialize(false, cx);
             editor
         });
@@ -221,19 +220,28 @@ impl MergeEditorView {
 
         let scroll_subs = vec![
             cx.subscribe(&yours_editor, |this, editor, event, cx| {
-                if matches!(event, EditorEvent::ScrollPositionChanged { local: true, .. }) {
+                if matches!(
+                    event,
+                    EditorEvent::ScrollPositionChanged { local: true, .. }
+                ) {
                     let y = editor.update(cx, |editor, cx| editor.scroll_position(cx)).y;
                     this.request_scroll_sync(ScrollOrigin::Yours, y, cx);
                 }
             }),
             cx.subscribe(&result_editor, |this, editor, event, cx| {
-                if matches!(event, EditorEvent::ScrollPositionChanged { local: true, .. }) {
+                if matches!(
+                    event,
+                    EditorEvent::ScrollPositionChanged { local: true, .. }
+                ) {
                     let y = editor.update(cx, |editor, cx| editor.scroll_position(cx)).y;
                     this.request_scroll_sync(ScrollOrigin::Result, y, cx);
                 }
             }),
             cx.subscribe(&theirs_editor, |this, editor, event, cx| {
-                if matches!(event, EditorEvent::ScrollPositionChanged { local: true, .. }) {
+                if matches!(
+                    event,
+                    EditorEvent::ScrollPositionChanged { local: true, .. }
+                ) {
                     let y = editor.update(cx, |editor, cx| editor.scroll_position(cx)).y;
                     this.request_scroll_sync(ScrollOrigin::Theirs, y, cx);
                 }
@@ -244,10 +252,7 @@ impl MergeEditorView {
         let result_sync_task = cx.spawn_in(window, async move |this, cx| {
             while result_changes_rx.recv().await.is_ok() {
                 loop {
-                    let mut timer = cx
-                        .background_executor()
-                        .timer(RESULT_SYNC_DEBOUNCE)
-                        .fuse();
+                    let mut timer = cx.background_executor().timer(RESULT_SYNC_DEBOUNCE).fuse();
                     let mut recv = pin!(result_changes_rx.recv().fuse());
                     select_biased! {
                         _ = timer => break,
@@ -432,7 +437,8 @@ impl MergeEditorView {
         };
         self.active_change = Some(next);
         let change = &self.model.changes[next];
-        let left_row = MergeModel::byte_range_to_rows(&self.model.left_text, &change.left_range).start;
+        let left_row =
+            MergeModel::byte_range_to_rows(&self.model.left_text, &change.left_range).start;
         let result_row =
             MergeModel::byte_range_to_rows(&self.model.result_text, &change.result_range).start;
         let right_row =
@@ -606,7 +612,14 @@ impl MergeEditorView {
         let theirs_ed = self.theirs_editor.clone();
 
         for change in &changes {
-            Self::highlight_editor_range(&yours_ed, &yours_buf, &left_text, &change.left_range, change, cx);
+            Self::highlight_editor_range(
+                &yours_ed,
+                &yours_buf,
+                &left_text,
+                &change.left_range,
+                change,
+                cx,
+            );
             Self::highlight_editor_range(
                 &result_ed,
                 &result_buf,
@@ -632,13 +645,24 @@ impl MergeEditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let left_scroll = self.yours_editor.update(cx, |editor, cx| editor.scroll_position(cx)).y as f32;
-        let result_scroll = self.result_editor.update(cx, |editor, cx| editor.scroll_position(cx)).y as f32;
-        let right_scroll = self.theirs_editor.update(cx, |editor, cx| editor.scroll_position(cx)).y as f32;
-        let line_height = f32::from(
-            self.result_editor
-                .update(cx, |editor, cx| editor.style(cx).text.line_height_in_pixels(window.rem_size())),
-        );
+        let left_scroll = self
+            .yours_editor
+            .update(cx, |editor, cx| editor.scroll_position(cx))
+            .y as f32;
+        let result_scroll = self
+            .result_editor
+            .update(cx, |editor, cx| editor.scroll_position(cx))
+            .y as f32;
+        let right_scroll = self
+            .theirs_editor
+            .update(cx, |editor, cx| editor.scroll_position(cx))
+            .y as f32;
+        let line_height = f32::from(self.result_editor.update(cx, |editor, cx| {
+            editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size())
+        }));
         let colors = cx.theme().colors();
         let border_color = colors.border;
         let bg = colors.surface_background;
@@ -668,10 +692,22 @@ impl MergeEditorView {
 
             match side {
                 MergeSide::Left => {
-                    bands.push(ConnectorBand::new(side_top, side_bottom, res_top, res_bottom, color));
+                    bands.push(ConnectorBand::new(
+                        side_top,
+                        side_bottom,
+                        res_top,
+                        res_bottom,
+                        color,
+                    ));
                 }
                 MergeSide::Right => {
-                    bands.push(ConnectorBand::new(res_top, res_bottom, side_top, side_bottom, color));
+                    bands.push(ConnectorBand::new(
+                        res_top,
+                        res_bottom,
+                        side_top,
+                        side_bottom,
+                        color,
+                    ));
                 }
             }
 
@@ -698,16 +734,25 @@ impl MergeEditorView {
                 .gap_0p5()
                 .items_center()
                 .child(
-                    Button::new(("merge-apply", index * 2 + usize::from(side == MergeSide::Right)), apply_label)
-                        .label_size(LabelSize::XSmall)
-                        .tooltip(Tooltip::text(apply_tooltip))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.apply_chunk(index, side, cx);
-                        })),
+                    Button::new(
+                        (
+                            "merge-apply",
+                            index * 2 + usize::from(side == MergeSide::Right),
+                        ),
+                        apply_label,
+                    )
+                    .label_size(LabelSize::XSmall)
+                    .tooltip(Tooltip::text(apply_tooltip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_chunk(index, side, cx);
+                    })),
                 )
                 .child(
                     IconButton::new(
-                        ("merge-ignore", index * 2 + usize::from(side == MergeSide::Right)),
+                        (
+                            "merge-ignore",
+                            index * 2 + usize::from(side == MergeSide::Right),
+                        ),
                         IconName::Close,
                     )
                     .icon_size(IconSize::XSmall)
@@ -725,7 +770,12 @@ impl MergeEditorView {
             .w(px(BAND_WIDTH))
             .h_full()
             .overflow_hidden()
-            .child(render_connector_bands(px(BAND_WIDTH), bands, border_color, bg))
+            .child(render_connector_bands(
+                px(BAND_WIDTH),
+                bands,
+                border_color,
+                bg,
+            ))
             .children(buttons)
             .into_any_element()
     }
@@ -845,10 +895,7 @@ impl MergeEditorView {
                 .bg(status.success_background)
                 .border_b_1()
                 .border_color(status.success_border)
-                .child(
-                    Label::new("All changes have been processed.")
-                        .size(LabelSize::Small),
-                )
+                .child(Label::new("All changes have been processed.").size(LabelSize::Small))
                 .child(
                     Button::new("merge-finish-link", "Save changes and finish merging")
                         .label_size(LabelSize::Small)
@@ -877,20 +924,29 @@ impl MergeEditorView {
                         .truncate(),
                 ),
             )
-            .child(div().flex_none().w(px(BAND_WIDTH)).border_l_1().border_r_1().border_color(colors.border))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_center()
-                    .px_2()
-                    .child(
-                        Label::new("Result")
-                            .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::MEDIUM),
-                    ),
+                div()
+                    .flex_none()
+                    .w(px(BAND_WIDTH))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(colors.border),
             )
-            .child(div().flex_none().w(px(BAND_WIDTH)).border_l_1().border_r_1().border_color(colors.border))
+            .child(
+                h_flex().flex_1().min_w_0().justify_center().px_2().child(
+                    Label::new("Result")
+                        .size(LabelSize::Small)
+                        .weight(gpui::FontWeight::MEDIUM),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(BAND_WIDTH))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(colors.border),
+            )
             .child(
                 h_flex().flex_1().min_w_0().justify_center().px_2().child(
                     Label::new("Result")
@@ -1033,7 +1089,13 @@ impl Item for MergeEditorView {
         Task::ready(Ok(()))
     }
 
-    fn set_nav_history(&mut self, _nav_history: ItemNavHistory, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn set_nav_history(
+        &mut self,
+        _nav_history: ItemNavHistory,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 }
 
 impl Render for MergeEditorView {
@@ -1071,11 +1133,29 @@ impl Render for MergeEditorView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(div().flex_1().min_w_0().h_full().child(self.yours_editor.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.yours_editor.clone()),
+                    )
                     .child(left_band)
-                    .child(div().flex_1().min_w_0().h_full().child(self.result_editor.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.result_editor.clone()),
+                    )
                     .child(right_band)
-                    .child(div().flex_1().min_w_0().h_full().child(self.theirs_editor.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.theirs_editor.clone()),
+                    ),
             )
             .child(self.render_footer(cx))
     }
@@ -1135,7 +1215,11 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let repo = workspace
             .read_with(cx, |ws, cx| {
-                ws.project().read(cx).git_store().read(cx).active_repository()
+                ws.project()
+                    .read(cx)
+                    .git_store()
+                    .read(cx)
+                    .active_repository()
             })
             .expect("repository should exist");
         let repo_path = RepoPath::new("conflict.txt").expect("repo path");
@@ -1241,6 +1325,9 @@ mod tests {
                     Some("Rust".into())
                 );
             }
+            assert!(!view.yours_editor.read(cx).runnables_enabled());
+            assert!(view.result_editor.read(cx).runnables_enabled());
+            assert!(!view.theirs_editor.read(cx).runnables_enabled());
         });
     }
 
