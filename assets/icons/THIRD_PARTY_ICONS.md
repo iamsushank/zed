@@ -46,6 +46,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - replace.svg (from actions/replace.svg)
 - rerun.svg (from run/rerun_stroke.svg)
 - scissors.svg (from general/cut.svg)
+- services.svg (from toolwindows/services.svg)
 - settings.svg (from general/settings.svg)
 - stop.svg (from run/stop_stroke.svg)
 - terminal.svg (from toolwindows/terminal.svg)

@@ -13,4 +13,24 @@ path = "src/services_panel.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
+collections.workspace = true
+db.workspace = true
+gpui.workspace = true
+icons.workspace = true
+project.workspace = true
 run_configurations.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }
