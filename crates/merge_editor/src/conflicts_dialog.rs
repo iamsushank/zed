@@ -179,17 +179,8 @@ impl ConflictsDialog {
         );
 
         cx.emit(DismissEvent);
-        MergeEditorView::open(
-            repository,
-            path,
-            "Yours",
-            "Theirs",
-            workspace,
-            Some(on_resolved),
-            window,
-            cx,
-        )
-        .detach_and_log_err(cx);
+        MergeEditorView::open(repository, path, workspace, Some(on_resolved), window, cx)
+            .detach_and_log_err(cx);
     }
 
     fn summary_text(&self) -> String {

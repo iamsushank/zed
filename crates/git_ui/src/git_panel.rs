@@ -3224,8 +3224,6 @@ impl GitPanel {
             merge_editor::MergeEditorView::open(
                 repository,
                 repo_path,
-                "Yours",
-                "Theirs",
                 self.workspace.clone(),
                 Some(on_resolved),
                 window,
