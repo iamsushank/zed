@@ -1,6 +1,7 @@
 #![expect(clippy::result_large_err)]
 use crate::{
     debugger_panel::DebugPanel,
+    persistence::DebuggerPaneItem,
     session::running::stack_frame_list::{
         StackFrameEntry, StackFrameFilter, stack_frame_filter_key,
     },
@@ -15,7 +16,13 @@ use editor::{Editor, ToPoint as _};
 use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext};
 use project::{FakeFs, Project};
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use unindent::Unindent as _;
 use util::{path, rel_path::rel_path};
 use workspace::Item;
@@ -1388,4 +1395,162 @@ async fn test_stack_frames_cleared_when_session_terminates(
             });
         });
     });
+}
+
+#[gpui::test]
+async fn test_stop_behind_another_tab_reveals_execution_line(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ "src": { "test.js": "one\ntwo\nthree\nfour\n" } }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
+    let client = session.update(cx, |session, _| session.adapter_client().unwrap());
+
+    client.on_request::<Threads, _>(move |_, _| {
+        Ok(dap::ThreadsResponse {
+            threads: vec![
+                dap::Thread {
+                    id: 1,
+                    name: "Thread 1".into(),
+                },
+                dap::Thread {
+                    id: 2,
+                    name: "Thread 2".into(),
+                },
+            ],
+        })
+    });
+    client.on_request::<Scopes, _>(move |_, _| Ok(dap::ScopesResponse { scopes: vec![] }));
+
+    let line = Arc::new(AtomicU64::new(2));
+    client.on_request::<StackTrace, _>({
+        let line = line.clone();
+        move |_, arguments| {
+            assert_eq!(
+                1, arguments.thread_id,
+                "only the selected thread is fetched"
+            );
+            Ok(dap::StackTraceResponse {
+                stack_frames: vec![StackFrame {
+                    id: 1,
+                    name: "main".into(),
+                    source: Some(dap::Source {
+                        name: Some("test.js".into()),
+                        path: Some(path!("/project/src/test.js").into()),
+                        source_reference: None,
+                        presentation_hint: None,
+                        origin: None,
+                        sources: None,
+                        adapter_data: None,
+                        checksums: None,
+                    }),
+                    line: line.load(Ordering::SeqCst),
+                    column: 1,
+                    end_line: None,
+                    end_column: None,
+                    can_restart: None,
+                    instruction_pointer_reference: None,
+                    module_id: None,
+                    presentation_hint: None,
+                }],
+                total_frames: None,
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    let running_state = active_debug_session_panel(workspace, cx)
+        .read_with(cx, |session, _| session.running_state().clone());
+
+    let execution_rows = |cx: &mut VisualTestContext| {
+        workspace
+            .update(cx, |multi_workspace, window, cx| {
+                let editors = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<Editor>(cx)
+                    .collect::<Vec<_>>();
+                editors
+                    .into_iter()
+                    .flat_map(|editor| {
+                        editor.update(cx, |editor, cx| {
+                            let snapshot = editor.snapshot(window, cx);
+                            editor
+                                .highlighted_rows::<editor::ActiveDebugLine>(cx)
+                                .map(|(range, _)| {
+                                    range.start.to_point(&snapshot.buffer_snapshot()).row
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+
+    for (tab_in_front, reason, stop_line, expected_tab) in [
+        (
+            DebuggerPaneItem::Terminal,
+            dap::StoppedEventReason::Breakpoint,
+            2,
+            DebuggerPaneItem::Variables,
+        ),
+        (
+            DebuggerPaneItem::Console,
+            dap::StoppedEventReason::Breakpoint,
+            3,
+            DebuggerPaneItem::Variables,
+        ),
+        (
+            DebuggerPaneItem::Console,
+            dap::StoppedEventReason::Step,
+            4,
+            DebuggerPaneItem::Console,
+        ),
+    ] {
+        running_state.update_in(cx, |running_state, window, cx| {
+            running_state.activate_item(tab_in_front, window, cx);
+        });
+        cx.run_until_parked();
+        line.store(stop_line, Ordering::SeqCst);
+
+        client
+            .fake_event(dap::messages::Events::Stopped(dap::StoppedEvent {
+                reason: reason.clone(),
+                description: None,
+                thread_id: Some(1),
+                preserve_focus_hint: None,
+                text: None,
+                all_threads_stopped: Some(true),
+                hit_breakpoint_ids: None,
+            }))
+            .await;
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+
+        assert_eq!(
+            execution_rows(cx),
+            vec![stop_line as u32 - 1],
+            "{reason:?} with {tab_in_front:?} in front"
+        );
+        running_state.read_with(cx, |running_state, _| {
+            assert_eq!(
+                running_state.content_tab(),
+                expected_tab,
+                "{reason:?} with {tab_in_front:?} in front"
+            );
+        });
+    }
 }

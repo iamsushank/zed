@@ -704,6 +704,7 @@ pub struct Session {
     output: VecDeque<dap::OutputEvent>,
     watchers: HashMap<SharedString, Watcher>,
     is_session_terminated: bool,
+    last_stop_reason: Option<dap::StoppedEventReason>,
     requests: TypeIdHashMap<HashMap<RequestSlot, Shared<Task<Option<()>>>>>,
     pub(crate) breakpoint_store: Entity<BreakpointStore>,
     ignore_breakpoints: bool,
@@ -886,6 +887,7 @@ impl Session {
                 background_tasks: Vec::default(),
                 restart_task: None,
                 is_session_terminated: false,
+                last_stop_reason: None,
                 ignore_breakpoints: false,
                 breakpoint_store,
                 data_breakpoints: Default::default(),
@@ -1473,8 +1475,13 @@ impl Session {
         self.selected_snapshot_index
     }
 
+    pub fn last_stop_reason(&self) -> Option<&dap::StoppedEventReason> {
+        self.last_stop_reason.as_ref()
+    }
+
     fn handle_stopped_event(&mut self, event: StoppedEvent, cx: &mut Context<Self>) {
         self.push_to_history();
+        self.last_stop_reason = Some(event.reason.clone());
 
         self.state.stopped();
         // todo(debugger): Find a clean way to get around the clone

@@ -979,7 +979,16 @@ impl RunningState {
             cx.subscribe_in(&session, window, |this, _, event, window, cx| {
                 match event {
                     SessionEvent::Stopped(thread_id) => {
-                        if this.content_tab == DebuggerPaneItem::Console {
+                        // As in OpenIDEA, stepping stays on the current tab, and the Memory
+                        // View stays in front on any stop.
+                        let is_step = this.session.read(cx).last_stop_reason()
+                            == Some(&dap::StoppedEventReason::Step);
+                        if !is_step
+                            && !matches!(
+                                this.content_tab,
+                                DebuggerPaneItem::Variables | DebuggerPaneItem::MemoryView
+                            )
+                        {
                             this.content_tab = DebuggerPaneItem::Variables;
                             this.show_threads_and_variables(window, cx);
                         }
@@ -995,6 +1004,11 @@ impl RunningState {
                         if let Some(thread_id) = thread_id {
                             this.select_thread(*thread_id, window, cx);
                         }
+                        // The selected thread's frames are only fetched once the threads are
+                        // known, and the views that ask for them may be behind another tab.
+                        this.session.update(cx, |session, cx| {
+                            session.threads(cx);
+                        });
                         if let Some(panel) = panel {
                             let id = this.session_id;
                             window.defer(cx, move |window, cx| {
