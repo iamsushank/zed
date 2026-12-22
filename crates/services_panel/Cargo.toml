@@ -1,0 +1,44 @@
+[package]
+name = "services_panel"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/services_panel.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+collections.workspace = true
+db.workspace = true
+debugger_ui.workspace = true
+gpui.workspace = true
+icons.workspace = true
+project.workspace = true
+run_configurations.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+terminal.workspace = true
+terminal_view.workspace = true
+test_runner.workspace = true
+title_bar.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+parking_lot.workspace = true
+project = { workspace = true, features = ["test-support"] }
+settings.workspace = true
+task.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+title_bar = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

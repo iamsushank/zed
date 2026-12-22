@@ -17227,6 +17227,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "services_panel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "debugger_ui",
+ "fs",
+ "gpui",
+ "icons",
+ "parking_lot",
+ "project",
+ "run_configurations",
+ "serde",
+ "serde_json",
+ "settings",
+ "task",
+ "terminal",
+ "terminal_view",
+ "test_runner",
+ "theme",
+ "theme_settings",
+ "title_bar",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "session"
 version = "0.1.0"
 dependencies = [
@@ -23579,6 +23608,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "services_panel",
  "session",
  "settings",
  "settings_profile_selector",

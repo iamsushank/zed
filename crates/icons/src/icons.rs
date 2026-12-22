@@ -245,6 +245,7 @@ pub enum IconName {
     SelectAll,
     Send,
     Server,
+    Services,
     Settings,
     Share,
     Shift,

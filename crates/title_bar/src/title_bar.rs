@@ -64,6 +64,7 @@ use zed_actions::OpenRemote;
 
 pub use main_toolbar::{
     ListedRunConfiguration, debug_labeled_configuration, list_run_configurations,
+    run_labeled_configuration, stop_labeled_configuration,
 };
 pub use onboarding_banner::restore_banner;
 

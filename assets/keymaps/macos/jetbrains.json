@@ -180,6 +180,7 @@
       "cmd-5": "debug_panel::ToggleFocus",
       "cmd-6": "diagnostics::ToggleFocus",
       "cmd-7": "outline_panel::ToggleFocus",
+      "cmd-8": "services_panel::ToggleFocus",
       "cmd-9": "git_tool_window::ToggleFocus",
     },
   },
@@ -193,7 +194,7 @@
       "cmd-5": "debug_panel::ToggleFocus",
       "cmd-6": "diagnostics::ToggleFocus",
       "cmd-7": "outline_panel::ToggleFocus",
-      "cmd-8": null, // Services (bottom dock)
+      "cmd-8": "services_panel::ToggleFocus",
       "cmd-9": "git_tool_window::ToggleFocus",
       "cmd-0": "git_panel::ToggleFocus",
     },
@@ -249,6 +250,7 @@
   { "context": "GitPanel", "bindings": { "cmd-0": "workspace::CloseActiveDock", "cmd-9": "workspace::CloseActiveDock" } },
   { "context": "ProjectPanel", "bindings": { "cmd-1": "workspace::CloseActiveDock" } },
   { "context": "DebugPanel", "bindings": { "cmd-5": "workspace::CloseActiveDock" } },
+  { "context": "ServicesPanel", "bindings": { "cmd-8": "workspace::CloseActiveDock" } },
   { "context": "Diagnostics > Editor", "bindings": { "cmd-6": "pane::CloseActiveItem" } },
   { "context": "OutlinePanel", "bindings": { "cmd-7": "workspace::CloseActiveDock" } },
   {

@@ -776,7 +776,7 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
-    pub fn running_task_terminals(&self, cx: &App) -> Vec<Entity<Terminal>> {
+    pub fn task_terminals(&self, cx: &App) -> Vec<Entity<Terminal>> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Vec::new();
         };
@@ -790,14 +790,63 @@ impl TerminalPanel {
             .flat_map(|pane| pane.read(cx).items())
             .filter_map(|item| item.act_as::<TerminalView>(cx))
             .map(|terminal_view| terminal_view.read(cx).terminal().clone())
+            .filter(|terminal| terminal.read(cx).task().is_some())
+            .unique_by(|terminal| terminal.entity_id())
+            .collect()
+    }
+
+    pub fn running_task_terminals(&self, cx: &App) -> Vec<Entity<Terminal>> {
+        self.task_terminals(cx)
+            .into_iter()
             .filter(|terminal| {
                 terminal
                     .read(cx)
                     .task()
                     .is_some_and(|task| task.status == terminal::TaskStatus::Running)
             })
-            .unique_by(|terminal| terminal.entity_id())
             .collect()
+    }
+
+    /// Activates the pane item showing `target`. Returns `Some(true)` if the terminal lives in
+    /// the bottom terminal dock, `Some(false)` if it lives in a center workspace pane, or `None`
+    /// if no pane contains it.
+    pub fn activate_terminal(
+        &mut self,
+        target: &Entity<Terminal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let target_id = target.entity_id();
+        for pane in self.center.panes() {
+            let item_index = pane.read(cx).items().position(|item| {
+                item.act_as::<TerminalView>(cx)
+                    .is_some_and(|view| view.read(cx).terminal().entity_id() == target_id)
+            });
+            if let Some(index) = item_index {
+                self.active_pane = pane.clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx);
+                });
+                return Some(true);
+            }
+        }
+
+        let workspace = self.workspace.upgrade()?;
+        let workspace_panes = workspace.read(cx).panes().to_vec();
+        for pane in workspace_panes {
+            let item_index = pane.read(cx).items().position(|item| {
+                item.act_as::<TerminalView>(cx)
+                    .is_some_and(|view| view.read(cx).terminal().entity_id() == target_id)
+            });
+            if let Some(index) = item_index {
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(index, true, true, window, cx);
+                });
+                return Some(false);
+            }
+        }
+
+        None
     }
 
     pub fn stop_running_tasks(&self, cx: &mut App) {

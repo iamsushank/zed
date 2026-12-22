@@ -86,6 +86,7 @@ use sidebar::Sidebar;
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
+use services_panel::ServicesPanel;
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -822,6 +823,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let problems_panel = ProblemsPanel::load(workspace_handle.clone(), cx.clone());
         let notifications_panel = NotificationsPanel::load(workspace_handle.clone(), cx.clone());
         let todo_panel = TodoPanel::load(workspace_handle.clone(), cx.clone());
+        let services_panel = ServicesPanel::load(workspace_handle.clone(), cx.clone());
         let test_runner_panel = TestRunnerPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
@@ -851,6 +853,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(problems_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(notifications_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(services_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(test_runner_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
@@ -6525,6 +6528,7 @@ mod tests {
                 "run_configurations",
                 "search",
                 "search_everywhere",
+                "services_panel",
                 "settings_editor",
                 "settings_profile_selector",
                 "skill_creator",
@@ -6748,6 +6752,7 @@ mod tests {
             project_panel::init(cx);
             outline_panel::init(cx);
             todo_panel::init(cx);
+            services_panel::init(cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(
