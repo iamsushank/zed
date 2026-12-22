@@ -71,6 +71,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     let mut pages = vec![
         general_page(cx),
         appearance_page(),
+        editor_font_page(),
         keymap_page(),
         editor_page(),
         languages_and_tools_page(cx),
@@ -967,185 +968,6 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
-    fn buffer_font_section() -> [SettingsPageItem; 7] {
-        [
-            SettingsPageItem::SectionHeader("Buffer Font"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Font Family",
-                description: "Font family for editor text.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("buffer_font_family"),
-                    pick: |settings_content| settings_content.theme.buffer_font_family.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_family = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Font Size",
-                description: "Font size for editor text.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("buffer_font_size"),
-                    pick: |settings_content| settings_content.theme.buffer_font_size.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Font Weight",
-                description: "Font weight for editor text (100-900).",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("buffer_font_weight"),
-                    pick: |settings_content| settings_content.theme.buffer_font_weight.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_weight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Line Height",
-                    description: "Line height for editor text.",
-                    field: Box::new(SettingField {
-                        organization_override: None,
-                        json_path: Some("buffer_line_height$"),
-                        pick: |settings_content| {
-                            Some(
-                                &dynamic_variants::<settings::BufferLineHeight>()[settings_content
-                                    .theme
-                                    .buffer_line_height
-                                    .as_ref()?
-                                    .discriminant()
-                                    as usize],
-                            )
-                        },
-                        write: |settings_content, value, _| {
-                            let Some(value) = value else {
-                                settings_content.theme.buffer_line_height = None;
-                                return;
-                            };
-                            let settings_value = settings_content
-                                .theme
-                                .buffer_line_height
-                                .get_or_insert_with(|| settings::BufferLineHeight::default());
-                            *settings_value = match value {
-                                settings::BufferLineHeightDiscriminants::Comfortable => {
-                                    settings::BufferLineHeight::Comfortable
-                                }
-                                settings::BufferLineHeightDiscriminants::Standard => {
-                                    settings::BufferLineHeight::Standard
-                                }
-                                settings::BufferLineHeightDiscriminants::Custom => {
-                                    let custom_value =
-                                        theme_settings::buffer_line_height_from_settings(
-                                            *settings_value,
-                                        )
-                                        .value();
-                                    settings::BufferLineHeight::Custom(custom_value)
-                                }
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(
-                        settings_content
-                            .theme
-                            .buffer_line_height
-                            .as_ref()?
-                            .discriminant() as usize,
-                    )
-                },
-                fields: dynamic_variants::<settings::BufferLineHeight>()
-                    .into_iter()
-                    .map(|variant| match variant {
-                        settings::BufferLineHeightDiscriminants::Comfortable => vec![],
-                        settings::BufferLineHeightDiscriminants::Standard => vec![],
-                        settings::BufferLineHeightDiscriminants::Custom => vec![SettingItem {
-                            files: USER,
-                            title: "Custom Line Height",
-                            description: "Custom line height value (must be at least 1.0).",
-                            field: Box::new(SettingField {
-                                organization_override: None,
-                                json_path: Some("buffer_line_height"),
-                                pick: |settings_content| match settings_content
-                                    .theme
-                                    .buffer_line_height
-                                    .as_ref()
-                                {
-                                    Some(settings::BufferLineHeight::Custom(value)) => Some(value),
-                                    _ => None,
-                                },
-                                write: |settings_content, value, _| {
-                                    let Some(value) = value else {
-                                        return;
-                                    };
-                                    match settings_content.theme.buffer_line_height.as_mut() {
-                                        Some(settings::BufferLineHeight::Custom(line_height)) => {
-                                            *line_height = f32::max(value, 1.0)
-                                        }
-                                        _ => return,
-                                    }
-                                },
-                            }),
-                            metadata: None,
-                        }],
-                    })
-                    .collect(),
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                files: USER,
-                title: "Font Features",
-                description: "The OpenType features to enable for rendering in text buffers.",
-                field: Box::new(
-                    SettingField {
-                        organization_override: None,
-                        json_path: Some("buffer_font_features"),
-                        pick: |settings_content| {
-                            settings_content.theme.buffer_font_features.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.theme.buffer_font_features = value;
-                        },
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                files: USER,
-                title: "Font Fallbacks",
-                description: "The font fallbacks to use for rendering in text buffers.",
-                field: Box::new(
-                    SettingField {
-                        organization_override: None,
-                        json_path: Some("buffer_font_fallbacks"),
-                        pick: |settings_content| {
-                            settings_content.theme.buffer_font_fallbacks.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.theme.buffer_font_fallbacks = value;
-                        },
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-            }),
-        ]
-    }
-
     fn ui_font_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("UI Font"),
@@ -1718,7 +1540,6 @@ fn appearance_page() -> SettingsPage {
 
     let items: Box<[SettingsPageItem]> = concat_sections!(
         theme_section(),
-        buffer_font_section(),
         ui_font_section(),
         agent_panel_font_section(),
         markdown_preview_font_section(),
@@ -1731,6 +1552,189 @@ fn appearance_page() -> SettingsPage {
 
     SettingsPage {
         title: "Appearance",
+        items,
+    }
+}
+
+fn buffer_font_section() -> [SettingsPageItem; 7] {
+    [
+        SettingsPageItem::SectionHeader("Buffer Font"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Font Family",
+            description: "Font family for editor text.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("buffer_font_family"),
+                pick: |settings_content| settings_content.theme.buffer_font_family.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.theme.buffer_font_family = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Font Size",
+            description: "Font size for editor text.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("buffer_font_size"),
+                pick: |settings_content| settings_content.theme.buffer_font_size.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.theme.buffer_font_size = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Font Weight",
+            description: "Font weight for editor text (100-900).",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("buffer_font_weight"),
+                pick: |settings_content| settings_content.theme.buffer_font_weight.as_ref(),
+                write: |settings_content, value, _| {
+                    settings_content.theme.buffer_font_weight = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::DynamicItem(DynamicItem {
+            discriminant: SettingItem {
+                files: USER,
+                title: "Line Height",
+                description: "Line height for editor text.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("buffer_line_height$"),
+                    pick: |settings_content| {
+                        Some(
+                            &dynamic_variants::<settings::BufferLineHeight>()[settings_content
+                                .theme
+                                .buffer_line_height
+                                .as_ref()?
+                                .discriminant()
+                                as usize],
+                        )
+                    },
+                    write: |settings_content, value, _| {
+                        let Some(value) = value else {
+                            settings_content.theme.buffer_line_height = None;
+                            return;
+                        };
+                        let settings_value = settings_content
+                            .theme
+                            .buffer_line_height
+                            .get_or_insert_with(|| settings::BufferLineHeight::default());
+                        *settings_value = match value {
+                            settings::BufferLineHeightDiscriminants::Comfortable => {
+                                settings::BufferLineHeight::Comfortable
+                            }
+                            settings::BufferLineHeightDiscriminants::Standard => {
+                                settings::BufferLineHeight::Standard
+                            }
+                            settings::BufferLineHeightDiscriminants::Custom => {
+                                let custom_value =
+                                    theme_settings::buffer_line_height_from_settings(
+                                        *settings_value,
+                                    )
+                                    .value();
+                                settings::BufferLineHeight::Custom(custom_value)
+                            }
+                        };
+                    },
+                }),
+                metadata: None,
+            },
+            pick_discriminant: |settings_content| {
+                Some(
+                    settings_content
+                        .theme
+                        .buffer_line_height
+                        .as_ref()?
+                        .discriminant() as usize,
+                )
+            },
+            fields: dynamic_variants::<settings::BufferLineHeight>()
+                .into_iter()
+                .map(|variant| match variant {
+                    settings::BufferLineHeightDiscriminants::Comfortable => vec![],
+                    settings::BufferLineHeightDiscriminants::Standard => vec![],
+                    settings::BufferLineHeightDiscriminants::Custom => vec![SettingItem {
+                        files: USER,
+                        title: "Custom Line Height",
+                        description: "Custom line height value (must be at least 1.0).",
+                        field: Box::new(SettingField {
+                            organization_override: None,
+                            json_path: Some("buffer_line_height"),
+                            pick: |settings_content| match settings_content
+                                .theme
+                                .buffer_line_height
+                                .as_ref()
+                            {
+                                Some(settings::BufferLineHeight::Custom(value)) => Some(value),
+                                _ => None,
+                            },
+                            write: |settings_content, value, _| {
+                                let Some(value) = value else {
+                                    return;
+                                };
+                                match settings_content.theme.buffer_line_height.as_mut() {
+                                    Some(settings::BufferLineHeight::Custom(line_height)) => {
+                                        *line_height = f32::max(value, 1.0)
+                                    }
+                                    _ => return,
+                                }
+                            },
+                        }),
+                        metadata: None,
+                    }],
+                })
+                .collect(),
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            files: USER,
+            title: "Font Features",
+            description: "The OpenType features to enable for rendering in text buffers.",
+            field: Box::new(
+                SettingField {
+                    organization_override: None,
+                    json_path: Some("buffer_font_features"),
+                    pick: |settings_content| settings_content.theme.buffer_font_features.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.theme.buffer_font_features = value;
+                    },
+                }
+                .unimplemented(),
+            ),
+            metadata: None,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            files: USER,
+            title: "Font Fallbacks",
+            description: "The font fallbacks to use for rendering in text buffers.",
+            field: Box::new(
+                SettingField {
+                    organization_override: None,
+                    json_path: Some("buffer_font_fallbacks"),
+                    pick: |settings_content| settings_content.theme.buffer_font_fallbacks.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.theme.buffer_font_fallbacks = value;
+                    },
+                }
+                .unimplemented(),
+            ),
+            metadata: None,
+        }),
+    ]
+}
+
+fn editor_font_page() -> SettingsPage {
+    let items: Box<[SettingsPageItem]> = concat_sections!(buffer_font_section());
+    SettingsPage {
+        title: "Font",
         items,
     }
 }
