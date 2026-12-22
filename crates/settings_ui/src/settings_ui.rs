@@ -9,8 +9,8 @@ use editor::{Editor, EditorEvent, actions::Cancel as EditorCancel};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
-    Entity, FocusHandle, Focusable, FontWeight, Global, KeyContext, ListState, ReadGlobal as _,
+    Action, App, AsyncApp, AvailableSpace, ClipboardItem, Div, Entity, FocusHandle, Focusable,
+    FontWeight, Global, KeyContext, ListState, MouseButton, NavigationDirection, ReadGlobal as _,
     Role, ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
     list, point, prelude::*, px, relative, uniform_list,
@@ -70,8 +70,11 @@ const HEADER_GROUP_TAB_INDEX: isize = 3;
 const CONTENT_CONTAINER_TAB_INDEX: isize = 4;
 const CONTENT_GROUP_TAB_INDEX: isize = 5;
 
-const SIDEBAR_WIDTH: Pixels = px(226.);
-const CONTENT_MIN_WIDTH: Pixels = px(400.);
+// OpenIDEA's native settings window.
+const WINDOW_SIZE: gpui::Size<Pixels> = gpui::size(px(980.), px(720.));
+const WINDOW_MIN_SIZE: gpui::Size<Pixels> = gpui::size(px(900.), px(700.));
+const SIDEBAR_WIDTH_FRACTION: f32 = 0.225;
+const SIDEBAR_MIN_WIDTH: Pixels = px(160.);
 
 actions!(
     settings_editor,
@@ -892,10 +895,9 @@ fn open_settings_editor_with(
             .ui_font_size(cx)
             .into();
 
-        let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
-        let default_rem_size = 16.0;
+        let default_rem_size = 15.0;
         let scale_factor = current_rem_size / default_rem_size;
-        let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
+        let scaled_bounds: gpui::Size<Pixels> = WINDOW_SIZE.map(|axis| axis * scale_factor);
         let display_id = cx.active_display().map(|display| display.id());
 
         let app_id = ReleaseChannel::global(cx).app_id();
@@ -913,7 +915,7 @@ fn open_settings_editor_with(
                 titlebar: Some(TitlebarOptions {
                     title: Some(format!("{} — Settings", page_data::product_name(cx)).into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(12.0))),
+                    traffic_light_position: Some(point(px(13.0), px(13.0))),
                 }),
                 focus: true,
                 show: true,
@@ -922,14 +924,7 @@ fn open_settings_editor_with(
                 window_background: cx.theme().window_background_appearance(),
                 app_id: Some(app_id.to_owned()),
                 window_decorations: Some(window_decorations),
-                window_min_size: Some(gpui::Size {
-                    // Do not make the settings window thinner than this,
-                    // otherwise, the space used to display the actual content
-                    // gets so small that certain sections grow too tall due
-                    // to intense text wrapping.
-                    width: SIDEBAR_WIDTH + CONTENT_MIN_WIDTH,
-                    height: px(240.0),
-                }),
+                window_min_size: Some(WINDOW_MIN_SIZE),
                 window_bounds: Some(WindowBounds::centered(display_id, scaled_bounds, cx)),
                 display_id,
                 ..Default::default()
@@ -1011,6 +1006,9 @@ pub struct SettingsWindow {
     navbar_entry: usize,
     navbar_entries: Vec<NavBarEntry>,
     navbar_scroll_handle: UniformListScrollHandle,
+    /// Navbar entries of the pages visited, for the header's back and forward buttons.
+    history: Vec<usize>,
+    history_position: usize,
     /// [page_index][page_item_index] will be false
     /// when the item is filtered out either by searches
     /// or by the current file
@@ -1239,6 +1237,12 @@ fn navigation_location(page_title: &'static str) -> (&'static str, &'static str)
             }
         })
         .unwrap_or(("Other", page_title))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum CrumbTarget {
+    NavEntry(usize),
+    SubPageDepth(usize),
 }
 
 #[derive(Debug)]
@@ -2285,6 +2289,8 @@ impl SettingsWindow {
             navbar_entries: vec![],
             navbar_entry: 0,
             navbar_scroll_handle: UniformListScrollHandle::default(),
+            history: Vec::new(),
+            history_position: 0,
             search_bar,
             search_task: None,
             filter_table: vec![],
@@ -2925,6 +2931,8 @@ impl SettingsWindow {
         self.navbar_entries.clear();
         self.navbar_focus_subscriptions.clear();
         self.content_handles.clear();
+        self.history.clear();
+        self.history_position = 0;
         self.build_ui(window, cx);
         self.build_search_index();
     }
@@ -3234,7 +3242,7 @@ impl SettingsWindow {
                         .expect("Files should always have a name"),
                 )
                 .toggle_state(file == &self.current_file)
-                .selected_style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                .selected_style(ButtonStyle::Filled)
                 .track_focus(focus_handle)
                 .on_click(cx.listener({
                     let focus_handle = focus_handle.clone();
@@ -3266,15 +3274,17 @@ impl SettingsWindow {
             .id("settings-ui-files-header")
             .role(Role::Group)
             .aria_label("Settings File")
-            .w_full()
-            .gap_1()
-            .justify_between()
+            .flex_none()
+            .gap(settings_px(12.))
             .track_focus(&self.files_focus_handle)
             .tab_group()
             .tab_index(HEADER_GROUP_TAB_INDEX)
             .child(
                 h_flex()
-                    .gap_1()
+                    .p(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
                     .children(
                         self.files.iter().enumerate().take(OVERFLOW_LIMIT).map(
                             |(ix, (file, focus_handle))| file_button(ix, file, focus_handle, cx),
@@ -3456,6 +3466,7 @@ impl SettingsWindow {
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement {
         let visible_count = self.visible_navbar_entries().count();
+        let width = (window.viewport_size().width * SIDEBAR_WIDTH_FRACTION).max(SIDEBAR_MIN_WIDTH);
 
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("NavigationMenu");
@@ -3604,7 +3615,7 @@ impl SettingsWindow {
                     cx.stop_propagation();
                 }
             }))
-            .w(SIDEBAR_WIDTH)
+            .w(width)
             .h_full()
             .flex_none()
             .pb(settings_px(6.))
@@ -3756,6 +3767,7 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.record_history(navbar_entry_index);
         self.open_navbar_entry_page(navbar_entry_index);
         cx.notify();
 
@@ -3868,6 +3880,62 @@ impl SettingsWindow {
         }
     }
 
+    /// Remembers the page (or group) `nav_entry_index` belongs to for the back button.
+    fn record_history(&mut self, nav_entry_index: usize) {
+        if self.history.is_empty() && nav_entry_index < self.navbar_entries.len() {
+            self.history
+                .push(self.root_entry_containing(self.navbar_entry));
+            self.history_position = 0;
+        }
+        let root_entry = self.root_entry_containing(nav_entry_index);
+        if self.history.get(self.history_position) != Some(&root_entry) {
+            self.history.truncate(self.history_position + 1);
+            self.history.push(root_entry);
+            self.history_position = self.history.len() - 1;
+        }
+    }
+
+    fn can_go_back(&self) -> bool {
+        !self.sub_page_stack.is_empty() || self.history_position > 0
+    }
+
+    fn can_go_forward(&self) -> bool {
+        self.history_position + 1 < self.history.len()
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sub_page_stack.is_empty() {
+            self.pop_sub_page(window, cx);
+        } else if self.history_position > 0 {
+            self.go_to_history_position(self.history_position - 1, window, cx);
+        }
+    }
+
+    fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_go_forward() {
+            self.go_to_history_position(self.history_position + 1, window, cx);
+        }
+    }
+
+    fn go_to_history_position(
+        &mut self,
+        position: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&entry) = self.history.get(position) else {
+            return;
+        };
+        self.history_position = position;
+        self.open_and_scroll_to_navbar_entry(
+            entry,
+            Some(gpui::ScrollStrategy::Nearest),
+            false,
+            window,
+            cx,
+        );
+    }
+
     /// Moves the tree selection while the focus stays in the search field.
     fn select_adjacent_nav_entry(&mut self, forward: bool, cx: &mut Context<Self>) {
         let visible = self
@@ -3883,6 +3951,7 @@ impl SettingsWindow {
         let Some(&next) = visible.get(next_position) else {
             return;
         };
+        self.record_history(next);
         self.open_navbar_entry_page(next);
         match self.navbar_entries[next].item_index {
             Some(item_index) => {
@@ -3958,7 +4027,130 @@ impl SettingsWindow {
             .filter(move |&(item_index, _)| self.filter_table[page_idx][item_index])
     }
 
-    fn render_sub_page_breadcrumbs(
+    /// The path to the current page; entries before the last lead back up it.
+    fn breadcrumbs(&self) -> Vec<(SharedString, Option<CrumbTarget>)> {
+        if self.navbar_entries.get(self.navbar_entry).is_none() {
+            return Vec::new();
+        }
+        let root_entry = self.root_entry_containing(self.navbar_entry);
+        let entry = &self.navbar_entries[root_entry];
+        let mut crumbs = Vec::new();
+
+        if let Some(parent) = self.navbar_entries[..root_entry]
+            .iter()
+            .rposition(|candidate| candidate.depth < entry.depth)
+        {
+            crumbs.push((
+                SharedString::new_static(self.navbar_entries[parent].title),
+                Some(CrumbTarget::NavEntry(parent)),
+            ));
+        }
+        crumbs.push((
+            SharedString::new_static(entry.title),
+            (!self.sub_page_stack.is_empty()).then_some(CrumbTarget::SubPageDepth(0)),
+        ));
+        if let Some(first_sub_page) = self.sub_page_stack.first() {
+            crumbs.push((
+                first_sub_page.section_header.clone(),
+                Some(CrumbTarget::SubPageDepth(0)),
+            ));
+        }
+        for (index, sub_page) in self.sub_page_stack.iter().enumerate() {
+            let depth = index + 1;
+            crumbs.push((
+                sub_page.link.title.clone(),
+                (depth < self.sub_page_stack.len()).then_some(CrumbTarget::SubPageDepth(depth)),
+            ));
+        }
+        crumbs
+    }
+
+    fn open_crumb(&mut self, target: CrumbTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            CrumbTarget::NavEntry(entry_index) => {
+                self.open_and_scroll_to_navbar_entry(entry_index, None, true, window, cx)
+            }
+            CrumbTarget::SubPageDepth(depth) => {
+                while self.sub_page_stack.len() > depth {
+                    self.pop_sub_page(window, cx);
+                }
+            }
+        }
+    }
+
+    fn render_breadcrumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let link_hover = colors.link_text_hover;
+
+        h_flex()
+            .id("settings-ui-breadcrumbs")
+            .role(Role::Group)
+            .aria_label("Breadcrumb")
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ui(cx)
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(
+                self.breadcrumbs()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (title, target))| {
+                        h_flex()
+                            .min_w_0()
+                            .when(index > 0, |this| {
+                                this.child(
+                                    div().flex_none().px(settings_px(4.)).child(
+                                        Icon::new(IconName::ChevronRight)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("settings-crumb", index))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .when_some(target, |this, target| {
+                                        this.cursor_pointer()
+                                            .hover(|style| style.underline().text_color(link_hover))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_crumb(target, window, cx);
+                                            }))
+                                    })
+                                    .child(title),
+                            )
+                    }),
+            )
+    }
+
+    fn render_history_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(
+                IconButton::new("settings-history-back", IconName::ArrowLeft)
+                    .icon_size(IconSize::Small)
+                    .shape(IconButtonShape::Square)
+                    .aria_label("Back")
+                    .tooltip(Tooltip::text("Back"))
+                    .disabled(!self.can_go_back())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+            )
+            .child(
+                IconButton::new("settings-history-forward", IconName::ArrowRight)
+                    .icon_size(IconSize::Small)
+                    .shape(IconButtonShape::Square)
+                    .aria_label("Forward")
+                    .tooltip(Tooltip::text("Forward"))
+                    .disabled(!self.can_go_forward())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx))),
+            )
+    }
+
+    fn render_sub_page_scope(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4033,29 +4225,7 @@ impl SettingsWindow {
                 .into_any_element()
         };
 
-        h_flex()
-            .min_w_0()
-            .gap_1()
-            .overflow_x_hidden()
-            .child(scope_element)
-            .child(Label::new("/").color(Color::Muted))
-            .children(
-                itertools::intersperse(
-                    std::iter::once(self.current_page().title.into()).chain(
-                        self.sub_page_stack
-                            .iter()
-                            .enumerate()
-                            .flat_map(|(index, page)| {
-                                (index == 0)
-                                    .then(|| page.section_header.clone())
-                                    .into_iter()
-                                    .chain(std::iter::once(page.link.title.clone()))
-                            }),
-                    ),
-                    "/".into(),
-                )
-                .map(|item| Label::new(item).color(Color::Muted)),
-            )
+        scope_element
     }
 
     fn render_no_results(&self, cx: &App) -> impl IntoElement {
@@ -4312,24 +4482,9 @@ impl SettingsWindow {
             let is_mcp_servers_page = current_sub_page.link.json_path == Some("context_servers");
 
             page_header = h_flex()
-                .w_full()
-                .min_w_0()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .ml_neg_1p5()
-                        .gap_1()
-                        .child(
-                            IconButton::new("back-btn", IconName::ArrowLeft)
-                                .icon_size(IconSize::Small)
-                                .shape(IconButtonShape::Square)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pop_sub_page(window, cx);
-                                })),
-                        )
-                        .child(self.render_sub_page_breadcrumbs(window, cx)),
-                )
+                .flex_none()
+                .gap(settings_px(12.))
+                .child(self.render_sub_page_scope(window, cx))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -4609,16 +4764,25 @@ impl SettingsWindow {
                 window.focus_prev(cx);
             }))
             .track_focus(&self.content_focus_handle.focus_handle(cx))
-            .pt_6()
-            .gap_4()
             .flex_1()
             .min_w_0()
-            .bg(cx.theme().colors().editor_background)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w_full()
+                    .flex_wrap()
+                    .min_h(settings_px(28.))
+                    .gap(settings_px(12.))
+                    .pl(settings_px(SECTION_INSET))
+                    .pr(settings_px(12.))
+                    .child(div().flex_1().min_w_0().child(self.render_breadcrumbs(cx)))
+                    .child(page_header)
+                    .child(self.render_history_buttons(cx)),
+            )
             .child(
                 v_flex()
-                    .px_8()
+                    .px(settings_px(SECTION_INSET))
                     .gap_2()
-                    .child(page_header)
                     .child(warning_banner)
                     .child(restricted_banner),
             )
@@ -5094,6 +5258,20 @@ impl SettingsWindow {
     }
 }
 
+impl SettingsWindow {
+    /// "Settings", with the name of the project whose settings can be edited here.
+    fn window_title(&self, cx: &App) -> SharedString {
+        let project_name = self.active_project(cx).and_then(|project| {
+            let worktree = project.read(cx).visible_worktrees(cx).next()?;
+            Some(worktree.read(cx).root_name().as_unix_str().to_string())
+        });
+        match project_name {
+            Some(project_name) => format!("Settings \u{2013} {project_name}").into(),
+            None => "Settings".into(),
+        }
+    }
+}
+
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
@@ -5102,7 +5280,19 @@ impl Render for SettingsWindow {
             v_flex()
                 .text_color(cx.theme().colors().text)
                 .size_full()
+                .bg(cx.theme().colors().panel_background)
                 .children(self.title_bar.clone())
+                // macOS draws its window buttons over the page, so the title gets its own row.
+                .when(cfg!(target_os = "macos"), |this| {
+                    this.child(
+                        h_flex()
+                            .flex_none()
+                            .h(px(40.))
+                            .justify_center()
+                            .font(ui_font.clone())
+                            .child(Label::new(self.window_title(cx)).weight(FontWeight::SEMIBOLD)),
+                    )
+                })
                 .child(
                     div()
                         .id("settings-window")
@@ -5164,12 +5354,19 @@ impl Render for SettingsWindow {
                         .on_action(|_: &menu::SelectPrevious, window, cx| {
                             window.focus_prev(cx);
                         })
+                        .on_mouse_down(
+                            MouseButton::Navigate(NavigationDirection::Back),
+                            cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Navigate(NavigationDirection::Forward),
+                            cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
+                        )
                         .flex()
                         .flex_row()
                         .flex_1()
                         .min_h_0()
                         .font(ui_font)
-                        .bg(cx.theme().colors().background)
                         .text_color(cx.theme().colors().text)
                         .when(!cfg!(target_os = "macos"), |this| {
                             this.border_t_1().border_color(cx.theme().colors().border)
@@ -5177,29 +5374,21 @@ impl Render for SettingsWindow {
                         .child(self.render_nav(window, cx))
                         .child(self.render_page(window, cx)),
                 )
+                // Each change is written as it is made, so there is nothing to confirm or cancel.
                 .child(
                     h_flex()
                         .flex_none()
-                        .p_3()
-                        .gap_2()
                         .justify_end()
+                        .pt(settings_px(11.))
+                        .pb(settings_px(11.))
+                        .pl(settings_px(16.))
+                        .pr(settings_px(15.))
                         .border_t_1()
-                        .border_color(cx.theme().colors().border)
-                        .bg(cx.theme().colors().panel_background)
+                        .border_color(cx.theme().colors().border_variant)
                         .child(
-                            Button::new("settings-cancel", "Cancel")
-                                .style(ButtonStyle::Outlined)
-                                .on_click(|_, window, _| window.remove_window()),
-                        )
-                        .child(
-                            Button::new("settings-apply", "Apply")
-                                .style(ButtonStyle::Outlined)
-                                .disabled(true)
-                                .tooltip(Tooltip::text("Settings are applied as you change them")),
-                        )
-                        .child(
-                            Button::new("settings-ok", "OK")
-                                .style(ButtonStyle::Filled)
+                            Button::new("settings-close", "Close")
+                                .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                                .size(ButtonSize::Large)
                                 .on_click(|_, window, _| window.remove_window()),
                         ),
                 ),
@@ -5931,6 +6120,8 @@ pub mod test {
                 navbar_entry: 0,
                 navbar_entries: Vec::default(),
                 navbar_scroll_handle: UniformListScrollHandle::default(),
+                history: Vec::new(),
+                history_position: 0,
                 navbar_focus_subscriptions: Vec::default(),
                 filter_table: Vec::default(),
                 has_query: false,
@@ -6008,6 +6199,22 @@ pub mod test {
             }
             SettingsPageItem::ActionLink(link) => vec![link.title.as_ref()],
         }
+    }
+
+    fn entry_titled(settings_window: &SettingsWindow, title: &str) -> usize {
+        settings_window
+            .navbar_entries
+            .iter()
+            .position(|entry| entry.title == title && (entry.is_root || entry.is_category))
+            .unwrap_or_else(|| panic!("no navigation entry titled {title}"))
+    }
+
+    fn crumb_titles(settings_window: &SettingsWindow) -> Vec<SharedString> {
+        settings_window
+            .breadcrumbs()
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect()
     }
 
     #[gpui::test]
@@ -6098,6 +6305,41 @@ pub mod test {
     }
 
     #[gpui::test]
+    fn breadcrumbs_and_history_follow_navigation(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            full_settings_window(window, cx)
+        });
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            let editor = entry_titled(settings_window, "Editor");
+            settings_window.open_and_scroll_to_navbar_entry(editor, None, false, window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor"]);
+
+            let font = entry_titled(settings_window, "Font");
+            settings_window.open_and_scroll_to_navbar_entry(font, None, false, window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor", "Font"]);
+            assert!(settings_window.navbar_entries[editor].expanded);
+
+            let keymap = entry_titled(settings_window, "Keymap");
+            settings_window.open_and_scroll_to_navbar_entry(keymap, None, false, window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Keymap"]);
+
+            settings_window.go_back(window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor", "Font"]);
+            settings_window.go_back(window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor"]);
+            settings_window.go_forward(window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor", "Font"]);
+            assert!(settings_window.can_go_forward());
+
+            settings_window.open_crumb(CrumbTarget::NavEntry(editor), window, cx);
+            assert_eq!(crumb_titles(settings_window), ["Editor"]);
+            assert!(!settings_window.can_go_forward());
+        });
+    }
+
+    #[gpui::test]
     fn search_selects_the_page_named_like_the_query(cx: &mut gpui::TestAppContext) {
         let (settings_window, cx) = cx.add_window_view(|window, cx| {
             register_settings(cx);
@@ -6115,8 +6357,7 @@ pub mod test {
         cx.run_until_parked();
 
         settings_window.update_in(cx, |settings_window, window, cx| {
-            let page = settings_window.root_entry_containing(settings_window.navbar_entry);
-            assert_eq!(settings_window.navbar_entries[page].title, "Font");
+            assert_eq!(crumb_titles(settings_window), ["Editor", "Font"]);
             assert_eq!(settings_window.highlight_query(cx), "font");
 
             settings_window.clear_search(window, cx);
@@ -6349,6 +6590,8 @@ pub mod test {
             navbar_entry: selected_idx.expect("Must have a selected navbar entry"),
             navbar_entries: Vec::default(),
             navbar_scroll_handle: UniformListScrollHandle::default(),
+            history: Vec::new(),
+            history_position: 0,
             navbar_focus_subscriptions: vec![],
             filter_table: vec![],
             sub_page_stack: vec![],
