@@ -321,8 +321,9 @@ fn render_api_key_provider(
                         .when_some(env_var_name, |this, env_var_name| {
                             this.child({
                                 let label = format!(
-                                    "Or set the {} env var and restart Zed.",
-                                    env_var_name.as_ref()
+                                    "Or set the {} env var and restart {}.",
+                                    env_var_name.as_ref(),
+                                    crate::page_data::product_name(cx)
                                 );
                                 Label::new(label).size(LabelSize::Small).color(Color::Muted)
                             })

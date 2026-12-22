@@ -915,7 +915,7 @@ fn open_settings_editor_with(
         let open_window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zed — Settings".into()),
+                    title: Some(format!("{} — Settings", page_data::product_name(cx)).into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -5791,6 +5791,34 @@ pub mod test {
             settings_window.open_and_scroll_to_navbar_entry(0, None, true, window, cx);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn descriptions_name_this_product(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            register_settings(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+            let product_name = page_data::product_name(cx);
+            let descriptions = page_data::settings_data(cx)
+                .iter()
+                .flat_map(|page| page.items.iter())
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => Some(item.description),
+                    SettingsPageItem::DynamicItem(item) => Some(item.discriminant.description),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+
+            assert!(descriptions.iter().all(|text| !text.contains("{product}")));
+            assert!(
+                descriptions.contains(
+                    &"Whether to disable all AI features in {product}."
+                        .replace("{product}", product_name)
+                        .as_str()
+                )
+            );
+        });
     }
 
     impl PartialEq for NavBarEntry {
