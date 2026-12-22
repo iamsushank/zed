@@ -5,13 +5,14 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, EditorElement, EditorStyle};
 use fs::Fs;
 use gpui::{
-    App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontStyle, FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    SharedString, Styled, Subscription, Task, TextStyle, WeakEntity, Window, actions, div, px,
-    relative,
+    App, ClipboardItem, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, Global, IntoElement, KeyDownEvent, ParentElement, Render,
+    ScrollHandle, SharedString, Styled, Subscription, Task, TextStyle, WeakEntity, Window, actions,
+    div, px, relative,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::Project;
+use task::TaskTemplate;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, ElevationIndex, Icon,
@@ -75,6 +76,31 @@ pub fn open_edit_configurations(
     workspace.toggle_modal(window, cx, move |window, cx| {
         EditConfigurationsDialog::new(workspace_handle, project, selected_label, window, cx)
     });
+}
+
+/// A runnable target found in the project rather than declared in a tasks file.
+#[derive(Clone)]
+pub struct DetectedConfiguration {
+    pub template: TaskTemplate,
+    /// The name the toolbar shows, with the template's variables filled in.
+    pub display_label: String,
+}
+
+// Resolving the targets needs the task contexts the toolbar has already built, so it shares them
+// here instead of the dialog asking the language servers again.
+#[derive(Default)]
+struct DetectedConfigurations(HashMap<EntityId, Vec<DetectedConfiguration>>);
+
+impl Global for DetectedConfigurations {}
+
+pub fn set_detected_configurations(
+    project: &Entity<Project>,
+    detected: Vec<DetectedConfiguration>,
+    cx: &mut App,
+) {
+    cx.default_global::<DetectedConfigurations>()
+        .0
+        .insert(project.entity_id(), detected);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +240,9 @@ pub struct EditConfigurationsDialog {
     global_tasks_path: PathBuf,
     original: Vec<RunConfiguration>,
     draft: Vec<RunConfiguration>,
+    /// Configurations that are in no file yet, by id, with the label the toolbar knows them by.
+    /// One is written only once it has been changed here.
+    detected: HashMap<usize, SharedString>,
     next_id: usize,
     selected_id: Option<usize>,
     collapsed_groups: HashSet<RunConfigurationType>,
@@ -261,7 +290,7 @@ impl EditConfigurationsDialog {
         let global_tasks_path = paths::tasks_file().clone();
         let fs = project.read(cx).fs().clone();
 
-        let configs = project
+        let mut configs = project
             .read(cx)
             .task_store()
             .read(cx)
@@ -269,10 +298,48 @@ impl EditConfigurationsDialog {
             .map(|inventory| load_from_inventory(inventory.read(cx), project.read(cx), cx))
             .unwrap_or_default();
 
-        let next_id = configs.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let mut next_id = configs.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let mut detected = HashMap::default();
+        let found = cx
+            .try_global::<DetectedConfigurations>()
+            .and_then(|detected| detected.0.get(&project.entity_id()))
+            .cloned()
+            .unwrap_or_default();
+        for DetectedConfiguration {
+            mut template,
+            display_label,
+        } in found
+        {
+            if configs
+                .iter()
+                .any(|c| c.name == template.label || c.name == display_label)
+            {
+                continue;
+            }
+            let label = SharedString::from(std::mem::replace(&mut template.label, display_label));
+            configs.push(RunConfiguration::from_template(
+                next_id,
+                template,
+                ConfigurationScope::Project,
+                None,
+                None,
+            ));
+            detected.insert(next_id, label);
+            next_id += 1;
+        }
         let selected_id = selected_label
-            .as_deref()
-            .and_then(|label| configs.iter().find(|c| c.name == label).map(|c| c.id))
+            .as_ref()
+            .and_then(|selected| {
+                detected
+                    .iter()
+                    .find_map(|(id, label)| (label == selected).then_some(*id))
+                    .or_else(|| {
+                        configs
+                            .iter()
+                            .find(|c| c.name == selected.as_ref())
+                            .map(|c| c.id)
+                    })
+            })
             .or_else(|| configs.first().map(|c| c.id));
 
         let mut dialog = Self {
@@ -284,6 +351,7 @@ impl EditConfigurationsDialog {
             global_tasks_path,
             original: configs.clone(),
             draft: configs,
+            detected,
             next_id,
             selected_id,
             collapsed_groups: HashSet::default(),
@@ -367,7 +435,28 @@ impl EditConfigurationsDialog {
     }
 
     fn recompute_validation(&mut self) {
-        self.validation_errors = validate_configurations(&self.draft);
+        let mut errors = validate_configurations(&self.draft);
+        // A detected target that was left alone is not saved, so it must not block saving.
+        errors.retain(|id, _| {
+            !self
+                .draft
+                .iter()
+                .any(|config| config.id == *id && self.is_untouched_detected(config))
+        });
+        self.validation_errors = errors;
+    }
+
+    fn is_untouched_detected(&self, config: &RunConfiguration) -> bool {
+        self.detected.contains_key(&config.id) && !self.is_config_dirty(config)
+    }
+
+    /// The label that selects and launches `config` outside this dialog.
+    fn label_of(&self, config: &RunConfiguration) -> SharedString {
+        self.detected
+            .get(&config.id)
+            .filter(|_| self.is_untouched_detected(config))
+            .cloned()
+            .unwrap_or_else(|| SharedString::from(config.name.clone()))
     }
 
     fn error_for(&self, config_id: usize, field: &ValidationField) -> Option<SharedString> {
@@ -1230,7 +1319,7 @@ impl EditConfigurationsDialog {
         let Some(label) = self
             .selected_config()
             .filter(|c| !c.config_type().is_debug())
-            .map(|c| SharedString::from(c.name.clone()))
+            .map(|c| self.label_of(c))
         else {
             return;
         };
@@ -1276,8 +1365,24 @@ impl EditConfigurationsDialog {
         let fs = self.fs.clone();
         let project_tasks_path = self.project_tasks_path.clone();
         let global_tasks_path = self.global_tasks_path.clone();
-        let original = self.original.clone();
-        let updated = self.draft.clone();
+        let original = self
+            .original
+            .iter()
+            .filter(|config| !self.detected.contains_key(&config.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let untouched_detected = self
+            .draft
+            .iter()
+            .filter(|config| self.is_untouched_detected(config))
+            .map(|config| config.id)
+            .collect::<HashSet<_>>();
+        let updated = self
+            .draft
+            .iter()
+            .filter(|config| !untouched_detected.contains(&config.id))
+            .cloned()
+            .collect::<Vec<_>>();
 
         self.saving = true;
         self.save_error = None;
@@ -1302,6 +1407,8 @@ impl EditConfigurationsDialog {
                 this.saving = false;
                 match result {
                     Ok(()) => {
+                        this.detected
+                            .retain(|id, _| untouched_detected.contains(id));
                         this.original = this
                             .draft
                             .iter()
@@ -1345,9 +1452,7 @@ impl EditConfigurationsDialog {
     }
 
     fn finish_with_selection(&mut self, cx: &mut App) {
-        let selected_name = self
-            .selected_config()
-            .map(|c| SharedString::from(c.name.clone()));
+        let selected_name = self.selected_config().map(|c| self.label_of(c));
         if let Some(callback) = self.on_saved_selection.take() {
             callback(selected_name, cx);
         }
@@ -1782,7 +1887,9 @@ impl EditConfigurationsDialog {
                                 .when(is_dirty, |this| this.font_weight(FontWeight::MEDIUM))
                                 .text_color(if has_error {
                                     error_color
-                                } else if config.name.is_empty() {
+                                } else if config.name.is_empty()
+                                    || self.is_untouched_detected(config)
+                                {
                                     fg_muted
                                 } else {
                                     fg
@@ -3825,6 +3932,82 @@ mod tests {
         assert!(saved.contains("// Keep me"));
         assert!(saved.contains("\"Start Server\""));
         dialog.read_with(cx, |dialog, _| {
+            assert!(!dialog.has_unsaved_changes());
+        });
+    }
+
+    #[gpui::test]
+    async fn detected_configuration_is_listed_and_written_only_once_changed(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state.fs.as_fake().insert_tree("/root", json!({})).await;
+        let tasks_path = std::path::Path::new("/root/.zed/tasks.json");
+
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let detected = DetectedConfiguration {
+            template: TaskTemplate {
+                label: "go run $ZED_CUSTOM_GO_PACKAGE".to_string(),
+                command: "go".to_string(),
+                args: vec!["run".to_string(), ".".to_string()],
+                ..TaskTemplate::default()
+            },
+            display_label: "go run .".to_string(),
+        };
+        cx.update(|cx| set_detected_configurations(&project, vec![detected], cx));
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(
+                workspace,
+                Some("go run $ZED_CUSTOM_GO_PACKAGE".into()),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .expect("dialog should be open")
+        });
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            let selected = dialog
+                .selected_config()
+                .expect("a configuration is selected");
+            assert_eq!(selected.name, "go run .");
+            assert_eq!(
+                dialog.label_of(selected).as_ref(),
+                "go run $ZED_CUSTOM_GO_PACKAGE"
+            );
+            assert!(!dialog.has_unsaved_changes());
+            dialog.apply(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!app_state.fs.is_file(tasks_path).await);
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            let editors = dialog.form_editors.as_ref().expect("form editors");
+            editors
+                .name
+                .update(cx, |field, cx| field.set_text("Serve", window, cx));
+        });
+        cx.run_until_parked();
+        dialog.update_in(cx, |dialog, window, cx| dialog.apply(false, window, cx));
+        cx.run_until_parked();
+
+        let saved = app_state
+            .fs
+            .load(tasks_path)
+            .await
+            .expect("tasks.json created");
+        assert!(saved.contains("\"Serve\""), "{saved}");
+        dialog.read_with(cx, |dialog, _| {
+            assert!(dialog.detected.is_empty());
             assert!(!dialog.has_unsaved_changes());
         });
     }

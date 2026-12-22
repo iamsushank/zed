@@ -5,10 +5,10 @@ use gpui::{
     SharedString, Styled, Task, TaskExt, Window,
 };
 use platform_title_bar::TitleBarSettings;
-use project::Project;
+use project::{Project, TaskSourceKind};
 use run_configurations::{
-    ChooserAction, ChooserEntry, ChooserState, RunConfigChooser, RunConfigurationKind,
-    RunConfigurationType, config_icon,
+    ChooserAction, ChooserEntry, ChooserState, DetectedConfiguration, RunConfigChooser,
+    RunConfigurationKind, RunConfigurationType, config_icon,
 };
 use settings::Settings as _;
 use task::SharedTaskContext;
@@ -203,10 +203,33 @@ impl TitleBar {
                 let mut config_types = collections::HashMap::default();
                 let mut commands = collections::HashMap::default();
                 let mut debuggable = collections::HashMap::default();
-                for (_, task) in used.iter().chain(current.iter()) {
+                let is_file_based = |source: &TaskSourceKind| {
+                    matches!(
+                        source,
+                        TaskSourceKind::Worktree { .. } | TaskSourceKind::AbsPath { .. }
+                    )
+                };
+                // Saving a detected target keeps its shown name, so the file's entry replaces it.
+                let saved_labels = used
+                    .iter()
+                    .chain(current.iter())
+                    .filter(|(source, _)| is_file_based(source))
+                    .map(|(_, task)| task.original_task().label.as_str())
+                    .collect::<collections::HashSet<_>>();
+                let mut detected = Vec::new();
+                for (source, task) in used.iter().chain(current.iter()) {
                     let template = task.original_task();
                     let label = SharedString::from(template.label.clone());
+                    if !is_file_based(source) && saved_labels.contains(task.display_label()) {
+                        continue;
+                    }
                     if !labels.contains(&label) {
+                        if !is_file_based(source) {
+                            detected.push(DetectedConfiguration {
+                                template: template.clone(),
+                                display_label: task.display_label().to_string(),
+                            });
+                        }
                         let kind = RunConfigurationKind::from_template(template);
                         display_labels.insert(
                             label.clone(),
@@ -257,6 +280,7 @@ impl TitleBar {
                             .find(|template| template.label.to_lowercase().contains("build"))
                     });
                 this.build_task_label = build_task.map(|template| template.label.clone().into());
+                run_configurations::set_detected_configurations(&this.project, detected, cx);
                 this.run_configurations = labels;
                 this.run_configuration_display_labels = display_labels;
                 this.run_configuration_types = config_types;

@@ -5,7 +5,10 @@ pub mod model;
 pub mod persistence;
 
 pub use chooser::{ChooserAction, ChooserEntry, ChooserState, RunConfigChooser};
-pub use dialog::{EditConfigurations, EditConfigurationsDialog, init, open_edit_configurations};
+pub use dialog::{
+    DetectedConfiguration, EditConfigurations, EditConfigurationsDialog, init,
+    open_edit_configurations, set_detected_configurations,
+};
 pub use icons::{config_icon, config_type_icon};
 pub use model::{
     CargoCommand, CargoConfig, ConfigurationScope, DebugConfig, GenericConfig, GoBuildConfig,
