@@ -1144,6 +1144,7 @@ pub fn debug_labeled_configuration(
                     .find(|(_, task)| task.original_task().label.as_str() == label.as_ref())
                 {
                     let template = task.1.original_task().clone();
+                    let resolved_label = SharedString::from(task.1.resolved_label.clone());
                     if let Some(adapter) =
                         debug_adapter_for_task(&RunConfigurationKind::from_template(&template))
                     {
@@ -1153,7 +1154,7 @@ pub fn debug_labeled_configuration(
                                     dap_store.debug_scenario_for_build_task(
                                         template,
                                         adapter.into(),
-                                        label.clone(),
+                                        resolved_label,
                                         cx,
                                     )
                                 })
