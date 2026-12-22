@@ -22,7 +22,9 @@ use project::{DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{Settings, SettingsContent, SettingsStore, initial_project_settings_content};
+use settings::{
+    IntoGpui as _, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
+};
 use std::{
     any::{Any, TypeId, type_name},
     cell::RefCell,
@@ -5902,6 +5904,12 @@ fn wire_picker_trigger_a11y<M: gpui::ManagedView>(
         })
 }
 
+// Shows the font an alias such as ".ZedMono" resolves to. The stored value only changes when a
+// font is picked.
+fn font_display_name(value: settings::FontFamilyName) -> SharedString {
+    value.into_gpui()
+}
+
 fn render_font_picker(
     field: SettingField<settings::FontFamilyName>,
     file: SettingsUiFile,
@@ -5915,10 +5923,8 @@ fn render_font_picker(
         .get_value_from_file(file.to_settings(), field.pick)
         .1
         .cloned()
-        .map_or_else(
-            || SharedString::default(),
-            |value| SharedString::from(value.0),
-        );
+        .map(font_display_name)
+        .unwrap_or_default();
 
     let handle = ui::PopoverMenuHandle::default();
     PopoverMenu::new("font-picker")
@@ -8765,6 +8771,20 @@ pub mod test {
                     },
                 )))
         }
+    }
+}
+
+#[cfg(test)]
+mod font_display_name_tests {
+    use super::font_display_name;
+
+    #[test]
+    fn test_font_aliases_show_the_font_they_resolve_to() {
+        let shown = |name: &str| font_display_name(name.to_string().into()).to_string();
+
+        assert_eq!(shown(".ZedMono"), "JetBrains Mono");
+        assert_eq!(shown(".ZedSans"), "Inter");
+        assert_eq!(shown("Menlo"), "Menlo");
     }
 }
 
