@@ -169,10 +169,12 @@ impl OpenPathDelegate {
             return delegate;
         }
         delegate.with_footer(Arc::new(move |_, cx| {
-            let (primary_label, secondary_label) = if mode == OpenPathPromptMode::NewWindow {
-                ("New Window", "This Window")
-            } else {
-                ("This Window", "New Window")
+            let (primary_label, secondary_label) = match mode {
+                OpenPathPromptMode::NewWindow => ("New Window", "This Window"),
+                OpenPathPromptMode::NewWindowForProjects => ("Open", "This Window"),
+                OpenPathPromptMode::CurrentWindow | OpenPathPromptMode::SelectPath => {
+                    ("This Window", "New Window")
+                }
             };
             Some(
                 h_flex()
@@ -882,7 +884,7 @@ impl PickerDelegate for OpenPathDelegate {
         let open_in_new_window = match self.mode {
             OpenPathPromptMode::SelectPath => false,
             OpenPathPromptMode::CurrentWindow => secondary,
-            OpenPathPromptMode::NewWindow => !secondary,
+            OpenPathPromptMode::NewWindow | OpenPathPromptMode::NewWindowForProjects => !secondary,
         };
 
         match &self.directory_state {

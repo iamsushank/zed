@@ -11,14 +11,14 @@ Use **Panel Layout > Agentic** from the user menu in the title bar (or the {#act
 
 ## How Projects Open
 
-By default, when you open a folder in Zed, it opens as a new project in your current window's threads sidebar rather than creating a new window. This keeps related work together and preserves your agent threads and layout.
+By default, each project opens in its own window. A window that has no project yet is reused, and a project that is already open is brought forward. Files outside a project open in the current window.
 
 | Action             | Result                                    |
 | ------------------ | ----------------------------------------- |
-| File > Open        | Opens in current window (threads sidebar) |
-| File > Open Recent | Opens in current window (threads sidebar) |
+| File > Open        | Opens in its own window                   |
+| File > Open Recent | Opens in its own window                   |
 | Drag folder to Zed | Opens in current window (threads sidebar) |
-| `zed ~/project`    | Opens in current window (threads sidebar) |
+| `zed ~/project`    | Opens in its own window                   |
 
 ## Working with Multiple Projects
 
@@ -39,7 +39,7 @@ Sometimes you want a completely separate window. Here's how:
 
 When using File > Open Recent ({#kb projects::OpenRecent}):
 
-- **Enter** or **click** opens in the current window (threads sidebar)
+- **Enter** or **click** opens in the default way, set by `default_open_behavior`
 - **Cmd+Enter** or **Cmd+click** (macOS) / **Ctrl+Enter** or **Ctrl+click** (Linux/Windows) opens in a new window
 
 ### From the CLI
@@ -64,12 +64,12 @@ See [CLI Reference](./reference/cli.md) for full details.
 
 You can change the default behavior by setting `cli_default_open_behavior`, which controls CLI opens, and `default_open_behavior`, which controls UI project opens and external open requests, such as macOS Finder's `Open With > Zed`.
 
-To use separate windows, open the Settings Editor and search for `CLI Default Open Behavior` or `Default Open Behavior`, setting either or both to `new_window`. Or add this to your settings.json:
+Projects open in separate windows by default. To open them in the current window instead, open the Settings Editor and search for `CLI Default Open Behavior` or `Default Open Behavior`, setting either or both to `existing_window`. Or add this to your settings.json:
 
 ```json [settings]
 {
-  "default_open_behavior": "new_window",
-  "cli_default_open_behavior": "new_window"
+  "default_open_behavior": "existing_window",
+  "cli_default_open_behavior": "existing_window"
 }
 ```
 

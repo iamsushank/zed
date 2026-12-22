@@ -94,9 +94,9 @@ use std::{
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
 use test_runner::TestRunnerPanel;
-use todo_panel::TodoPanel;
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
+use todo_panel::TodoPanel;
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
 use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
@@ -1125,6 +1125,11 @@ fn register_actions(
         })
         .register_action(|workspace, action: &workspace::Open, window, cx| {
             telemetry::event!("Project Opened");
+            let mode = match action.create_new_window {
+                Some(true) => OpenPathPromptMode::NewWindow,
+                Some(false) => OpenPathPromptMode::CurrentWindow,
+                None => workspace.default_open_prompt_mode(cx),
+            };
             workspace::prompt_for_open_path_and_open(
                 workspace,
                 workspace.app_state().clone(),
@@ -1134,20 +1139,14 @@ fn register_actions(
                     multiple: true,
                     prompt: None,
                 },
-                if action.create_new_window.unwrap_or_else(|| {
-                    WorkspaceSettings::get_global(cx).default_open_behavior
-                        == DefaultOpenBehavior::NewWindow
-                }) {
-                    OpenPathPromptMode::NewWindow
-                } else {
-                    OpenPathPromptMode::CurrentWindow
-                },
+                mode,
                 window,
                 cx,
             );
         })
         .register_action(|workspace, _: &workspace::OpenFiles, window, cx| {
             let directories = cx.can_select_mixed_files_and_dirs();
+            let mode = workspace.default_open_prompt_mode(cx);
             workspace::prompt_for_open_path_and_open(
                 workspace,
                 workspace.app_state().clone(),
@@ -1157,13 +1156,7 @@ fn register_actions(
                     multiple: true,
                     prompt: None,
                 },
-                if WorkspaceSettings::get_global(cx).default_open_behavior
-                    == DefaultOpenBehavior::NewWindow
-                {
-                    OpenPathPromptMode::NewWindow
-                } else {
-                    OpenPathPromptMode::CurrentWindow
-                },
+                mode,
                 window,
                 cx,
             );
@@ -3268,6 +3261,61 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_each_project_opens_in_its_own_window(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "" }, "second": { "b.txt": "" }, "notes.txt": "" }),
+            )
+            .await;
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.use_system_path_prompts = Some(true);
+            });
+        });
+        cx.update(|cx| {
+            workspace::open_new(
+                workspace::OpenOptions::default(),
+                app_state.clone(),
+                cx,
+                |_, _, _| {},
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        for (path, expected_windows, reason) in [
+            ("first", 1, "a window without a project is reused"),
+            ("second", 2, "a second project gets its own window"),
+            ("first", 2, "an open project is not opened twice"),
+            ("notes.txt", 2, "a file doesn't get its own window"),
+        ] {
+            cx.update(|cx| cx.dispatch_action(&workspace::Open::default()));
+            cx.run_until_parked();
+            cx.simulate_path_prompt_response(|_| Some(vec![Path::new(path!("/root")).join(path)]));
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), expected_windows, "{reason}");
+        }
+
+        for window in cx.windows() {
+            window
+                .downcast::<MultiWorkspace>()
+                .unwrap()
+                .update(cx, |multi_workspace, _, cx| {
+                    let workspace = multi_workspace.workspace().read(cx);
+                    assert_eq!(workspace.visible_worktrees(cx).count(), 1);
+                    assert_eq!(multi_workspace.workspaces().count(), 1);
+                })
+                .unwrap();
+        }
     }
 
     #[gpui::test]

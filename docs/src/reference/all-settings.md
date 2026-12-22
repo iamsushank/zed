@@ -4390,7 +4390,7 @@ The `ZED_SERVER_URL` environment variable takes precedence over this setting.
 
 - Description: Default behavior when opening projects through the UI or external open requests.
 - Setting: `default_open_behavior`
-- Default: `"existing_window"`
+- Default: `"new_window"`
 
 **Options**
 
@@ -4404,7 +4404,7 @@ See [Windows & Projects](../windows-and-projects.md#via-settings).
 
 - Description: Default behavior when opening paths from the CLI without an explicit opening flag.
 - Setting: `cli_default_open_behavior`
-- Default: `"existing_window"`
+- Default: `"new_window"`
 
 **Options**
 

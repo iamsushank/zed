@@ -900,7 +900,7 @@ impl From<WorkspaceId> for i64 {
 fn prompt_and_open_paths(
     app_state: Arc<AppState>,
     options: PathPromptOptions,
-    create_new_window: bool,
+    create_new_window: Option<bool>,
     cx: &mut App,
 ) {
     let workspace_window =
@@ -911,18 +911,12 @@ fn prompt_and_open_paths(
             .update(cx, |multi_workspace, window, cx| {
                 let workspace = multi_workspace.workspace().clone();
                 workspace.update(cx, |workspace, cx| {
-                    prompt_for_open_path_and_open(
-                        workspace,
-                        app_state,
-                        options,
-                        if create_new_window {
-                            OpenPathPromptMode::NewWindow
-                        } else {
-                            OpenPathPromptMode::CurrentWindow
-                        },
-                        window,
-                        cx,
-                    );
+                    let mode = match create_new_window {
+                        Some(true) => OpenPathPromptMode::NewWindow,
+                        Some(false) => OpenPathPromptMode::CurrentWindow,
+                        None => workspace.default_open_prompt_mode(cx),
+                    };
+                    prompt_for_open_path_and_open(workspace, app_state, options, mode, window, cx);
                 });
             })
             .ok();
@@ -982,16 +976,18 @@ pub fn prompt_for_open_path_and_open(
         else {
             return;
         };
-        if !open_in_new_window {
-            let is_local = workspace
-                .read_with(cx, |workspace, cx| workspace.project().read(cx).is_local())
-                .unwrap_or(false);
-            if is_local
-                && !futures::future::join_all(paths.iter().map(|path| app_state.fs.is_dir(path)))
-                    .await
-                    .into_iter()
-                    .any(|is_directory| is_directory)
-            {
+        let is_local = workspace
+            .read_with(cx, |workspace, cx| workspace.project().read(cx).is_local())
+            .unwrap_or(false);
+        let only_files =
+            !futures::future::join_all(paths.iter().map(|path| app_state.fs.is_dir(path)))
+                .await
+                .into_iter()
+                .any(|is_directory| is_directory);
+        let keep_files_here =
+            is_local && only_files && mode == OpenPathPromptMode::NewWindowForProjects;
+        if !open_in_new_window || keep_files_here {
+            if is_local && only_files {
                 let Ok(task) = workspace.update_in(cx, |workspace, window, cx| {
                     let visible = if workspace
                         .project()
@@ -1041,7 +1037,14 @@ pub fn prompt_for_open_path_and_open(
                 app_state,
                 OpenOptions {
                     open_mode: OpenMode::NewWindow,
-                    workspace_matching: WorkspaceMatching::None,
+                    // A project that is already open is brought forward, unless the user asked for
+                    // a new window.
+                    workspace_matching: if mode == OpenPathPromptMode::NewWindowForProjects {
+                        WorkspaceMatching::MatchExact
+                    } else {
+                        WorkspaceMatching::None
+                    },
+                    add_dirs_to_sidebar: false,
                     ..OpenOptions::default()
                 },
                 cx,
@@ -1073,12 +1076,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
                     multiple: true,
                     prompt: None,
                 },
-                action.create_new_window.unwrap_or_else(|| {
-                    matches!(
-                        WorkspaceSettings::get_global(cx).default_open_behavior,
-                        DefaultOpenBehavior::NewWindow
-                    )
-                }),
+                action.create_new_window,
                 cx,
             );
         })
@@ -1093,8 +1091,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
                     multiple: true,
                     prompt: None,
                 },
-                WorkspaceSettings::get_global(cx).default_open_behavior
-                    == DefaultOpenBehavior::NewWindow,
+                None,
                 cx,
             );
         });
@@ -1659,6 +1656,9 @@ pub enum OpenPathPromptMode {
     SelectPath,
     CurrentWindow,
     NewWindow,
+    /// Projects open in a new window and files outside them in the current one, unless the user
+    /// picks a window in the prompt.
+    NewWindowForProjects,
 }
 
 #[derive(Debug)]
@@ -3673,6 +3673,7 @@ impl Workspace {
                     OpenPathPromptMode::SelectPath => None,
                     OpenPathPromptMode::CurrentWindow => Some("Open in This Window"),
                     OpenPathPromptMode::NewWindow => Some("Open in New Window"),
+                    OpenPathPromptMode::NewWindowForProjects => Some("Open"),
                 }
                 .map(SharedString::from);
             }
@@ -3687,7 +3688,11 @@ impl Workspace {
                     Ok(result) => {
                         tx.send(result.map(|paths| OpenPathPromptResult {
                             paths,
-                            open_in_new_window: mode == OpenPathPromptMode::NewWindow,
+                            open_in_new_window: matches!(
+                                mode,
+                                OpenPathPromptMode::NewWindow
+                                    | OpenPathPromptMode::NewWindowForProjects
+                            ),
                         }))
                         .ok();
                     }
@@ -4252,6 +4257,27 @@ impl Workspace {
         })
     }
 
+    /// Where the Open prompt opens its result when the action doesn't say.
+    pub fn default_open_prompt_mode(&self, cx: &App) -> OpenPathPromptMode {
+        match WorkspaceSettings::get_global(cx).default_open_behavior {
+            // As in IntelliJ, a window without a project takes the one that is opened from it.
+            DefaultOpenBehavior::NewWindow if !self.is_empty_local(cx) => {
+                OpenPathPromptMode::NewWindowForProjects
+            }
+            DefaultOpenBehavior::NewWindow | DefaultOpenBehavior::ExistingWindow => {
+                OpenPathPromptMode::CurrentWindow
+            }
+        }
+    }
+
+    /// Whether this workspace has no project and nothing that could be lost by reusing it.
+    fn is_empty_local(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        !project.is_via_collab()
+            && project.worktrees(cx).next().is_none()
+            && !self.items(cx).any(|item| item.is_dirty(cx))
+    }
+
     pub fn open_workspace_for_paths(
         &mut self,
         // replace_current_window: bool,
@@ -4261,12 +4287,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
         let requesting_window = window.window_handle().downcast::<MultiWorkspace>();
-        let is_remote = self.project.read(cx).is_via_collab();
-        let has_worktree = self.project.read(cx).worktrees(cx).next().is_some();
-        let has_dirty_items = self.items(cx).any(|item| item.is_dirty(cx));
-
-        let workspace_is_empty = !is_remote && !has_worktree && !has_dirty_items;
-        if workspace_is_empty {
+        if self.is_empty_local(cx) {
             open_mode = OpenMode::Activate;
         }
 
@@ -4281,11 +4302,6 @@ impl Workspace {
                         OpenOptions {
                             requesting_window,
                             open_mode,
-                            workspace_matching: if open_mode == OpenMode::NewWindow {
-                                WorkspaceMatching::None
-                            } else {
-                                WorkspaceMatching::default()
-                            },
                             ..Default::default()
                         },
                         cx,
@@ -12023,9 +12039,9 @@ pub fn find_existing_workspace(
                             WorkspaceMatching::MatchExact => {
                                 project.visibility_for_paths(&paths, true, cx)
                             }
-                            WorkspaceMatching::MatchSubpaths => {
-                                project.visibility_for_subpaths(&paths, cx)
-                            }
+                            WorkspaceMatching::MatchSubpaths => project
+                                .visibility_for_subpaths(&paths, cx)
+                                .or_else(|| project.visibility_for_paths(&paths, true, cx)),
                             WorkspaceMatching::MatchSubdirectory => {
                                 project.visibility_for_paths(&paths, false, cx)
                             }
@@ -12095,8 +12111,8 @@ pub enum WorkspaceMatching {
     /// Match paths against existing worktree roots and files within them.
     #[default]
     MatchExact,
-    /// Match files and directories inside existing worktrees, excluding the
-    /// worktree roots themselves.
+    /// Match existing worktrees and the files and directories inside them.
+    /// Unmatched directories get a new window.
     MatchSubpaths,
     /// Match paths against existing worktrees including subdirectories, and
     /// fall back to a workspace on the requested host if none match, preferring
@@ -12110,8 +12126,7 @@ pub struct OpenOptions {
     pub focus: Option<bool>,
     pub workspace_matching: WorkspaceMatching,
     /// Whether to add unmatched directories to the existing window's sidebar
-    /// rather than opening a new window. Defaults to true, matching the default
-    /// `cli_default_open_behavior` setting.
+    /// rather than opening a new window.
     pub add_dirs_to_sidebar: bool,
     pub wait: bool,
     pub requesting_window: Option<WindowHandle<MultiWorkspace>>,
@@ -12137,6 +12152,12 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
+    /// Whether files outside every open project join an open window. Only projects get a window
+    /// of their own by default.
+    fn should_open_files_in_existing_window(&self) -> bool {
+        self.workspace_matching != WorkspaceMatching::None && self.open_mode != OpenMode::NewWindow
+    }
+
     fn should_reuse_existing_window(&self) -> bool {
         !matches!(
             self.workspace_matching,
@@ -12275,7 +12296,7 @@ pub fn open_paths(
 
         // Fallback: if no workspace contains the paths and all paths are files,
         // prefer an existing local workspace window (active window first).
-        if open_options.should_reuse_existing_window() && reuse_target.is_none() {
+        if open_options.should_open_files_in_existing_window() && reuse_target.is_none() {
             let all_paths = abs_paths.iter().map(|path| app_state.fs.metadata(path));
             let all_metadatas = futures::future::join_all(all_paths)
                 .await
