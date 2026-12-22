@@ -967,6 +967,7 @@ impl DebugPanel {
                         .child(
                             IconButton::new("debug-continue", IconName::DebugResume)
                                 .icon_size(IconSize::Small)
+                                .icon_color(Color::Success)
                                 .disabled(!is_stopped)
                                 .on_click(window.listener_for(
                                     &running_state,
