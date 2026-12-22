@@ -1,11 +1,208 @@
-//! IntelliJ-style "Annotate with Git Blame" gutter labels and popup actions.
+//! IntelliJ-style "Annotate with Git Blame" gutter labels, options, and popup actions.
+
+use db::kvp::KeyValueStore;
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+use util::ResultExt as _;
 
 pub const ANNOTATE_DATE_COLUMN_CHARS: usize = 10;
 pub const ANNOTATE_AUTHOR_COLUMN_CHARS: usize = 16;
 pub const ANNOTATE_REVISION_COLUMN_CHARS: usize = 8;
 pub const SHOW_ANNOTATE_REVISION_COLUMN: bool = false;
+pub const ANNOTATE_OPTIONS_KVP_KEY: &str = "git_blame_annotate_options";
 
 const NAME_DELIMITERS: &[char] = &['.', ',', '<', '>', '(', ')', '"', ':', '_', '-'];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotateColumn {
+    Date,
+    Author,
+    Revision,
+}
+
+impl AnnotateColumn {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Author => "Author",
+            Self::Revision => "Revision",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Date, Self::Author, Self::Revision]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnnotateColumns {
+    pub date: bool,
+    pub author: bool,
+    pub revision: bool,
+}
+
+impl Default for AnnotateColumns {
+    fn default() -> Self {
+        Self {
+            date: true,
+            author: true,
+            revision: false,
+        }
+    }
+}
+
+impl AnnotateColumns {
+    pub fn is_shown(self, column: AnnotateColumn) -> bool {
+        match column {
+            AnnotateColumn::Date => self.date,
+            AnnotateColumn::Author => self.author,
+            AnnotateColumn::Revision => self.revision,
+        }
+    }
+
+    pub fn shown_count(self) -> usize {
+        usize::from(self.date) + usize::from(self.author) + usize::from(self.revision)
+    }
+
+    pub fn can_hide(self, column: AnnotateColumn) -> bool {
+        self.is_shown(column) && self.shown_count() > 1
+    }
+
+    pub fn set_column(&mut self, column: AnnotateColumn, shown: bool) -> bool {
+        if self.is_shown(column) == shown {
+            return false;
+        }
+        if !shown && self.shown_count() <= 1 {
+            return false;
+        }
+        match column {
+            AnnotateColumn::Date => self.date = shown,
+            AnnotateColumn::Author => self.author = shown,
+            AnnotateColumn::Revision => self.revision = shown,
+        }
+        true
+    }
+
+    pub fn sanitize(&mut self) {
+        if self.shown_count() == 0 {
+            *self = Self::default();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotateNames {
+    Initials,
+    #[default]
+    LastName,
+    FirstName,
+    FullName,
+}
+
+impl AnnotateNames {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Initials => "Initials",
+            Self::LastName => "Last Name",
+            Self::FirstName => "First Name",
+            Self::FullName => "Full Name",
+        }
+    }
+
+    pub fn all() -> [Self; 4] {
+        [
+            Self::Initials,
+            Self::LastName,
+            Self::FirstName,
+            Self::FullName,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotateColors {
+    Author,
+    #[default]
+    Order,
+    Hide,
+}
+
+impl AnnotateColors {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Author => "Author",
+            Self::Order => "Order",
+            Self::Hide => "Hide",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Author, Self::Order, Self::Hide]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnnotateOptions {
+    pub columns: AnnotateColumns,
+    pub names: AnnotateNames,
+    pub colors: AnnotateColors,
+}
+
+impl Global for AnnotateOptions {}
+
+impl AnnotateOptions {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub fn load_from_kvp(cx: &App) -> Self {
+        KeyValueStore::global(cx)
+            .read_kvp(ANNOTATE_OPTIONS_KVP_KEY)
+            .log_err()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).log_err())
+            .map(|mut options| {
+                options.columns.sanitize();
+                options
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn ensure_loaded(cx: &mut App) -> Self {
+        if let Some(options) = cx.try_global::<Self>() {
+            return *options;
+        }
+        let options = Self::load_from_kvp(cx);
+        cx.set_global(options);
+        options
+    }
+
+    pub fn update(cx: &mut App, mutate: impl FnOnce(&mut Self) -> bool) -> bool {
+        let mut options = Self::ensure_loaded(cx);
+        if !mutate(&mut options) {
+            return false;
+        }
+        options.columns.sanitize();
+        cx.set_global(options);
+        if let Some(serialized) = serde_json::to_string(&options).log_err() {
+            let kvp = KeyValueStore::global(cx);
+            cx.background_executor()
+                .spawn(async move {
+                    kvp.write_kvp(ANNOTATE_OPTIONS_KVP_KEY.to_string(), serialized)
+                        .await
+                        .log_err();
+                })
+                .detach();
+        }
+        cx.refresh_windows();
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnotatePopupAction {
@@ -70,6 +267,10 @@ pub fn format_annotate_day(
 }
 
 pub fn short_author_name(author: &str) -> String {
+    short_author_name_with_style(author, AnnotateNames::LastName)
+}
+
+pub fn short_author_name_with_style(author: &str, style: AnnotateNames) -> String {
     let raw = collapse_whitespace(author);
     if raw.is_empty() {
         return raw;
@@ -91,6 +292,10 @@ pub fn short_author_name(author: &str) -> String {
         name = if around.is_empty() { email } else { around };
     }
 
+    if style == AnnotateNames::FullName {
+        return name;
+    }
+
     if let Some(at_index) = name.find('@')
         && at_index > 0
         && !name.contains(' ')
@@ -109,13 +314,37 @@ pub fn short_author_name(author: &str) -> String {
     }
 
     let parts: Vec<&str> = name.split_whitespace().collect();
-    let Some(last) = parts.last().copied() else {
+    if parts.is_empty() {
         return raw;
-    };
-    if from_email {
-        capitalize_first(last)
-    } else {
-        last.to_string()
+    }
+
+    match style {
+        AnnotateNames::Initials => parts
+            .into_iter()
+            .flat_map(|part| part.split(|ch: char| NAME_DELIMITERS.contains(&ch)))
+            .filter(|segment| !segment.is_empty())
+            .filter_map(|segment| segment.chars().next())
+            .flat_map(char::to_uppercase)
+            .collect(),
+        AnnotateNames::FirstName => {
+            let first = parts[0];
+            if from_email {
+                capitalize_first(first)
+            } else {
+                first.to_string()
+            }
+        }
+        AnnotateNames::LastName => {
+            let Some(last) = parts.last().copied() else {
+                return raw;
+            };
+            if from_email {
+                capitalize_first(last)
+            } else {
+                last.to_string()
+            }
+        }
+        AnnotateNames::FullName => name,
     }
 }
 
@@ -183,5 +412,82 @@ mod tests {
         );
         assert_eq!(annotate_toggle_label(false), "Annotate with Git Blame");
         assert_eq!(annotate_toggle_label(true), "Close Annotations");
+    }
+
+    #[test]
+    fn options_defaults_and_last_column_guard_match_openidea() {
+        let mut options = AnnotateOptions::default();
+        assert!(options.columns.date);
+        assert!(options.columns.author);
+        assert!(!options.columns.revision);
+        assert_eq!(options.names, AnnotateNames::LastName);
+        assert_eq!(options.colors, AnnotateColors::Order);
+
+        assert!(options.columns.set_column(AnnotateColumn::Author, false));
+        assert!(!options.columns.can_hide(AnnotateColumn::Date));
+        assert!(!options.columns.set_column(AnnotateColumn::Date, false));
+        assert!(options.columns.date);
+
+        let mut empty = AnnotateColumns {
+            date: false,
+            author: false,
+            revision: false,
+        };
+        empty.sanitize();
+        assert_eq!(empty, AnnotateColumns::default());
+    }
+
+    #[test]
+    fn author_name_styles_match_openidea() {
+        assert_eq!(
+            short_author_name_with_style("Ada Lovelace", AnnotateNames::Initials),
+            "AL"
+        );
+        assert_eq!(
+            short_author_name_with_style("Ada Lovelace", AnnotateNames::FirstName),
+            "Ada"
+        );
+        assert_eq!(
+            short_author_name_with_style("Ada Lovelace", AnnotateNames::LastName),
+            "Lovelace"
+        );
+        assert_eq!(
+            short_author_name_with_style(
+                "Ada <ada.lovelace@example.com> Lovelace",
+                AnnotateNames::FullName,
+            ),
+            "Ada Lovelace"
+        );
+        assert_eq!(
+            short_author_name_with_style("vasya.pupkin@example.com", AnnotateNames::Initials),
+            "VP"
+        );
+        assert_eq!(
+            short_author_name_with_style("vasya.pupkin@example.com", AnnotateNames::FirstName),
+            "Vasya"
+        );
+        assert_eq!(
+            short_author_name_with_style("vasya.pupkin@example.com", AnnotateNames::LastName),
+            "Pupkin"
+        );
+    }
+
+    #[gpui::test]
+    async fn annotate_options_persist_across_cache_reset(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            assert!(AnnotateOptions::update(cx, |options| {
+                let changed = options.columns.set_column(AnnotateColumn::Revision, true);
+                options.names = AnnotateNames::Initials;
+                options.colors = AnnotateColors::Author;
+                changed
+            }));
+        });
+        cx.run_until_parked();
+
+        let reloaded = cx.update(|cx| AnnotateOptions::load_from_kvp(cx));
+        assert!(reloaded.columns.revision);
+        assert_eq!(reloaded.names, AnnotateNames::Initials);
+        assert_eq!(reloaded.colors, AnnotateColors::Author);
     }
 }

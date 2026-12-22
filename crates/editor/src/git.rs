@@ -438,6 +438,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.show_git_blame_gutter = !self.show_git_blame_gutter;
+        if self.show_git_blame_gutter {
+            crate::annotate::AnnotateOptions::ensure_loaded(cx);
+        }
 
         if self.show_git_blame_gutter && !self.has_blame_entries(cx) {
             self.start_git_blame(true, window, cx);
@@ -2126,6 +2129,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::annotate::AnnotateOptions::ensure_loaded(cx);
         self.blame_subscription = Some(cx.observe_in(&blame, window, |_, _, _, cx| cx.notify()));
         self.blame = Some(blame);
         self.show_git_blame_gutter = true;

@@ -180,8 +180,8 @@ use gpui::{
     KeyContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PaintQuad, ParentElement,
     Pixels, PressureStage, Render, ScrollHandle, SharedString, SharedUri, Size, Stateful, Styled,
     Subscription, Task, TextRun, TextStyle, TextStyleRefinement, UTF16Selection, UnderlineStyle,
-    WeakEntity, WeakFocusHandle, Window, div, point, prelude::*,
-    pulsating_between, px, relative, size,
+    WeakEntity, WeakFocusHandle, Window, div, point, prelude::*, pulsating_between, px, relative,
+    size,
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
 use hover_popover::{HoverState, hide_hover};
@@ -12618,14 +12618,24 @@ impl EditorSnapshot {
                 self.git_blame_gutter_max_author_length
                     .map(|max_author_length| {
                         let renderer = cx.global::<GlobalBlameRenderer>().0.clone();
+                        let options = crate::annotate::AnnotateOptions::get(cx);
 
-                        let max_char_count = max_author_length.min(renderer.max_author_length())
-                            + renderer.max_timestamp_width(cx)
-                            + if crate::annotate::SHOW_ANNOTATE_REVISION_COLUMN {
-                                crate::annotate::ANNOTATE_REVISION_COLUMN_CHARS
-                            } else {
-                                0
-                            };
+                        let author_chars = if options.columns.author {
+                            max_author_length.min(renderer.max_author_length())
+                        } else {
+                            0
+                        };
+                        let date_chars = if options.columns.date {
+                            renderer.max_timestamp_width(cx)
+                        } else {
+                            0
+                        };
+                        let revision_chars = if options.columns.revision {
+                            crate::annotate::ANNOTATE_REVISION_COLUMN_CHARS
+                        } else {
+                            0
+                        };
+                        let max_char_count = author_chars + date_chars + revision_chars;
 
                         ch_advance * max_char_count
                             + renderer.blame_entry_non_text_width(window, cx)

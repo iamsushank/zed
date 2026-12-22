@@ -72,6 +72,7 @@ struct GitBlameBuffer {
     commit_details: HashMap<Oid, ParsedCommitMessage>,
     commit_tag_names: HashMap<Oid, Vec<SharedString>>,
     commit_recency: HashMap<Oid, f32>,
+    commit_author_color_index: HashMap<Oid, usize>,
 }
 
 /// Places each commit of a file between its oldest (0.0) and newest (1.0).
@@ -96,6 +97,31 @@ fn rank_commits_by_age(entries: &SumTree<GitBlameEntry>) -> HashMap<Oid, f32> {
             (sha, recency)
         })
         .collect()
+}
+
+/// Assigns each distinct author a palette index sorted by author name, keyed by commit SHA.
+fn rank_authors_by_name(entries: &SumTree<GitBlameEntry>) -> HashMap<Oid, usize> {
+    let mut authors = std::collections::BTreeSet::new();
+    for blame_entry in entries.iter().filter_map(|entry| entry.blame.as_ref()) {
+        if !blame_entry.sha.is_zero() {
+            authors.insert(blame_entry.author.as_deref().unwrap_or_default());
+        }
+    }
+    let author_indices: HashMap<&str, usize> = authors
+        .into_iter()
+        .enumerate()
+        .map(|(index, author)| (author, index))
+        .collect();
+    let mut out = HashMap::default();
+    for blame_entry in entries.iter().filter_map(|entry| entry.blame.as_ref()) {
+        if !blame_entry.sha.is_zero() {
+            let author = blame_entry.author.as_deref().unwrap_or_default();
+            if let Some(index) = author_indices.get(author) {
+                out.insert(blame_entry.sha, *index);
+            }
+        }
+    }
+    out
 }
 
 /// Determines where the blame data comes from and whether it is kept up to date.
@@ -363,10 +389,12 @@ impl GitBlame {
             );
             let entries = build_blame_entry_sum_tree(blame.entries, snapshot.max_point().row);
             let commit_recency = rank_commits_by_age(&entries);
+            let commit_author_color_index = rank_authors_by_name(&entries);
             buffers.insert(
                 snapshot.remote_id(),
                 GitBlameBuffer {
                     commit_recency,
+                    commit_author_color_index,
                     entries,
                     buffer_snapshot: snapshot,
                     buffer_edits,
@@ -424,6 +452,12 @@ impl GitBlame {
 
     pub fn commit_recency(&self, buffer: BufferId, sha: Oid) -> Option<f32> {
         self.buffers.get(&buffer)?.commit_recency.get(&sha).copied()
+    }
+
+    pub fn author_color_index(&self, sha: Oid) -> Option<usize> {
+        self.buffers
+            .values()
+            .find_map(|buffer| buffer.commit_author_color_index.get(&sha).copied())
     }
 
     pub fn details_for_entry(
@@ -774,10 +808,12 @@ impl GitBlame {
                         continue;
                     };
                     let commit_recency = rank_commits_by_age(&entries);
+                    let commit_author_color_index = rank_authors_by_name(&entries);
                     this.buffers.insert(
                         id,
                         GitBlameBuffer {
                             commit_recency,
+                            commit_author_color_index,
                             buffer_edits,
                             buffer_snapshot: snapshot,
                             entries,

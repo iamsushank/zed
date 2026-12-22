@@ -188,36 +188,50 @@ impl BlameRenderer for GitBlameRenderer {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
+        let options = annotate::AnnotateOptions::ensure_loaded(cx);
         let uncommitted = blame_entry.sha.is_zero();
-        let timestamp = if uncommitted {
+        let timestamp = if uncommitted || !options.columns.date {
             String::new()
         } else {
             format_annotate_gutter_date(&blame_entry)
         };
         let author_name = blame_entry.author.as_deref().unwrap_or("");
-        let name = if uncommitted {
+        let name = if uncommitted || !options.columns.author {
             String::new()
         } else {
             util::truncate_and_trailoff(
-                &annotate::short_author_name(author_name),
+                &annotate::short_author_name_with_style(author_name, options.names),
                 annotate::ANNOTATE_AUTHOR_COLUMN_CHARS,
             )
         };
-        let revision = if !uncommitted && annotate::SHOW_ANNOTATE_REVISION_COLUMN {
+        let revision = if !uncommitted && options.columns.revision {
             blame_entry.sha.display_short()
         } else {
             String::new()
         };
-        let is_highlighted = editor
-            .read(cx)
-            .blame()
+        let blame = editor.read(cx).blame().cloned();
+        let is_highlighted = blame
+            .as_ref()
             .is_some_and(|blame| blame.read(cx).highlighted_sha() == Some(blame_entry.sha));
-        let commit_tint = commit_recency.map(|recency| {
-            cx.theme()
-                .colors()
-                .editor_gutter_background
-                .blend(annotate_hue(recency).opacity(ANNOTATE_TINT_STRENGTH))
-        });
+        let commit_tint = match options.colors {
+            annotate::AnnotateColors::Hide => None,
+            annotate::AnnotateColors::Order => commit_recency.map(|recency| {
+                cx.theme()
+                    .colors()
+                    .editor_gutter_background
+                    .blend(annotate_hue(recency).opacity(ANNOTATE_TINT_STRENGTH))
+            }),
+            annotate::AnnotateColors::Author => blame
+                .as_ref()
+                .and_then(|blame| blame.read(cx).author_color_index(blame_entry.sha))
+                .map(|index| {
+                    let color = ANNOTATE_PALETTE[index % ANNOTATE_PALETTE.len()];
+                    cx.theme()
+                        .colors()
+                        .editor_gutter_background
+                        .blend(Hsla::from(rgb(color)).opacity(ANNOTATE_TINT_STRENGTH))
+                }),
+        };
 
         Some(
             div()
@@ -237,19 +251,28 @@ impl BlameRenderer for GitBlameRenderer {
                         .when(is_highlighted, |this| {
                             this.bg(cx.theme().colors().element_selected)
                         })
-                        .child(
-                            div()
-                                .w(rems(annotate::ANNOTATE_DATE_COLUMN_CHARS as f32 * 0.6))
-                                .child(timestamp),
-                        )
-                        .child(
-                            div()
-                                .w(rems(annotate::ANNOTATE_AUTHOR_COLUMN_CHARS as f32 * 0.55))
-                                .overflow_hidden()
-                                .child(name),
-                        )
-                        .when(annotate::SHOW_ANNOTATE_REVISION_COLUMN, |this| {
-                            this.child(div().child(revision))
+                        .when(options.columns.revision, |this| {
+                            this.child(
+                                div()
+                                    .w(rems(annotate::ANNOTATE_REVISION_COLUMN_CHARS as f32 * 0.6))
+                                    .overflow_hidden()
+                                    .child(revision),
+                            )
+                        })
+                        .when(options.columns.date, |this| {
+                            this.child(
+                                div()
+                                    .w(rems(annotate::ANNOTATE_DATE_COLUMN_CHARS as f32 * 0.6))
+                                    .child(timestamp),
+                            )
+                        })
+                        .when(options.columns.author, |this| {
+                            this.child(
+                                div()
+                                    .w(rems(annotate::ANNOTATE_AUTHOR_COLUMN_CHARS as f32 * 0.55))
+                                    .overflow_hidden()
+                                    .child(name),
+                            )
                         })
                         .hover(|style| style.bg(cx.theme().colors().element_hover))
                         .cursor_pointer()
@@ -849,6 +872,7 @@ fn deploy_blame_entry_context_menu(
     cx: &mut App,
 ) {
     let show_git_blame_gutter = editor.read(cx).show_git_blame_gutter();
+    let options = annotate::AnnotateOptions::ensure_loaded(cx);
     let editor_for_menu = editor.clone();
     let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {
         let sha = format!("{}", blame_entry.sha);
@@ -933,6 +957,68 @@ fn deploy_blame_entry_context_menu(
                     })
                 },
             )
+            .separator()
+            .submenu("Options", move |mut submenu, _, _| {
+                for column in annotate::AnnotateColumn::all() {
+                    let shown = options.columns.is_shown(column);
+                    let disabled = shown && !options.columns.can_hide(column);
+                    submenu = submenu.toggleable_entry_disabled_when(
+                        column.label(),
+                        shown,
+                        disabled,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |opts| {
+                                opts.columns.set_column(column, !shown)
+                            });
+                        },
+                    );
+                }
+                let current_colors = options.colors;
+                let current_names = options.names;
+                submenu
+                    .submenu("Colors", move |mut colors_menu, _, _| {
+                        for mode in annotate::AnnotateColors::all() {
+                            colors_menu = colors_menu.toggleable_entry(
+                                mode.label(),
+                                current_colors == mode,
+                                ui::IconPosition::Start,
+                                None,
+                                move |_, cx| {
+                                    annotate::AnnotateOptions::update(cx, |opts| {
+                                        if opts.colors == mode {
+                                            return false;
+                                        }
+                                        opts.colors = mode;
+                                        true
+                                    });
+                                },
+                            );
+                        }
+                        colors_menu
+                    })
+                    .submenu("Names", move |mut names_menu, _, _| {
+                        for style in annotate::AnnotateNames::all() {
+                            names_menu = names_menu.toggleable_entry(
+                                style.label(),
+                                current_names == style,
+                                ui::IconPosition::Start,
+                                None,
+                                move |_, cx| {
+                                    annotate::AnnotateOptions::update(cx, |opts| {
+                                        if opts.names == style {
+                                            return false;
+                                        }
+                                        opts.names = style;
+                                        true
+                                    });
+                                },
+                            );
+                        }
+                        names_menu
+                    })
+            })
     });
 
     editor.update(cx, move |editor, cx| {
