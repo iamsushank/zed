@@ -7,7 +7,8 @@ pub mod persistence;
 pub use chooser::{ChooserAction, ChooserEntry, ChooserState, RunConfigChooser};
 pub use dialog::{
     DetectedConfiguration, EditConfigurations, EditConfigurationsDialog, init,
-    open_edit_configurations, set_detected_configurations,
+    open_edit_configurations, selected_configuration, set_detected_configurations,
+    set_selected_configuration,
 };
 pub use icons::{config_icon, config_type_icon};
 pub use model::{

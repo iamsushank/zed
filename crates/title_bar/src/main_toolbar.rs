@@ -163,6 +163,7 @@ impl TitleBar {
 
     fn select_run_configuration(&mut self, label: SharedString, cx: &mut Context<Self>) {
         self.current_run_configuration = Some(label.clone());
+        run_configurations::set_selected_configuration(&self.project, Some(label.clone()), cx);
         self.persist_run_configuration(&label, cx);
         cx.notify();
     }
@@ -290,6 +291,11 @@ impl TitleBar {
                     });
                 this.build_task_label = build_task.map(|template| template.label.clone().into());
                 run_configurations::set_detected_configurations(&this.project, detected, cx);
+                run_configurations::set_selected_configuration(
+                    &this.project,
+                    this.current_run_configuration.clone(),
+                    cx,
+                );
                 this.run_configurations = labels;
                 this.run_configuration_display_labels = display_labels;
                 this.run_configuration_types = config_types;
