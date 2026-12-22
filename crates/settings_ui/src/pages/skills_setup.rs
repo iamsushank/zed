@@ -282,7 +282,7 @@ pub(crate) fn render_skills_setup_page(
                     _ => "No skills available for this context.".to_string(),
                 };
 
-                this.px_8().items_center().justify_center().child(
+                this.px_4().items_center().justify_center().child(
                     v_flex()
                         .items_center()
                         .gap_2()
@@ -310,7 +310,7 @@ pub(crate) fn render_skills_setup_page(
                     .overflow_y_scroll()
                     .when_some(remote_host, |this, remote_host| {
                         this.child(
-                            div().px_8().pb_1().child(
+                            div().px_4().pb_1().child(
                                 Label::new(format!("Global skills on {remote_host}"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
@@ -328,7 +328,7 @@ pub(crate) fn render_skills_setup_page(
                         if i + 1 < skills.len() {
                             elements.push(
                                 div()
-                                    .px_8()
+                                    .px_4()
                                     .child(Divider::horizontal().flex_grow_1())
                                     .into_any_element(),
                             );
@@ -416,7 +416,7 @@ fn render_skill_row(
         .w_full()
         .justify_between()
         .py_3()
-        .px_8()
+        .px_4()
         .gap_4()
         .child(
             v_flex().gap_0p5().min_w_0().flex_1().child(title).child(

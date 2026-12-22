@@ -32,7 +32,7 @@ pub(crate) fn render_llm_providers_page(
     v_flex()
         .id("llm-providers-page")
         .size_full()
-        .px_8()
+        .px_4()
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
@@ -213,7 +213,7 @@ fn render_api_key_providers_item(
     provider: &Arc<dyn LanguageModelProvider>,
     provider_name: SharedString,
     config: ApiKeyConfiguration,
-    _cx: &mut Context<SettingsWindow>,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let provider_id = provider.id();
     let has_key = config.has_key;
@@ -296,7 +296,8 @@ fn render_api_key_providers_item(
                         )
                         .child(
                             Label::new(format!(
-                                "Or set the {env_var_name} env var and restart Zed for it to take effect."
+                                "Or set the {env_var_name} env var and restart {} for it to take effect.",
+                                crate::page_data::product_name(cx)
                             ))
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
@@ -486,7 +487,7 @@ fn render_provider_config_sub_page(
         .id("provider-config-sub-page")
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
@@ -660,7 +661,7 @@ fn render_llm_provider_form_page(
                 .id("llm-provider-form-page")
                 .track_scroll(scroll_handle)
                 .pt_2p5()
-                .px_8()
+                .px_4()
                 .pb_16()
                 .gap_4()
                 .overflow_y_scroll()
@@ -695,7 +696,7 @@ fn render_llm_provider_form_page(
         )
         .child(
             v_flex()
-                .px_8()
+                .px_4()
                 .py_2p5()
                 .gap_1()
                 .border_t_1()

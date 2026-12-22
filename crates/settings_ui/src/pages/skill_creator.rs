@@ -695,7 +695,7 @@ impl SkillCreatorPage {
         cx.notify();
     }
 
-    fn render_url_import(&self) -> impl IntoElement {
+    fn render_url_import(&self, cx: &App) -> impl IntoElement {
         v_flex()
             .flex_shrink_0()
             .gap_2()
@@ -707,10 +707,11 @@ impl SkillCreatorPage {
             )
             .child(self.url_editor.clone())
             .child(match &self.url_import_status {
-                UrlImportStatus::Idle => Label::new(
+                UrlImportStatus::Idle => Label::new(format!(
                     "Paste a GitHub .md URL to fetch it and fill out the form. \
-                     For private files, Zed retries using GITHUB_TOKEN, if set.",
-                )
+                     For private files, {} retries using GITHUB_TOKEN, if set.",
+                    crate::page_data::product_name(cx)
+                ))
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element(),
@@ -839,7 +840,7 @@ impl SkillCreatorPage {
         v_flex()
             .w_full()
             .py_2p5()
-            .px_8()
+            .px_4()
             .border_t_1()
             .border_color(cx.theme().colors().border_variant.opacity(0.4))
             .when(self.save_error.is_some(), |this| {
@@ -943,9 +944,9 @@ impl Render for SkillCreatorPage {
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .gap_4()
-                            .px_8()
+                            .px_4()
                             .py_4()
-                            .child(self.render_url_import())
+                            .child(self.render_url_import(cx))
                             .child(Divider::horizontal().flex_shrink_0().flex_grow_1())
                             .child(self.render_form_fields(window, cx)),
                     ),

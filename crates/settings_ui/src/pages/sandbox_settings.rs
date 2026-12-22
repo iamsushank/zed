@@ -53,7 +53,7 @@ pub(crate) fn render_sandbox_settings_page(
         .id("sandbox-settings-page")
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .gap_6()
         .overflow_y_scroll()
@@ -63,8 +63,11 @@ pub(crate) fn render_sandbox_settings_page(
                 "sandbox-enabled",
                 Some("Enable Sandbox"),
                 Some(
-                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Zed's own permissions."
-                        .into(),
+                    format!(
+                        "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with {}'s own permissions.",
+                        crate::page_data::product_name(cx)
+                    )
+                    .into(),
                 ),
                 sandbox_enabled,
                 move |state, _window, cx| {

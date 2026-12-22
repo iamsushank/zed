@@ -22,7 +22,7 @@ pub(crate) fn render_feature_flags_page(
         .min_w_0()
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .gap_4()
         .overflow_y_scroll()

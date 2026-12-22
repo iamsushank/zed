@@ -16,7 +16,6 @@ use crate::{SettingsWindow, components::SettingsInputField};
 
 const HARDCODED_RULES_DESCRIPTION: &str =
     "`rm -rf` commands are always blocked when run on `$HOME`, `~`, `.`, `..`, or `/`";
-const SETTINGS_DISCLAIMER: &str = "Note: custom tool permissions only apply to the Zed native agent and don’t extend to external agents connected through the Agent Client Protocol (ACP).";
 
 /// Tools that support permission rules
 const TOOLS: &[ToolInfo] = &[
@@ -189,13 +188,16 @@ pub(crate) fn render_tool_permissions_setup_page(
         .min_w_0()
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .overflow_y_scroll()
         .track_scroll(scroll_handle)
         .child(
             Banner::new().child(
-                Label::new(SETTINGS_DISCLAIMER)
+                Label::new(format!(
+                    "Note: custom tool permissions only apply to the {} native agent and don’t extend to external agents connected through the Agent Client Protocol (ACP).",
+                    crate::page_data::product_name(cx)
+                ))
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .mt_0p5(),
@@ -349,7 +351,7 @@ pub(crate) fn render_tool_config_page(
         .min_w_0()
         .size_full()
         .pt_2p5()
-        .px_8()
+        .px_4()
         .pb_16()
         .overflow_y_scroll()
         .track_scroll(scroll_handle)
