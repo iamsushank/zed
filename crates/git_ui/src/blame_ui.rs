@@ -18,7 +18,7 @@ use git::{
 use gpui::{
     Action, App, ClipboardItem, Context, Entity, Hsla, MouseButton, Pixels, Rems, Render,
     ScrollHandle, Subscription, Task, TextStyle, TextStyleRefinement, UnderlineStyle, WeakEntity,
-    Window, prelude::*,
+    Window, prelude::*, rgb,
 };
 use markdown::{Markdown, MarkdownElement};
 use project::{
@@ -142,6 +142,23 @@ impl workspace::StatusItemView for GitBlameStatus {
     }
 }
 
+// The annotate colors and their strength follow OpenIDEA, ordered from the oldest commit of a
+// file to the newest.
+const ANNOTATE_PALETTE: [u32; 9] = [
+    0x3574f0, 0x955ae0, 0x3b92b8, 0x24a394, 0xc84d8f, 0xe08855, 0xb08b14, 0x5fad65, 0xa1a359,
+];
+const ANNOTATE_TINT_STRENGTH: f32 = 0.4;
+
+fn annotate_hue(recency: f32) -> Hsla {
+    let position = recency.clamp(0.0, 1.0) * (ANNOTATE_PALETTE.len() - 1) as f32;
+    let color_at = |index: usize| {
+        let last = ANNOTATE_PALETTE.len() - 1;
+        Hsla::from(rgb(ANNOTATE_PALETTE[index.min(last)]))
+    };
+    let index = position.floor() as usize;
+    color_at(index).blend(color_at(index + 1).opacity(position.fract()))
+}
+
 impl BlameRenderer for GitBlameRenderer {
     fn max_author_length(&self) -> usize {
         annotate::ANNOTATE_AUTHOR_COLUMN_CHARS
@@ -167,26 +184,26 @@ impl BlameRenderer for GitBlameRenderer {
         editor: Entity<Editor>,
         ix: usize,
         _sha_color: Hsla,
-        show_labels: bool,
+        commit_recency: Option<f32>,
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         let uncommitted = blame_entry.sha.is_zero();
-        let timestamp = if show_labels && !uncommitted {
-            format_annotate_gutter_date(&blame_entry)
-        } else {
+        let timestamp = if uncommitted {
             String::new()
+        } else {
+            format_annotate_gutter_date(&blame_entry)
         };
         let author_name = blame_entry.author.as_deref().unwrap_or("");
-        let name = if show_labels && !uncommitted {
+        let name = if uncommitted {
+            String::new()
+        } else {
             util::truncate_and_trailoff(
                 &annotate::short_author_name(author_name),
                 annotate::ANNOTATE_AUTHOR_COLUMN_CHARS,
             )
-        } else {
-            String::new()
         };
-        let revision = if show_labels && !uncommitted && annotate::SHOW_ANNOTATE_REVISION_COLUMN {
+        let revision = if !uncommitted && annotate::SHOW_ANNOTATE_REVISION_COLUMN {
             blame_entry.sha.display_short()
         } else {
             String::new()
@@ -195,26 +212,18 @@ impl BlameRenderer for GitBlameRenderer {
             .read(cx)
             .blame()
             .is_some_and(|blame| blame.read(cx).highlighted_sha() == Some(blame_entry.sha));
-        let age_tint = if uncommitted {
-            None
-        } else {
-            blame_entry.author_time.map(|commit_unix| {
-                let bucket = annotate::annotate_age_bucket(
-                    commit_unix,
-                    OffsetDateTime::now_utc().unix_timestamp(),
-                );
-                cx.theme()
-                    .status()
-                    .info
-                    .opacity(annotate::annotate_age_opacity(bucket))
-            })
-        };
+        let commit_tint = commit_recency.map(|recency| {
+            cx.theme()
+                .colors()
+                .editor_gutter_background
+                .blend(annotate_hue(recency).opacity(ANNOTATE_TINT_STRENGTH))
+        });
 
         Some(
             div()
                 .w_full()
                 .h_full()
-                .when_some(age_tint, |this, color| this.bg(color))
+                .when_some(commit_tint, |this, color| this.bg(color))
                 .child(
                     h_flex()
                         .id(("blame", ix))

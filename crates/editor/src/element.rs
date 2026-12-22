@@ -2403,7 +2403,6 @@ impl EditorElement {
         let start_x = Self::gutter_strip_width(line_height, cx);
 
         let mut last_used_color: Option<(Hsla, Oid)> = None;
-        let mut previous_sha: Option<String> = None;
         let blame_renderer = cx.global::<GlobalBlameRenderer>().0.clone();
 
         let shaped_lines = blamed_rows
@@ -2411,10 +2410,6 @@ impl EditorElement {
             .enumerate()
             .flat_map(|(ix, blame_entry)| {
                 let (buffer_id, blame_entry) = blame_entry?;
-                let current_sha = blame_entry.sha.to_string();
-                let show_labels =
-                    crate::annotate::annotate_show_labels(previous_sha.as_deref(), &current_sha);
-                previous_sha = Some(current_sha);
                 let mut element = render_blame_entry(
                     ix,
                     &blame,
@@ -2425,7 +2420,6 @@ impl EditorElement {
                     workspace.clone(),
                     buffer_id,
                     &*blame_renderer,
-                    show_labels,
                     window,
                     cx,
                 )?;
@@ -7461,7 +7455,6 @@ fn render_blame_entry(
     workspace: Entity<Workspace>,
     buffer: BufferId,
     renderer: &dyn BlameRenderer,
-    show_labels: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -7481,6 +7474,7 @@ fn render_blame_entry(
     let blame = blame.read(cx);
     let details = blame.details_for_entry(buffer, &blame_entry);
     let tag_names = blame.tag_names_for_entry(buffer, &blame_entry);
+    let commit_recency = blame.commit_recency(buffer, blame_entry.sha);
     let repository = blame.repository(cx, buffer)?;
     renderer.render_blame_entry(
         &style.text,
@@ -7492,7 +7486,7 @@ fn render_blame_entry(
         editor,
         ix,
         sha_color,
-        show_labels,
+        commit_recency,
         window,
         cx,
     )
@@ -12940,7 +12934,7 @@ mod tests {
                 _: Entity<Editor>,
                 _: usize,
                 _: Hsla,
-                _: bool,
+                _: Option<f32>,
                 _: &mut Window,
                 _: &mut App,
             ) -> Option<AnyElement> {
