@@ -3543,14 +3543,15 @@ impl SettingsWindow {
 
         let mut handle_to_focus = None;
 
-        if self.navbar_entries[navbar_entry_index].is_root
+        if self.navbar_entries[navbar_entry_index].item_index.is_none()
             || !self.is_nav_entry_visible(navbar_entry_index)
         {
             if let Some(scroll_handle) = self.current_sub_page_scroll_handle() {
                 scroll_handle.set_offset(point(px(0.), px(0.)));
             }
 
-            if focus_content {
+            // A category has no items of its own to focus.
+            if focus_content && !self.navbar_entries[navbar_entry_index].is_category {
                 let Some(first_item_index) =
                     self.visible_page_items().next().map(|(index, _)| index)
                 else {
@@ -5768,6 +5769,28 @@ pub mod test {
                 skill_creator_page: None,
             }
         }
+    }
+
+    #[gpui::test]
+    fn selecting_a_group_opens_its_page(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            let mut settings_window = SettingsWindow::test(window, cx);
+            settings_window.pages[0].title = "General";
+            settings_window.pages[0].items =
+                vec![SettingsPageItem::SectionHeader("First")].into_boxed_slice();
+            settings_window.build_filter_table();
+            settings_window.build_navbar(true, cx);
+            settings_window.build_content_handles(window, cx);
+            settings_window
+        });
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            assert!(settings_window.navbar_entries[0].is_category);
+            settings_window.open_and_scroll_to_navbar_entry(0, None, false, window, cx);
+            settings_window.open_and_scroll_to_navbar_entry(0, None, true, window, cx);
+        });
+        cx.run_until_parked();
     }
 
     impl PartialEq for NavBarEntry {
