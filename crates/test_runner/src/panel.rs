@@ -423,6 +423,30 @@ impl TestRunnerPanel {
         self.runs.len()
     }
 
+    pub fn runs(&self) -> &[TestRun] {
+        &self.runs
+    }
+
+    pub fn activate_run_by_id(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.runs.iter().position(|run| run.id == id) else {
+            return false;
+        };
+        self.active_run = Some(index);
+        self.selected_id = None;
+        self.collapsed.clear();
+        cx.notify();
+        true
+    }
+
+    pub fn stop_run_by_id(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(run) = self.runs.iter_mut().find(|run| run.id == id) else {
+            return false;
+        };
+        run.stop();
+        cx.notify();
+        true
+    }
+
     pub fn active_run(&self) -> Option<&TestRun> {
         self.active_run.and_then(|index| self.runs.get(index))
     }

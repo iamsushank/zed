@@ -58,6 +58,14 @@ register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugSessionSummary {
+    pub session_id: u64,
+    pub label: SharedString,
+    pub is_terminated: bool,
+    pub is_stopped: bool,
+}
+
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,
     project: Entity<Project>,
@@ -149,6 +157,71 @@ impl DebugPanel {
 
     pub fn active_session(&self) -> Option<Entity<DebugSession>> {
         self.active_session.clone()
+    }
+
+    pub fn session_summaries(&self, cx: &mut App) -> Vec<DebugSessionSummary> {
+        self.sessions_with_children
+            .keys()
+            .map(|debug_session| {
+                let session_id = u64::from(debug_session.read(cx).session_id(cx).0);
+                let running_state = debug_session.read(cx).running_state().clone();
+                let is_terminated = running_state.read(cx).session().read(cx).is_terminated();
+                let is_stopped = running_state
+                    .read(cx)
+                    .thread_status(cx)
+                    .is_some_and(|status| status == ThreadStatus::Stopped);
+                let label = debug_session.update(cx, |session, cx| {
+                    session.label(cx).unwrap_or_else(|| "Debug".into())
+                });
+                DebugSessionSummary {
+                    session_id,
+                    label,
+                    is_terminated,
+                    is_stopped,
+                }
+            })
+            .collect()
+    }
+
+    pub fn activate_session_by_raw_id(
+        &mut self,
+        session_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self
+            .sessions_with_children
+            .keys()
+            .find(|session| u64::from(session.read(cx).session_id(cx).0) == session_id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.activate_session(session, window, cx);
+        true
+    }
+
+    pub fn stop_session_by_raw_id(&mut self, session_id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(debug_session) = self
+            .sessions_with_children
+            .keys()
+            .find(|session| u64::from(session.read(cx).session_id(cx).0) == session_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let running_state = debug_session.read(cx).running_state().clone();
+        running_state.update(cx, |running_state, cx| {
+            if running_state.session().read(cx).is_building() {
+                running_state.session().update(cx, |session, cx| {
+                    session.shutdown(cx).detach();
+                });
+            } else {
+                running_state.stop_thread(cx);
+            }
+        });
+        cx.notify();
+        true
     }
 
     pub(crate) fn running_state(&self, cx: &mut App) -> Option<Entity<RunningState>> {

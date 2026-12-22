@@ -1,17 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context as _;
 use db::kvp::KeyValueStore;
+use debugger_ui::debugger_panel::DebugPanel;
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    Pixels, ScrollHandle, Task, WeakEntity, Window, actions, px,
+    Pixels, ScrollHandle, Subscription, Task, WeakEntity, Window, actions, px,
 };
 use project::Project;
 use run_configurations::{RunConfigurationType, config_icon};
 use serde::{Deserialize, Serialize};
+use terminal::{TaskStatus, Terminal};
+use terminal_view::terminal_panel::TerminalPanel;
+use test_runner::{TestFramework, TestRunnerPanel};
 use ui::{
-    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ListItem, ListItemSpacing,
-    Tooltip, prelude::*,
+    Button, ButtonStyle, Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize,
+    ListItem, ListItemSpacing, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -21,7 +25,7 @@ use workspace::{
 
 use crate::model::{
     ServiceConfig, ServiceConfigNode, ServiceNodeKey, ServiceOrder, ServiceSession, ServiceStatus,
-    ServiceTree, ServiceTypeGroup, VisibleServiceRow, build_tree,
+    ServiceTree, ServiceTypeGroup, SessionKind, VisibleServiceRow, build_tree,
 };
 
 actions!(
@@ -68,10 +72,11 @@ struct SerializedServicesPanel {
     group_by_type: Option<bool>,
 }
 
+type TestRunsFingerprint = Vec<(u64, bool, Option<i32>)>;
+
 pub struct ServicesPanel {
     focus_handle: FocusHandle,
     workspace: WeakEntity<Workspace>,
-    #[allow(dead_code)]
     project: Entity<Project>,
     height: Pixels,
     is_visible: bool,
@@ -84,7 +89,19 @@ pub struct ServicesPanel {
     order: ServiceOrder,
     tree: ServiceTree,
     tree_scroll_handle: ScrollHandle,
+    next_session_seq: u64,
+    session_seqs: HashMap<String, u64>,
+    terminal_handles: HashMap<u64, WeakEntity<Terminal>>,
+    terminal_exit_codes: HashMap<u64, Option<i32>>,
+    terminal_exit_tasks: HashMap<u64, Task<()>>,
+    test_run_summaries: HashMap<u64, String>,
+    last_test_runs_fingerprint: TestRunsFingerprint,
+    debug_panel_observer: Option<Subscription>,
+    test_runner_observer: Option<Subscription>,
+    terminal_panel_observer: Option<Subscription>,
+    config_refresh_task: Task<()>,
     pending_serialization: Task<()>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ServicesPanel {
@@ -141,7 +158,22 @@ impl ServicesPanel {
         let order = ServiceOrder::new();
         let tree = build_tree(&[], &[], &order);
 
-        Self {
+        let mut subscriptions = Vec::new();
+        if let Some(workspace_entity) = workspace.upgrade() {
+            subscriptions.push(cx.subscribe(&workspace_entity, |this, _, event, cx| {
+                if matches!(
+                    event,
+                    workspace::Event::ItemAdded { .. } | workspace::Event::ItemRemoved { .. }
+                ) {
+                    this.ensure_panel_observers(cx);
+                    if this.is_visible {
+                        this.refresh_sessions(cx);
+                    }
+                }
+            }));
+        }
+
+        let mut panel = Self {
             focus_handle,
             workspace,
             project,
@@ -156,8 +188,22 @@ impl ServicesPanel {
             order,
             tree,
             tree_scroll_handle: ScrollHandle::new(),
+            next_session_seq: 1,
+            session_seqs: HashMap::new(),
+            terminal_handles: HashMap::new(),
+            terminal_exit_codes: HashMap::new(),
+            terminal_exit_tasks: HashMap::new(),
+            test_run_summaries: HashMap::new(),
+            last_test_runs_fingerprint: Vec::new(),
+            debug_panel_observer: None,
+            test_runner_observer: None,
+            terminal_panel_observer: None,
+            config_refresh_task: Task::ready(()),
             pending_serialization: Task::ready(()),
-        }
+            _subscriptions: subscriptions,
+        };
+        panel.ensure_panel_observers(cx);
+        panel
     }
 
     fn serialization_key(workspace: &Workspace) -> Option<String> {
@@ -190,6 +236,279 @@ impl ServicesPanel {
             .await;
             result.log_err();
         });
+    }
+
+    fn ensure_panel_observers(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        if self.terminal_panel_observer.is_none()
+            && let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx)
+        {
+            self.terminal_panel_observer = Some(cx.observe(&terminal_panel, |this, _, cx| {
+                if this.is_visible {
+                    this.refresh_sessions(cx);
+                }
+            }));
+        }
+        if self.debug_panel_observer.is_none()
+            && let Some(debug_panel) = workspace.read(cx).panel::<DebugPanel>(cx)
+        {
+            self.debug_panel_observer = Some(cx.observe(&debug_panel, |this, _, cx| {
+                if this.is_visible {
+                    this.refresh_sessions(cx);
+                }
+            }));
+        }
+        if self.test_runner_observer.is_none()
+            && let Some(test_runner_panel) = workspace.read(cx).panel::<TestRunnerPanel>(cx)
+        {
+            self.test_runner_observer =
+                Some(cx.observe(&test_runner_panel, |this, panel, cx| {
+                    if !this.is_visible {
+                        return;
+                    }
+                    let fingerprint: TestRunsFingerprint = panel
+                        .read(cx)
+                        .runs()
+                        .iter()
+                        .map(|run| (run.id, run.running, run.exit_code))
+                        .collect();
+                    if fingerprint != this.last_test_runs_fingerprint {
+                        this.refresh_sessions(cx);
+                    }
+                }));
+        }
+    }
+
+    fn session_seq(&mut self, session_id: &str) -> u64 {
+        if let Some(seq) = self.session_seqs.get(session_id) {
+            return *seq;
+        }
+        let seq = self.next_session_seq;
+        self.next_session_seq = self.next_session_seq.saturating_add(1);
+        self.session_seqs.insert(session_id.to_string(), seq);
+        seq
+    }
+
+    fn match_config(
+        configs: &[ServiceConfig],
+        candidate_label: &str,
+    ) -> Option<(String, String, RunConfigurationType)> {
+        configs
+            .iter()
+            .find(|config| config.id == candidate_label || config.name == candidate_label)
+            .map(|config| (config.id.clone(), config.name.clone(), config.config_type))
+    }
+
+    pub fn refresh_configurations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let list_task =
+            title_bar::list_run_configurations(&workspace, &self.project, window, cx);
+        self.config_refresh_task = cx.spawn(async move |this, cx| {
+            let listed = list_task.await;
+            let configs: Vec<ServiceConfig> = listed
+                .into_iter()
+                .map(|entry| ServiceConfig {
+                    id: entry.label.to_string(),
+                    name: entry.display_label.to_string(),
+                    config_type: entry.config_type,
+                    command: None,
+                    debuggable: entry.debuggable,
+                })
+                .collect();
+            this.update(cx, |this, cx| {
+                this.configs = configs;
+                this.refresh_sessions(cx);
+            })
+            .log_err();
+        });
+    }
+
+    pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        self.ensure_panel_observers(cx);
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+
+        let mut sessions = Vec::new();
+        let mut live_terminal_ids = HashSet::new();
+        let mut new_terminal_handles = HashMap::new();
+        let mut terminals_to_watch: Vec<(u64, Entity<Terminal>)> = Vec::new();
+
+        if let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) {
+            let terminals = terminal_panel.read(cx).task_terminals(cx);
+            for terminal in terminals {
+                let terminal_id = terminal.entity_id().as_u64();
+                live_terminal_ids.insert(terminal_id);
+                new_terminal_handles.insert(terminal_id, terminal.downgrade());
+
+                let (full_label, task_status, title) = {
+                    let terminal_ref = terminal.read(cx);
+                    let Some(task) = terminal_ref.task() else {
+                        continue;
+                    };
+                    (
+                        task.spawned_task.full_label.clone(),
+                        task.status,
+                        terminal_ref.title(true),
+                    )
+                };
+
+                let status = match task_status {
+                    TaskStatus::Running => {
+                        if !self.terminal_exit_tasks.contains_key(&terminal_id) {
+                            terminals_to_watch.push((terminal_id, terminal.clone()));
+                        }
+                        ServiceStatus::Running
+                    }
+                    TaskStatus::Completed { success: true } => ServiceStatus::Finished,
+                    TaskStatus::Completed { success: false } => ServiceStatus::Failed {
+                        exit_code: self.terminal_exit_codes.get(&terminal_id).copied().flatten(),
+                    },
+                    TaskStatus::Unknown => ServiceStatus::Stopped,
+                };
+
+                let (config_id, config_name, config_type) =
+                    Self::match_config(&self.configs, &full_label).unwrap_or_else(|| {
+                        (
+                            full_label.clone(),
+                            full_label.clone(),
+                            RunConfigurationType::Generic,
+                        )
+                    });
+                let id = format!("terminal:{terminal_id}");
+                let started_at_seq = self.session_seq(&id);
+                let label = if title.is_empty() {
+                    full_label
+                } else {
+                    title
+                };
+                sessions.push(ServiceSession {
+                    id,
+                    config_id,
+                    config_name,
+                    config_type,
+                    label,
+                    kind: SessionKind::Terminal { terminal_id },
+                    status,
+                    started_at_seq,
+                });
+            }
+        }
+
+        self.terminal_handles = new_terminal_handles;
+        self.terminal_exit_tasks
+            .retain(|terminal_id, _| live_terminal_ids.contains(terminal_id));
+        self.terminal_exit_codes
+            .retain(|terminal_id, _| live_terminal_ids.contains(terminal_id));
+
+        for (terminal_id, terminal) in terminals_to_watch {
+            let wait_task = terminal.read(cx).wait_for_completed_task(cx);
+            let task = cx.spawn(async move |this, cx| {
+                let exit_status = wait_task.await;
+                let exit_code = exit_status.and_then(|status| status.code());
+                this.update(cx, |this, cx| {
+                    this.terminal_exit_tasks.remove(&terminal_id);
+                    this.terminal_exit_codes.insert(terminal_id, exit_code);
+                    if this.is_visible {
+                        this.refresh_sessions(cx);
+                    }
+                })
+                .log_err();
+            });
+            self.terminal_exit_tasks.insert(terminal_id, task);
+        }
+
+        let debug_panel = workspace.read(cx).panel::<DebugPanel>(cx);
+        if let Some(debug_panel) = debug_panel {
+            let summaries =
+                debug_panel.update(cx, |debug_panel, cx| debug_panel.session_summaries(cx));
+            for summary in summaries {
+                let label_string = summary.label.to_string();
+                let (config_id, config_name, config_type) =
+                    Self::match_config(&self.configs, &label_string).unwrap_or_else(|| {
+                        (
+                            label_string.clone(),
+                            label_string.clone(),
+                            RunConfigurationType::Debug,
+                        )
+                    });
+                let status = if summary.is_terminated {
+                    ServiceStatus::Finished
+                } else {
+                    ServiceStatus::Running
+                };
+                let id = format!("debug:{}", summary.session_id);
+                let started_at_seq = self.session_seq(&id);
+                sessions.push(ServiceSession {
+                    id,
+                    config_id,
+                    config_name,
+                    config_type,
+                    label: label_string,
+                    kind: SessionKind::Debug {
+                        session_id: summary.session_id,
+                    },
+                    status,
+                    started_at_seq,
+                });
+            }
+        }
+
+        let mut new_test_run_summaries = HashMap::new();
+        let mut new_test_runs_fingerprint = Vec::new();
+        if let Some(test_runner_panel) = workspace.read(cx).panel::<TestRunnerPanel>(cx) {
+            let test_runs = test_runner_panel.read(cx).runs();
+            for run in test_runs {
+                new_test_runs_fingerprint.push((run.id, run.running, run.exit_code));
+                new_test_run_summaries.insert(run.id, run.summary_text());
+
+                let fallback_type = match run.framework {
+                    TestFramework::Go => RunConfigurationType::GoTest,
+                    TestFramework::Cargo => RunConfigurationType::Cargo,
+                };
+                let (config_id, config_name, config_type) =
+                    Self::match_config(&self.configs, &run.label).unwrap_or_else(|| {
+                        (run.label.clone(), run.label.clone(), fallback_type)
+                    });
+                let status = if run.running {
+                    ServiceStatus::Running
+                } else if run.exit_code == Some(0) {
+                    ServiceStatus::Finished
+                } else if let Some(code) = run.exit_code {
+                    ServiceStatus::Failed {
+                        exit_code: Some(code),
+                    }
+                } else {
+                    ServiceStatus::Stopped
+                };
+                let id = format!("test:{}", run.id);
+                let started_at_seq = self.session_seq(&id);
+                sessions.push(ServiceSession {
+                    id,
+                    config_id,
+                    config_name,
+                    config_type,
+                    label: run.label.clone(),
+                    kind: SessionKind::TestRun { run_id: run.id },
+                    status,
+                    started_at_seq,
+                });
+            }
+        }
+        self.test_run_summaries = new_test_run_summaries;
+        self.last_test_runs_fingerprint = new_test_runs_fingerprint;
+
+        let active_ids: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        self.session_seqs
+            .retain(|id, _| active_ids.contains(id.as_str()));
+
+        self.sessions = sessions;
+        self.rebuild_tree();
+        cx.notify();
     }
 
     pub fn group_by_type(&self) -> bool {
@@ -274,6 +593,56 @@ impl ServicesPanel {
         cx.notify();
     }
 
+    fn open_session(&mut self, kind: SessionKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        match kind {
+            SessionKind::Terminal { terminal_id } => {
+                let Some(terminal) = self
+                    .terminal_handles
+                    .get(&terminal_id)
+                    .and_then(WeakEntity::upgrade)
+                else {
+                    return;
+                };
+                let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+                    return;
+                };
+                let in_dock = terminal_panel
+                    .update(cx, |panel, cx| panel.activate_terminal(&terminal, window, cx));
+                if in_dock == Some(true) {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.focus_panel::<TerminalPanel>(window, cx);
+                    });
+                }
+            }
+            SessionKind::Debug { session_id } => {
+                let Some(debug_panel) = workspace.read(cx).panel::<DebugPanel>(cx) else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.focus_panel::<DebugPanel>(window, cx);
+                });
+                debug_panel.update(cx, |panel, cx| {
+                    panel.activate_session_by_raw_id(session_id, window, cx);
+                });
+            }
+            SessionKind::TestRun { run_id } => {
+                let Some(test_runner_panel) = workspace.read(cx).panel::<TestRunnerPanel>(cx)
+                else {
+                    return;
+                };
+                test_runner_panel.update(cx, |panel, cx| {
+                    panel.activate_run_by_id(run_id, cx);
+                });
+                workspace.update(cx, |workspace, cx| {
+                    workspace.focus_panel::<TestRunnerPanel>(window, cx);
+                });
+            }
+        }
+    }
+
     fn selected_config(&self) -> Option<&ServiceConfigNode> {
         match self.selected_key.as_ref()? {
             ServiceNodeKey::Type(_) => None,
@@ -309,6 +678,14 @@ impl ServicesPanel {
             ServiceStatus::Finished | ServiceStatus::Stopped | ServiceStatus::NotStarted => {
                 Color::Muted
             }
+        }
+    }
+
+    fn open_button_label(kind: SessionKind) -> &'static str {
+        match kind {
+            SessionKind::Terminal { .. } => "Open in Terminal",
+            SessionKind::Debug { .. } => "Open in Debugger",
+            SessionKind::TestRun { .. } => "Open in Test Results",
         }
     }
 
@@ -434,8 +811,8 @@ impl ServicesPanel {
             IconName::ChevronRight
         };
         let config_type = group.config_type;
-        let running_detail = (group.running_count > 0)
-            .then(|| format!("{} running", group.running_count));
+        let running_detail =
+            (group.running_count > 0).then(|| format!("{} running", group.running_count));
         let key_for_select = row.key.clone();
 
         ListItem::new(("services-type", row_index))
@@ -580,9 +957,9 @@ impl ServicesPanel {
         };
         let status_color = Self::status_color(session.status);
         let icon = match session.kind {
-            crate::model::SessionKind::Terminal { .. } => IconName::Terminal,
-            crate::model::SessionKind::Debug { .. } => IconName::Debug,
-            crate::model::SessionKind::TestRun { .. } => IconName::Check,
+            SessionKind::Terminal { .. } => IconName::Terminal,
+            SessionKind::Debug { .. } => IconName::Debug,
+            SessionKind::TestRun { .. } => IconName::Check,
         };
 
         ListItem::new(("services-session", row_index))
@@ -651,7 +1028,70 @@ impl ServicesPanel {
         elements
     }
 
-    fn render_detail(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_session_detail(
+        &self,
+        session: &ServiceSession,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let kind = session.kind;
+        let test_summary = match kind {
+            SessionKind::TestRun { run_id } => self.test_run_summaries.get(&run_id).cloned(),
+            SessionKind::Terminal { .. } | SessionKind::Debug { .. } => None,
+        };
+        let detail_note = match kind {
+            SessionKind::Terminal { .. } => {
+                "This terminal is hosted in the Terminal panel and cannot be displayed in two places at once."
+            }
+            SessionKind::Debug { .. } => {
+                "Debug session output and controls live in the Debugger panel."
+            }
+            SessionKind::TestRun { .. } => {
+                "Test run output and results live in the Test Results panel."
+            }
+        };
+        let open_label = Self::open_button_label(kind);
+
+        v_flex()
+            .flex_1()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new(session.label.clone()))
+                    .child(
+                        Label::new(session.status.label())
+                            .size(LabelSize::Small)
+                            .color(Self::status_color(session.status)),
+                    ),
+            )
+            .child(
+                Label::new(format!("Configuration: {}", session.config_name))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .when_some(test_summary, |this, summary| {
+                this.child(Label::new(summary).size(LabelSize::Small))
+            })
+            .child(
+                Label::new(detail_note)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                h_flex().pt_1().child(
+                    Button::new("services-open-session", open_label)
+                        .style(ButtonStyle::Filled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_session(kind, window, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(selected_key) = self.selected_key.as_ref() else {
             return v_flex()
                 .flex_1()
@@ -697,6 +1137,7 @@ impl ServicesPanel {
                 let Some(node) = self.tree.find_config(id) else {
                     return div().into_any_element();
                 };
+                let latest_session = node.latest_session().map(|session| session.kind);
                 v_flex()
                     .flex_1()
                     .size_full()
@@ -713,18 +1154,36 @@ impl ServicesPanel {
                             ),
                     )
                     .child(
-                        Label::new(format!(
-                            "Type: {}",
-                            node.config.config_type.label()
-                        ))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                        Label::new(format!("Type: {}", node.config.config_type.label()))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
                     )
+                    .when(!node.sessions.is_empty(), |this| {
+                        this.child(
+                            Label::new(format!("Sessions: {}", node.sessions.len()))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
                     .when(node.deleted, |this| {
                         this.child(
                             Label::new("Configuration was deleted")
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
+                        )
+                    })
+                    .when_some(latest_session, |this, kind| {
+                        this.child(
+                            h_flex().pt_1().child(
+                                Button::new(
+                                    "services-open-config-session",
+                                    Self::open_button_label(kind),
+                                )
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_session(kind, window, cx);
+                                })),
+                            ),
                         )
                     })
                     .into_any_element()
@@ -733,27 +1192,7 @@ impl ServicesPanel {
                 let Some((_, session)) = self.tree.find_session(id) else {
                     return div().into_any_element();
                 };
-                v_flex()
-                    .flex_1()
-                    .size_full()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(session.label.clone()))
-                            .child(
-                                Label::new(session.status.label())
-                                    .size(LabelSize::Small)
-                                    .color(Self::status_color(session.status)),
-                            ),
-                    )
-                    .child(
-                        Label::new(format!("Configuration: {}", session.config_name))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .into_any_element()
+                self.render_session_detail(session, cx)
             }
         }
     }
@@ -778,47 +1217,45 @@ impl Render for ServicesPanel {
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.render_toolbar(cx))
-            .child(
-                if self.tree.is_empty() {
-                    v_flex()
-                        .flex_1()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Label::new("No services configured.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element()
-                } else {
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .size_full()
-                        .child(
-                            v_flex()
-                                .id("services-panel-tree")
-                                .w(px(TREE_PANEL_WIDTH))
-                                .flex_none()
-                                .h_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.tree_scroll_handle)
-                                .border_r_1()
-                                .border_color(cx.theme().colors().border)
-                                .children(tree_rows),
-                        )
-                        .child(
-                            v_flex()
-                                .id("services-panel-detail")
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(self.render_detail(cx)),
-                        )
-                        .into_any_element()
-                },
-            )
+            .child(if self.tree.is_empty() {
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Label::new("No services configured.")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .child(
+                        v_flex()
+                            .id("services-panel-tree")
+                            .w(px(TREE_PANEL_WIDTH))
+                            .flex_none()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tree_scroll_handle)
+                            .border_r_1()
+                            .border_color(cx.theme().colors().border)
+                            .children(tree_rows),
+                    )
+                    .child(
+                        v_flex()
+                            .id("services-panel-detail")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_detail(cx)),
+                    )
+                    .into_any_element()
+            })
     }
 }
 
@@ -845,8 +1282,13 @@ impl Panel for ServicesPanel {
         self.height
     }
 
-    fn set_active(&mut self, active: bool, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_visible = active;
+        if active {
+            self.ensure_panel_observers(cx);
+            self.refresh_configurations(window, cx);
+            self.refresh_sessions(cx);
+        }
     }
 
     fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
