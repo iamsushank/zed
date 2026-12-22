@@ -2709,6 +2709,22 @@ mod tests {
         init_test(cx);
 
         let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let project = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).project().clone()
+            })
+            .expect("Failed to read project");
+        project
+            .read_with(cx, |project, _| project.fs().clone())
+            .as_fake()
+            .insert_tree(util::path!("/project"), serde_json::json!({}))
+            .await;
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(util::path!("/project"), true, cx)
+            })
+            .await
+            .expect("Failed to open worktree");
         let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
 
         terminal_panel
@@ -2788,6 +2804,22 @@ mod tests {
         init_test(cx);
 
         let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let project = window_handle
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).project().clone()
+            })
+            .expect("Failed to read project");
+        project
+            .read_with(cx, |project, _| project.fs().clone())
+            .as_fake()
+            .insert_tree(util::path!("/project"), serde_json::json!({}))
+            .await;
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(util::path!("/project"), true, cx)
+            })
+            .await
+            .expect("Failed to open worktree");
         let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
 
         terminal_panel
