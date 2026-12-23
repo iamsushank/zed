@@ -87,6 +87,7 @@ pub struct TestRun {
     pub exit_code: Option<i32>,
     pub started_at: Instant,
     pub elapsed_ms: Option<f64>,
+    stop_requested: bool,
     process: Option<ProcessHandle>,
     _pump_task: Option<Task<()>>,
 }
@@ -113,12 +114,21 @@ impl TestRun {
             exit_code: None,
             started_at: Instant::now(),
             elapsed_ms: None,
+            stop_requested: false,
             process: None,
             _pump_task: None,
         }
     }
 
+    /// Whether the run was asked to stop while it was still going, whatever it reported afterwards.
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested
+    }
+
     pub fn stop(&mut self) {
+        if self.running {
+            self.stop_requested = true;
+        }
         if let Some(process) = &mut self.process {
             process.stop();
         }
@@ -646,6 +656,7 @@ impl TestRunnerPanel {
                                     exit_code: None,
                                     started_at: Instant::now(),
                                     elapsed_ms: None,
+                                    stop_requested: false,
                                     process: None,
                                     _pump_task: None,
                                 };
