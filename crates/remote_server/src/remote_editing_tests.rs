@@ -282,6 +282,61 @@ async fn test_remote_auto_fetch(cx: &mut TestAppContext, server_cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_remote_projects_have_no_local_history(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(path!("/project"), json!({ "a.txt": "a", "b.txt": "b" }))
+        .await;
+    let store = tempfile::tempdir().unwrap();
+    let store_dir = store.path().join("history");
+    let settings_store = cx.update(|cx| SettingsStore::test(cx));
+    cx.update(|cx| {
+        cx.set_global(settings_store);
+        local_history::init(store_dir.clone(), cx);
+    });
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/project"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.executor().run_until_parked();
+    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("a.txt")), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "edited ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    fs.save(
+        path!("/project/b.txt").as_ref(),
+        &"changed".into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.executor().run_until_parked();
+    project
+        .update(cx, |project, cx| {
+            project.delete_file((worktree_id, rel_path("b.txt")).into(), cx)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    cx.executor().run_until_parked();
+    cx.update(|cx| assert!(local_history::LocalHistory::for_project(&project, cx).is_none()));
+    assert!(!store_dir.exists());
+}
+
+#[gpui::test]
 async fn test_basic_remote_editing(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     let fs = FakeFs::new(server_cx.executor());
     fs.insert_tree(

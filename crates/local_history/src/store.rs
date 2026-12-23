@@ -342,6 +342,8 @@ struct StoreState {
 /// All methods block on the file system.
 pub struct HistoryStore {
     root: PathBuf,
+    /// Apart from the state, which stays locked while the disk is busy.
+    limits: Mutex<Limits>,
     state: Mutex<StoreState>,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -384,6 +386,7 @@ impl HistoryStore {
     pub fn with_clock(root: PathBuf, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         Self {
             root,
+            limits: Mutex::default(),
             state: Mutex::default(),
             clock: Box::new(clock),
         }
@@ -443,15 +446,18 @@ impl HistoryStore {
         Ok(appended)
     }
 
-    /// Applies new limits to the history of the project with these `folders` and to the total.
-    pub fn set_limits(&self, limits: Limits, folders: &[Arc<Path>]) -> Result<()> {
+    pub fn limits(&self) -> Limits {
+        *self.limits.lock()
+    }
+
+    /// Takes effect with the next write, or when [`Self::enforce_limits`] is called.
+    pub fn set_limits(&self, limits: Limits) {
+        *self.limits.lock() = limits;
+    }
+
+    /// Prunes the history of the project with these `folders`, and all history to the total.
+    pub fn enforce_limits(&self, folders: &[Arc<Path>]) -> Result<()> {
         let mut state = self.state.lock();
-        if state.limits != limits {
-            state.limits = limits;
-            for index in state.indexes.values_mut() {
-                index.checked_day = None;
-            }
-        }
         if !self.root.exists() {
             return Ok(());
         }
@@ -461,11 +467,6 @@ impl HistoryStore {
         writer.drop_old_days(&scope)?;
         writer.make_room(None, &scope, 0, 0)?;
         writer.finish()
-    }
-
-    /// Only remembers the limits; they apply from the next write on.
-    pub fn remember_limits(&self, limits: Limits) {
-        self.state.lock().limits = limits;
     }
 
     /// Deletes the history of these folders.
@@ -679,6 +680,13 @@ impl<'a> Writer<'a> {
             None => store.measure()?,
         };
         state.measured = true;
+        let limits = store.limits();
+        if state.limits != limits {
+            state.limits = limits;
+            for index in state.indexes.values_mut() {
+                index.checked_day = None;
+            }
+        }
         Ok(Self {
             store,
             state,

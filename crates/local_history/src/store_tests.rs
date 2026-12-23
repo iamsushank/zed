@@ -99,7 +99,7 @@ impl Fixture {
         let store = HistoryStore::with_clock(self.directory.path().join("history"), move || {
             clock.load(Ordering::SeqCst)
         });
-        store.remember_limits(limits);
+        store.set_limits(limits);
         store
     }
 
@@ -384,7 +384,8 @@ fn keeps_days_with_changes() {
         working_days: 1,
         ..Default::default()
     };
-    store.set_limits(limits, &folders).unwrap();
+    store.set_limits(limits);
+    store.enforce_limits(&folders).unwrap();
     assert_eq!(
         labels(&store.list(&root, "").unwrap()),
         [LABEL_SAVED, "today"]
@@ -585,10 +586,7 @@ fn two_instances_share_a_store() {
         let entries = store.list(&root, "").unwrap();
         assert_eq!(entries.len(), 120);
         for entry in &entries {
-            assert_eq!(
-                text(store, &root, entry),
-                entry.path.replace('/', " ").to_string()
-            );
+            assert_eq!(text(store, &root, entry), entry.path.replace('/', " "));
         }
     }
 
@@ -718,9 +716,8 @@ fn lower_limits_apply_at_once() {
         total_bytes: 3 * MEGABYTE,
         ..Default::default()
     };
-    store
-        .set_limits(limits, std::slice::from_ref(&root))
-        .unwrap();
+    store.set_limits(limits);
+    store.enforce_limits(std::slice::from_ref(&root)).unwrap();
     assert!(disk_bytes(&project_dir) <= MEGABYTE);
     assert!(disk_bytes(store.root()) <= 3 * MEGABYTE);
     assert!(!store.list(&root, "a").unwrap().is_empty());

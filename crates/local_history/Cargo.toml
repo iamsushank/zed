@@ -15,14 +15,38 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 chrono = { workspace = true, features = ["clock"] }
+clock.workspace = true
 collections.workspace = true
+encoding_rs.workspace = true
+file_content.workspace = true
+fs.workspace = true
+futures.workspace = true
+git.workspace = true
+gpui.workspace = true
 hex.workspace = true
+ignore.workspace = true
+language.workspace = true
 log.workspace = true
 parking_lot.workspace = true
+paths.workspace = true
+project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+settings.workspace = true
 sha2.workspace = true
+text.workspace = true
+util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+worktree.workspace = true
 
 [dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
+lsp = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+release_channel.workspace = true
+semver.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+smol.workspace = true
 tempfile.workspace = true
