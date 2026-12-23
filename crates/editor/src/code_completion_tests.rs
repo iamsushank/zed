@@ -445,6 +445,69 @@ async fn test_sort_keeps_order_of_equal_keys(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+async fn test_postfix_template_with_a_whole_key(cx: &mut TestAppContext) {
+    let loose = || {
+        vec![
+            CompletionBuilder::method("trim_left", None, "80000000"),
+            CompletionBuilder::method("clone_into", Some("clone_left_to"), "80000000"),
+            CompletionBuilder::postfix_template("let"),
+        ]
+    };
+    for snippet_sort_order in [
+        SnippetSortOrder::Top,
+        SnippetSortOrder::Inline,
+        SnippetSortOrder::Bottom,
+    ] {
+        let matches = filter_and_sort_matches("let", &loose(), snippet_sort_order, cx).await;
+        assert_eq!(
+            matched_strings(&matches)[0],
+            "let",
+            "{snippet_sort_order:?}"
+        );
+
+        for member in ["let", "Letter"] {
+            let mut completions = loose();
+            completions.push(CompletionBuilder::method(member, None, "80000000"));
+            let matches =
+                filter_and_sort_matches("let", &completions, snippet_sort_order, cx).await;
+            let candidate_ids = matches
+                .iter()
+                .map(|string_match| string_match.candidate_id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                candidate_ids[..2],
+                [3, 2],
+                "{member} {snippet_sort_order:?}"
+            );
+        }
+    }
+
+    let mut completions = loose();
+    let mut live_template = CompletionBuilder::snippet("let", None, "80000000");
+    live_template.source = CompletionSource::LiveTemplate {
+        template_id: "let".into(),
+    };
+    completions.push(live_template);
+    let matches =
+        filter_and_sort_matches("let", &completions, SnippetSortOrder::default(), cx).await;
+    assert_eq!(matches[0].candidate_id, 3);
+    assert_eq!(matches[1].candidate_id, 2);
+
+    let matches = filter_and_sort_matches("le", &loose(), SnippetSortOrder::default(), cx).await;
+    assert_eq!(matched_strings(&matches).last(), Some(&"let"));
+
+    let matches = filter_and_sort_matches("let", &loose(), SnippetSortOrder::None, cx).await;
+    assert!(!matched_strings(&matches).contains(&"let"));
+}
+
+fn matched_strings(matches: &[StringMatch]) -> Vec<&str> {
+    matches
+        .iter()
+        .map(|string_match| string_match.string.as_ref())
+        .collect()
+}
+
 async fn test_for_each_prefix<F>(
     target: &str,
     completions: &Vec<Completion>,
@@ -507,6 +570,14 @@ impl CompletionBuilder {
             sort_text,
             Some(CompletionItemKind::SNIPPET),
         )
+    }
+
+    fn postfix_template(key: &str) -> Completion {
+        let mut completion = Self::new(key, None, "", None);
+        completion.source = CompletionSource::PostfixTemplate {
+            template_id: key.into(),
+        };
+        completion
     }
 
     fn new(

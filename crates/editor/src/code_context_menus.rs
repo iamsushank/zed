@@ -1838,6 +1838,7 @@ impl CompletionsMenu {
                 snippet_sort_order,
             )
         });
+        raise_exact_postfix_template(&mut matches, &query_for_start, completions);
 
         matches
     }
@@ -2345,7 +2346,8 @@ enum MatchTier<'a> {
     OtherMatch {
         sort_score: Reverse<OrderedFloat<f64>>,
     },
-    /// Below every member, also one with the same name.
+    /// Below every member, also one with the same name. A template whose whole key was typed is
+    /// then moved above the members that do not start with the query.
     PostfixTemplate {
         sort_exact: Reverse<bool>,
         sort_score: Reverse<OrderedFloat<f64>>,
@@ -2473,6 +2475,59 @@ fn match_tier<'a, 'query>(
     }
 }
 
+fn is_exact_postfix_template<'query>(
+    completion: &Completion,
+    query_for_start: impl Fn(Option<text::Anchor>) -> &'query str,
+) -> bool {
+    matches!(completion.source, CompletionSource::PostfixTemplate { .. })
+        && completion.filter_text() == query_for_start(completion.match_start)
+}
+
+fn starts_with_query<'query>(
+    completion: &Completion,
+    query_for_start: impl Fn(Option<text::Anchor>) -> &'query str,
+) -> bool {
+    let mut characters = completion
+        .filter_text()
+        .chars()
+        .flat_map(char::to_lowercase);
+    query_for_start(completion.match_start)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|character| characters.next() == Some(character))
+}
+
+/// A whole key says that the template is wanted, more than a loose match of a member does.
+fn raise_exact_postfix_template<'query>(
+    matches: &mut [StringMatch],
+    query_for_start: impl Fn(Option<text::Anchor>) -> &'query str,
+    completions: &[Completion],
+) {
+    let Some(templates_start) = matches.iter().position(|string_match| {
+        matches!(
+            completions[string_match.candidate_id].source,
+            CompletionSource::PostfixTemplate { .. }
+        )
+    }) else {
+        return;
+    };
+    let exact_count = matches[templates_start..]
+        .iter()
+        .take_while(|string_match| {
+            is_exact_postfix_template(&completions[string_match.candidate_id], &query_for_start)
+        })
+        .count();
+    if exact_count == 0 {
+        return;
+    }
+    let first_loose_member = matches[..templates_start].iter().position(|string_match| {
+        !starts_with_query(&completions[string_match.candidate_id], &query_for_start)
+    });
+    if let Some(first_loose_member) = first_loose_member {
+        matches[first_loose_member..templates_start + exact_count].rotate_right(exact_count);
+    }
+}
+
 fn preselected_candidate<'query>(
     matches: &[StringMatch],
     preselected_candidates: &HashSet<usize>,
@@ -2501,11 +2556,16 @@ fn preselected_candidate<'query>(
         })
         .map(match_quality)
         .min()?;
+    let has_exact_postfix_template = matches.iter().any(|string_match| {
+        is_exact_postfix_template(&completions[string_match.candidate_id], &query_for_start)
+    });
     matches[first_preselected..]
         .iter()
         .find(|string_match| {
             preselected_candidates.contains(&string_match.candidate_id)
                 && match_quality(string_match) == best_quality
+                && (!has_exact_postfix_template
+                    || starts_with_query(&completions[string_match.candidate_id], &query_for_start))
         })
         .map(|string_match| string_match.candidate_id)
 }

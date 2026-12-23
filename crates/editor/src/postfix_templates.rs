@@ -1247,6 +1247,70 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_template_with_a_whole_key_among_members(cx: &mut TestAppContext) {
+        const LOOSE_MEMBERS: &[(&str, CompletionItemKind)] = &[
+            ("trim_left", CompletionItemKind::METHOD),
+            ("trim_left_matches", CompletionItemKind::METHOD),
+            ("clone_into", CompletionItemKind::METHOD),
+        ];
+        let mut cx = completion_test_context(LOOSE_MEMBERS, cx).await;
+        for confirm_with_tab in [true, false] {
+            cx.set_state("fn f() {\n    readyˇ\n}");
+            let labels = type_text(".le", &mut cx);
+            let templates = labels.iter().skip(LOOSE_MEMBERS.len());
+            assert!(templates.clone().count() > 0, "{labels:?}");
+            assert!(
+                templates.clone().all(|label| label.contains(' ')),
+                "{labels:?}"
+            );
+            let labels = type_text("t", &mut cx);
+            assert_eq!(labels.first(), Some(&"let let name = expr;".to_string()));
+            cx.update_editor(|editor, window, cx| {
+                if confirm_with_tab {
+                    editor.tab(&Tab, window, cx);
+                } else if let Some(task) =
+                    editor.confirm_completion(&ConfirmCompletion::default(), window, cx)
+                {
+                    task.detach_and_log_err(cx);
+                }
+            });
+            cx.run_until_parked();
+            cx.assert_editor_state("fn f() {\n    let «readyˇ» = ready;\n}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_preselected_member_beside_a_template_with_a_whole_key(cx: &mut TestAppContext) {
+        let mut cx = completion_test_context(&[], cx).await;
+        cx.set_request_handler::<lsp::request::Completion, _, _>(|_, _, _| async move {
+            Ok(Some(lsp::CompletionResponse::Array(
+                ["trim_left"]
+                    .into_iter()
+                    .map(|label| lsp::CompletionItem {
+                        label: label.to_string(),
+                        kind: Some(CompletionItemKind::METHOD),
+                        preselect: Some(true),
+                        ..lsp::CompletionItem::default()
+                    })
+                    .collect(),
+            )))
+        });
+        cx.set_state("fn f() {\n    readyˇ\n}");
+        let labels = type_text(".let", &mut cx);
+        assert_eq!(
+            labels.get(..2),
+            Some(&["let let name = expr;".to_string(), "trim_left".to_string()][..])
+        );
+        cx.update_editor(|editor, _, _| {
+            let menu = editor.context_menu.borrow();
+            let Some(CodeContextMenu::Completions(menu)) = menu.as_ref() else {
+                panic!("no completion menu");
+            };
+            assert_eq!(menu.selected_item, 0);
+        });
+    }
+
+    #[gpui::test]
     async fn test_completion_without_members(cx: &mut TestAppContext) {
         let mut cx = completion_test_context(&[], cx).await;
         cx.set_state("fn f() {\n    a + readyˇ\n}");
