@@ -85,6 +85,14 @@ pub(crate) fn expand(
     is_jsx: bool,
     random: &mut dyn FnMut() -> f64,
 ) -> Result<Expansion, Error> {
+    format(&resolve(abbreviation, is_jsx, random)?, is_jsx, false)
+}
+
+fn resolve(
+    abbreviation: &str,
+    is_jsx: bool,
+    random: &mut dyn FnMut() -> f64,
+) -> Result<Vec<Node>, Error> {
     let mut budget = Budget::new();
     let mut nodes = markup_parser::parse(abbreviation, is_jsx, &mut budget)?;
     resolve_snippets(&mut nodes, &mut Vec::new(), &mut budget)?;
@@ -96,13 +104,23 @@ pub(crate) fn expand(
     for node in &mut nodes {
         transformer.transform(node)?;
     }
+    Ok(nodes)
+}
+
+/// The element that `abbreviation` stands for, as valid HTML whatever its attribute values contain.
+pub(crate) fn expand_element(abbreviation: &str) -> Result<Expansion, Error> {
+    format(&resolve(abbreviation, false, &mut || 0.0)?, false, true)
+}
+
+fn format(nodes: &[Node], is_jsx: bool, escapes_quotes: bool) -> Result<Expansion, Error> {
     let mut formatter = Formatter {
         output: Output::default(),
         next_field: 1,
         is_jsx,
+        escapes_quotes,
     };
     for index in 0..nodes.len() {
-        formatter.element(index, &nodes, None)?;
+        formatter.element(index, nodes, None)?;
     }
     Ok(formatter.output.expansion)
 }
@@ -493,6 +511,9 @@ struct Formatter {
     output: Output,
     next_field: usize,
     is_jsx: bool,
+    /// Whether double quotes in values are written as `&quot;`. The original leaves them, which
+    /// ends the attribute early.
+    escapes_quotes: bool,
 }
 
 impl Formatter {
@@ -672,6 +693,9 @@ impl Formatter {
         let mut next_field = self.next_field;
         for token in value {
             match token {
+                ValueToken::Text(text) if self.escapes_quotes => {
+                    self.output.push_lines(&text.replace('"', "&quot;"))?
+                }
                 ValueToken::Text(text) => self.output.push_lines(text)?,
                 ValueToken::Field { index, name } => {
                     let index = self.next_field + index;

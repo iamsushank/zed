@@ -300,6 +300,26 @@ fn test_syntax_at() {
         (Jinja, "{{ value|upper", None),
         (Django, "<a href=\"{% url \"home\" %}\">x</a>\nnav", html),
         (Html, "{{ value", html),
+        (Html, "<a onclick=\"() => foo", None),
+        (Html, "<a title=\"a>b\" cla", None),
+        (Html, "<p>it's a <b>don't</b> ul>li", html),
+        (Vue, "<p>{{ a }} b", html),
+        (Vue, "<p>{{ value", None),
+        (Vue, "<a @click=\"() => foo", None),
+        (
+            Svelte,
+            "<script>let a = '{';</script>\n{#if a}\n  ul>li",
+            html,
+        ),
+        (Svelte, "<p>{value", None),
+        (Svelte, "{#each items.map(x => x", None),
+        (Erb, "<% items.each do |item| %>\n  <li>\n    p", html),
+        (Erb, "<%# don't %>\nul>li", html),
+        (Erb, "<% if a > b", None),
+        (Erb, "<%= value", None),
+        (Erb, "<a href=\"<%= url %>\" cla", None),
+        (Erb, "<a href=\"<%= url %>\">p", html),
+        (Erb, "<style>.a { <%= b %> m10", Some(Syntax::Css)),
         (Css, ".a {\n  m10", Some(Syntax::Css)),
         (Css, "m10", None),
         (Css, ".a { /* m10", None),
@@ -412,6 +432,10 @@ fn test_update_tag() {
         update("[title=\"it's\" lang=ä>b]").unwrap(),
         "<div class=\"a\" id=\"x\" title=\"it's\" lang=\"ä>b\">\n  <p>hi</p>\n</div>"
     );
+    assert_eq!(
+        update("[title='say \"hi\"']").unwrap(),
+        "<div class=\"a\" id=\"x\" title=\"say &quot;hi&quot;\">\n  <p>hi</p>\n</div>"
+    );
     for abbreviation in ["ul>li", "", "a+b", "a*2", "p{x}", "lorem", "]"] {
         assert_eq!(update(abbreviation), Err(Error::Invalid), "{abbreviation}");
     }
@@ -419,4 +443,24 @@ fn test_update_tag() {
     let text = "<br/>";
     let edits = update_tag_edits(&enclosing_tag(text, 1).unwrap(), ".x").unwrap();
     assert_eq!(apply(text, edits), "<br class=\"x\" />");
+
+    let update = |text: &str, abbreviation| {
+        let edits = update_tag_edits(&enclosing_tag(text, 1).unwrap(), abbreviation).unwrap();
+        apply(text, edits)
+    };
+    assert_eq!(update("<a title='\"'>", ".x"), "<a title='\"' class=\"x\">");
+    assert_eq!(
+        update("<a class='\"'>", "[class=\"it's\"]"),
+        "<a class=\"&quot; it's\">"
+    );
+    // The attributes that `a` and `img` come with do not clear those of the tag.
+    assert_eq!(
+        update("<b href=\"/\">x</b>", "a.y"),
+        "<a href=\"/\" class=\"y\">x</a>"
+    );
+    assert_eq!(
+        update("<img src=\"a.png\">", "img[src=b.png]"),
+        "<img src=\"b.png\" alt=\"\">"
+    );
+    assert_eq!(update("<a href=\"/\">", "a[href='']"), "<a href=\"\">");
 }

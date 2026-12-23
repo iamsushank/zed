@@ -1,5 +1,5 @@
-use crate::{Error, Syntax, expand, is_word};
-use std::{collections::HashMap, ops::Range};
+use crate::{Error, Syntax, is_word, markup};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 /// Languages in which abbreviations are recognized from the text alone. JSX is missing because
 /// telling its markup from code takes a syntax tree.
@@ -10,6 +10,8 @@ pub enum EmmetLanguage {
     Svelte,
     Django,
     Jinja,
+    /// HTML with embedded Ruby in `<% %>`.
+    Erb,
     Css,
     Scss,
     Less,
@@ -34,12 +36,19 @@ pub fn syntax_at(language: EmmetLanguage, before: &str) -> Option<Syntax> {
         | EmmetLanguage::Vue
         | EmmetLanguage::Svelte
         | EmmetLanguage::Django
-        | EmmetLanguage::Jinja => None,
+        | EmmetLanguage::Jinja
+        | EmmetLanguage::Erb => None,
     };
     if let Some(syntax) = stylesheet {
         return is_in_rule(text).then_some(syntax);
     }
 
+    let text = if language == EmmetLanguage::Erb {
+        without_embedded_code(text)?
+    } else {
+        Cow::Borrowed(text)
+    };
+    let text = text.as_ref();
     if text.rfind("<!--") > text.rfind("-->") {
         return None;
     }
@@ -64,10 +73,60 @@ pub fn syntax_at(language: EmmetLanguage, before: &str) -> Option<Syntax> {
         };
         return is_in_rule(style.content).then_some(syntax);
     }
-    if text.rfind('<') > text.rfind('>') {
+    let is_in_expression = match language {
+        EmmetLanguage::Vue => text.rfind("{{") > text.rfind("}}"),
+        EmmetLanguage::Svelte => is_in_braces(text),
+        _ => false,
+    };
+    if is_in_expression || is_in_tag(text) {
         return None;
     }
     Some(Syntax::Html)
+}
+
+/// Removes the closed `<% %>` regions, whose content could be taken for tags. `None` when the text
+/// ends in one that is still open.
+fn without_embedded_code(text: &str) -> Option<Cow<'_, str>> {
+    if !text.contains("<%") {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, code)) = rest.split_once("<%") {
+        result.push_str(before);
+        rest = code.split_once("%>")?.1;
+    }
+    result.push_str(rest);
+    Some(Cow::Owned(result))
+}
+
+/// Whether the text ends in a tag that is not complete, possibly in a quoted value with a `>`.
+fn is_in_tag(text: &str) -> bool {
+    let Some(start) = text.rfind('<') else {
+        return false;
+    };
+    let rest = &text[start + 1..];
+    if rest.starts_with(|character: char| character.is_ascii_alphabetic()) {
+        tag_end(rest.as_bytes()).is_err()
+    } else {
+        !rest.contains('>')
+    }
+}
+
+/// Whether the text ends in a `{…}` of the markup, which starts after the last script or style.
+fn is_in_braces(text: &str) -> bool {
+    let start = last_tag(text, "</", "script").max(last_tag(text, "</", "style"));
+    let markup = text.get(start.unwrap_or(0)..).unwrap_or_default();
+    let mut closed = 0usize;
+    for byte in markup.bytes().rev() {
+        match byte {
+            b'}' => closed += 1,
+            b'{' if closed == 0 => return true,
+            b'{' => closed -= 1,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The position of the last match of two adjacent bytes, when matches do not overlap.
@@ -525,12 +584,14 @@ pub struct TextEdit {
 /// The edits that apply `abbreviation` to `tag`: a name renames the element, `.class` adds
 /// classes, `#id` and `[attribute=value]` set attributes. All ranges refer to the text `tag` was
 /// found in. Fails when the abbreviation is not a single element.
+///
+/// What a snippet such as `a` = `a[href]` adds on its own does not replace an attribute of `tag`.
 pub fn update_tag_edits(tag: &TagRange, abbreviation: &str) -> Result<Vec<TextEdit>, Error> {
     let abbreviation = abbreviation.trim();
     if abbreviation.is_empty() || has_operator(abbreviation) {
         return Err(Error::Invalid);
     }
-    let html = expand(abbreviation, Syntax::Html, &mut || 0.0)?.text_without_placeholders();
+    let html = markup::expand_element(abbreviation)?.text_without_placeholders();
     let mut tags = TagScanner::new(&html);
     let element = tags
         .next_tag()
@@ -547,6 +608,10 @@ pub fn update_tag_edits(tag: &TagRange, abbreviation: &str) -> Result<Vec<TextEd
     } else {
         &tag.name
     };
+    let explicit_attributes = abbreviation
+        .split_once('[')
+        .map(|(_, attributes)| attributes.to_lowercase())
+        .unwrap_or_default();
     let mut attributes = tag.attributes.clone();
     for attribute in new_attributes {
         let attribute_name = attribute.name.to_lowercase();
@@ -568,7 +633,13 @@ pub fn update_tag_edits(tag: &TagRange, abbreviation: &str) -> Result<Vec<TextEd
                 }
                 *classes = names.join(" ");
             }
-            Some(existing) => existing.value = attribute.value,
+            Some(existing) => {
+                if matches!(attribute_name.as_str(), "id" | "class")
+                    || explicit_attributes.contains(&attribute_name)
+                {
+                    existing.value = attribute.value;
+                }
+            }
         }
     }
 
@@ -577,8 +648,12 @@ pub fn update_tag_edits(tag: &TagRange, abbreviation: &str) -> Result<Vec<TextEd
         new_text.push(' ');
         new_text.push_str(&attribute.name);
         if let Some(value) = &attribute.value {
-            let quote = if value.contains('"') { '\'' } else { '"' };
-            new_text.push_str(&format!("={quote}{value}{quote}"));
+            if value.contains('"') && !value.contains('\'') {
+                new_text.push_str(&format!("='{value}'"));
+            } else {
+                let value = value.replace('"', "&quot;");
+                new_text.push_str(&format!("=\"{value}\""));
+            }
         }
     }
     new_text.push_str(if tag.self_closing { " />" } else { ">" });
