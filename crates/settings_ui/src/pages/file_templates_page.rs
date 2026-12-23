@@ -802,6 +802,22 @@ impl TemplatePage for FileTemplatesPage {
     }
 }
 
+/// Makes the list as tall as the editor beside it. The list is taken out of the flow so that a
+/// long one scrolls instead of making the page taller.
+fn fill_column(list: Stateful<Div>) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h(settings_px(280.))
+        .debug_selector(|| "file-template-list-area".into())
+        .child(
+            list.absolute()
+                .inset_0()
+                .h_full()
+                .debug_selector(|| "file-template-list".into()),
+        )
+}
+
 impl Render for FileTemplatesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = v_flex()
@@ -841,44 +857,44 @@ impl Render for FileTemplatesPage {
             cx,
             Self::show_tab,
         );
-        let (list, editor) = match self.tab {
-            TemplateTab::Files => {
-                let buttons = self.render_list_buttons(
-                    self.draft.is_some(),
-                    cx,
-                    Self::add_template,
-                    Self::remove_template,
-                );
-                let list = v_flex()
-                    .gap_1()
-                    .child(buttons)
-                    .child(self.render_template_list(cx));
-                (list, self.render_template_editor(cx))
-            }
-            TemplateTab::Includes => {
-                let buttons = self.render_list_buttons(
-                    self.selected_include.is_some(),
-                    cx,
-                    Self::add_include,
-                    Self::remove_include,
-                );
-                let includes = self.includes(cx);
-                let list = v_flex()
-                    .gap_1()
-                    .child(buttons)
-                    .child(self.render_fragment_list(includes, self.selected_include.as_ref(), cx));
-                (list, self.render_fragment_editor(cx))
-            }
-            TemplateTab::Code => {
-                let code_templates = self.code_templates(cx);
-                let list = v_flex().child(self.render_fragment_list(
-                    code_templates,
-                    self.selected_code.as_ref(),
-                    cx,
-                ));
-                (list, self.render_fragment_editor(cx))
-            }
-        };
+        let (list, editor) =
+            match self.tab {
+                TemplateTab::Files => {
+                    let buttons = self.render_list_buttons(
+                        self.draft.is_some(),
+                        cx,
+                        Self::add_template,
+                        Self::remove_template,
+                    );
+                    let list = v_flex()
+                        .gap_1()
+                        .child(buttons)
+                        .child(fill_column(self.render_template_list(cx)));
+                    (list, self.render_template_editor(cx))
+                }
+                TemplateTab::Includes => {
+                    let buttons = self.render_list_buttons(
+                        self.selected_include.is_some(),
+                        cx,
+                        Self::add_include,
+                        Self::remove_include,
+                    );
+                    let includes = self.includes(cx);
+                    let list = v_flex().gap_1().child(buttons).child(fill_column(
+                        self.render_fragment_list(includes, self.selected_include.as_ref(), cx),
+                    ));
+                    (list, self.render_fragment_editor(cx))
+                }
+                TemplateTab::Code => {
+                    let code_templates = self.code_templates(cx);
+                    let list = v_flex().child(fill_column(self.render_fragment_list(
+                        code_templates,
+                        self.selected_code.as_ref(),
+                        cx,
+                    )));
+                    (list, self.render_fragment_editor(cx))
+                }
+            };
         page.children(error_banners(load_error, &self.saves))
             .child(
                 h_flex()
@@ -894,9 +910,14 @@ impl Render for FileTemplatesPage {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .items_start()
+                    .items_stretch()
                     .child(list.flex_none().w(settings_px(200.)))
-                    .child(editor.flex_1().min_w_0()),
+                    .child(
+                        editor
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "file-template-editor".into()),
+                    ),
             )
     }
 }
@@ -995,6 +1016,25 @@ mod tests {
         page.update_in(cx, |page, window, cx| page.remove_template(window, cx));
         cx.run_until_parked();
         store.read_with(cx, |store, _| assert!(store.template(None, &id).is_none()));
+    }
+
+    #[gpui::test]
+    async fn test_template_list_is_as_tall_as_the_editor(cx: &mut TestAppContext) {
+        let (page, _store, cx) = set_up(cx).await;
+        for _ in 0..30 {
+            page.update_in(cx, |page, window, cx| page.add_template(window, cx));
+            cx.run_until_parked();
+        }
+
+        let editor = cx.debug_bounds("file-template-editor").unwrap();
+        let area = cx.debug_bounds("file-template-list-area").unwrap();
+        let list = cx.debug_bounds("file-template-list").unwrap();
+        assert_eq!(list, area);
+        assert_eq!(area.bottom(), editor.bottom());
+        assert!(
+            area.size.height
+                >= cx.update(|window, _| { settings_px(280.).to_pixels(window.rem_size()) })
+        );
     }
 
     #[gpui::test]
