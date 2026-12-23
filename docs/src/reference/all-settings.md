@@ -3914,6 +3914,30 @@ All possible config values for `toggle_on_modifiers_press` are:
 
 Unspecified values have a `false` value, hints won't be toggled if all the modifiers are `false` or not all the modifiers are pressed.
 
+## Local History
+
+- Description: Copies of changed files that are kept on this computer. See [Local History](../local-history.md).
+- Setting: `local_history`
+- Default:
+
+```json [settings]
+{
+  "local_history": {
+    "enabled": true,
+    "working_days": 5,
+    "max_project_size_mb": 256,
+    "max_total_size_mb": 1024
+  }
+}
+```
+
+**Options**
+
+- `enabled`: Whether to keep copies. Turning this off keeps the copies made so far.
+- `working_days`: How many days of history to keep, from 1 to 365. Only days on which files changed count.
+- `max_project_size_mb`: The most space the history of one project may take on disk, from 16 to 16384.
+- `max_total_size_mb`: The most space the history of all projects together may take on disk, from 16 to 1048576.
+
 ## Journal
 
 - Description: Configuration for the journal.
