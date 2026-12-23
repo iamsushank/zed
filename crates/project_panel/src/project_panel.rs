@@ -1,3 +1,4 @@
+mod file_templates;
 pub mod project_panel_settings;
 mod refactor_dialogs;
 mod undo;
@@ -14,6 +15,7 @@ use editor::{
     },
 };
 use file_icons::FileIcons;
+use file_templates::NewFileDialog;
 use fs::TrashId;
 use git::status::GitSummary;
 use git_ui_core::file_diff_view::FileDiffView;
@@ -30,6 +32,7 @@ use gpui::{
 };
 use itertools::Itertools;
 use language::DiagnosticSeverity;
+use live_templates::FileTemplateStore;
 use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
@@ -476,6 +479,15 @@ actions!(
         OpenSvgPreview,
     ]
 );
+
+/// Asks for a name and creates a file from a file template.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = project_panel)]
+#[serde(deny_unknown_fields)]
+pub struct NewFromTemplate {
+    /// The id of the file template.
+    pub template: String,
+}
 
 #[derive(Clone, Debug, Default)]
 struct FoldedAncestors {
@@ -2580,6 +2592,78 @@ impl ProjectPanel {
             editor.clear(window, cx);
         });
         self.update_visible_entries(Some((worktree_id, NEW_ENTRY_ID)), true, true, window, cx);
+        cx.notify();
+    }
+
+    /// The directory new entries go into: the selected one, or the one of the selected file.
+    fn new_entry_directory(&self, cx: &App) -> Option<(WorktreeId, Arc<RelPath>)> {
+        let entry_id = self
+            .selection
+            .map(|selection| selection.entry_id)
+            .or(self.state.last_worktree_root_id)?;
+        let entry_id = self.resolve_entry(entry_id);
+        let worktree = self.project.read(cx).worktree_for_entry(entry_id, cx)?;
+        let worktree = worktree.read(cx);
+        let mut entry = worktree.entry_for_id(entry_id)?;
+        while !entry.is_dir() {
+            entry = worktree.entry_for_path(entry.path.parent()?)?;
+        }
+        Some((worktree.id(), entry.path.clone()))
+    }
+
+    fn new_from_template(
+        &mut self,
+        action: &NewFromTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((worktree_id, directory)) = self.new_entry_directory(cx) else {
+            return;
+        };
+        let Some(worktree) = self.project.read(cx).worktree_for_id(worktree_id, cx) else {
+            return;
+        };
+        let root = file_templates::template_root(worktree.read(cx));
+        let Some(template) = FileTemplateStore::try_global(cx)
+            .and_then(|store| store.read(cx).template(Some(&root), &action.template))
+        else {
+            return;
+        };
+        let target = file_templates::NewFileTarget {
+            worktree_id,
+            directory,
+            project: self.project.clone(),
+            panel: cx.weak_entity(),
+            workspace: self.workspace.clone(),
+        };
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        NewFileDialog::new(template, target, window, cx)
+                    });
+                })
+                .log_err();
+        });
+    }
+
+    fn show_created_entry(
+        &mut self,
+        worktree_id: WorktreeId,
+        entry_id: ProjectEntryId,
+        changes: Vec<Change>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.record(changes).log_err();
+        self.selection = Some(SelectedEntry {
+            worktree_id,
+            entry_id,
+        });
+        self.marked_entries.clear();
+        self.expand_to_selection(cx);
+        self.update_visible_entries(Some((worktree_id, entry_id)), false, true, window, cx);
         cx.notify();
     }
 
@@ -8002,6 +8086,7 @@ impl Render for ProjectPanel {
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))
+                        .on_action(cx.listener(Self::new_from_template))
                         .on_action(cx.listener(Self::rename))
                         .on_action(cx.listener(Self::rename_dialog))
                         .on_action(cx.listener(Self::move_dialog))
