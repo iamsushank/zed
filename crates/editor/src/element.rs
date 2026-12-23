@@ -489,6 +489,9 @@ impl EditorElement {
         register_action(editor, window, Editor::insert_snippet_at_selections);
         register_action(editor, window, Editor::insert_live_template);
         register_action(editor, window, Editor::surround_with);
+        if editor.read(cx).file_template_source(cx).is_some() {
+            register_action(editor, window, Editor::save_file_as_template);
+        }
         register_action(editor, window, |editor, action, window, cx| {
             editor.select_next(action, window, cx).log_err();
         });

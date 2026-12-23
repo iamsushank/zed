@@ -147,6 +147,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Save", workspace::Save { save_intent: None }),
                 MenuItem::action("Save As…", workspace::SaveAs),
                 MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
+                MenuItem::action(
+                    "Save File as Template…",
+                    editor::actions::SaveFileAsTemplate,
+                ),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Close Editor",

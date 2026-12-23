@@ -793,6 +793,8 @@ actions!(
         ReloadFile,
         /// Rewraps text to fit within the preferred line length.
         Rewrap,
+        /// Saves the text of the current file as a file template.
+        SaveFileAsTemplate,
         /// Rotates selections or lines backward.
         RotateSelectionsBackward,
         /// Rotates selections or lines forward.

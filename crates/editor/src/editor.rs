@@ -48,6 +48,7 @@ pub mod rename_dialog;
 mod runnables;
 pub use runnables::RunnableTaskStatus;
 mod rust_analyzer_ext;
+mod save_file_as_template;
 pub mod scroll;
 mod selections_collection;
 pub mod semantic_tokens;
