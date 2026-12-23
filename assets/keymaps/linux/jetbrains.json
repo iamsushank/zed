@@ -112,6 +112,8 @@
       "ctrl-alt-m": "editor::RefactorExtractMethod",
       "ctrl-space": "editor::ShowCompletions",
       "ctrl-q": "editor::Hover",
+      "ctrl-j": "editor::InsertLiveTemplate", // Conflicts with workspace::ToggleBottomDock
+      "ctrl-alt-t": "editor::SurroundWith", // Conflicts with pane::CloseOtherItems
       "ctrl-p": "editor::ShowSignatureHelp",
       "ctrl-alt-h": "call_hierarchy::ShowIncomingCalls",
     },

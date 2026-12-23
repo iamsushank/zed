@@ -649,6 +649,8 @@ actions!(
         DebuggerHoverSelectPrevious,
         /// Increases indentation of selected lines.
         Indent,
+        /// Lists the live templates that apply at the caret, to insert one.
+        InsertLiveTemplate,
         /// Inserts a UUID v4 at cursor position.
         InsertUuidV4,
         /// Inserts a UUID v7 at cursor position.
@@ -885,6 +887,8 @@ actions!(
         SortLinesCaseSensitive,
         /// Stops the language server for the current file.
         StopLanguageServer,
+        /// Lists what the selection or the statement at the caret can be wrapped in.
+        SurroundWith,
         /// Switches between source and header files.
         SwitchSourceHeader,
         /// Inserts a tab character or indents.

@@ -50,7 +50,7 @@ fn is_subsequence(query: &str, text: &str) -> bool {
 }
 
 /// The buffer at a position, unless the text there cannot be edited, as in a deleted diff hunk.
-fn editable_buffer_at(
+pub(super) fn editable_buffer_at(
     snapshot: &MultiBufferSnapshot,
     position: MultiBufferOffset,
 ) -> Option<(&BufferSnapshot, usize)> {
@@ -466,6 +466,43 @@ impl Editor {
                 true
             }
         }
+    }
+
+    /// Lists the templates that apply at the caret.
+    pub fn insert_live_template(
+        &mut self,
+        _: &InsertLiveTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.mode.is_full() {
+            cx.propagate();
+            return;
+        }
+        if self.read_only(cx) {
+            return;
+        }
+        let Some(store) = LiveTemplateStore::try_global(cx) else {
+            return;
+        };
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let selection = self.selections.newest_anchor().range().to_offset(&snapshot);
+        let position = selection.start;
+        let Some(language) = template_language_at(&snapshot, position) else {
+            return;
+        };
+        let mut templates = store.read(cx).index().all(&language);
+        let abbreviation = abbreviation_before(&snapshot, position)
+            .filter(|abbreviation| {
+                selection.is_empty()
+                    && templates
+                        .iter()
+                        .any(|template| is_subsequence(abbreviation, &template.abbreviation))
+            })
+            .unwrap_or_default();
+        let start = position.saturating_sub_usize(abbreviation.len());
+        retain_applicable(&mut templates, &snapshot, &language, start, position);
+        self.show_live_template_menu(&templates, start..position, &snapshot, window, cx);
     }
 
     /// Replaces each range with the template. Undone in one step.
@@ -898,6 +935,73 @@ mod tests {
         });
         cx.assert_editor_state("two(ˇ)");
         assert_eq!(menu_labels(&mut cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_insert_live_template(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        let open = |cx: &mut EditorTestContext| {
+            cx.update_editor(|editor, window, cx| {
+                editor.insert_live_template(&InsertLiveTemplate, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        let confirm = |cx: &mut EditorTestContext| {
+            cx.update_editor(|editor, window, cx| {
+                editor
+                    .confirm_completion(&ConfirmCompletion::default(), window, cx)
+                    .unwrap()
+                    .detach();
+            });
+        };
+
+        cx.set_state("fn a() {\n    ˇ\n}\n");
+        open(&mut cx);
+        assert!(menu_labels(&mut cx).unwrap().len() > 20);
+        cx.simulate_input("whi");
+        cx.run_until_parked();
+        assert_eq!(
+            menu_labels(&mut cx),
+            Some(vec!["whilel while let".to_string()])
+        );
+        cx.update_editor(|editor, window, cx| {
+            for _ in 0..3 {
+                editor.backspace(&Backspace, window, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(menu_labels(&mut cx).unwrap().len() > 20);
+        cx.simulate_input("lo");
+        cx.run_until_parked();
+        confirm(&mut cx);
+        cx.assert_editor_state("fn a() {\n    loop {\n        ˇ\n    }\n}\n");
+
+        // The text before the caret filters the list, unless it matches nothing.
+        cx.set_state("letmˇ");
+        open(&mut cx);
+        assert_eq!(
+            menu_labels(&mut cx),
+            Some(vec!["letm let mut binding".to_string()])
+        );
+        cx.simulate_input(" ");
+        cx.run_until_parked();
+        assert_eq!(menu_labels(&mut cx), None);
+        cx.set_state("qqqˇ");
+        open(&mut cx);
+        assert!(menu_labels(&mut cx).unwrap().len() > 20);
+
+        // A selection is replaced.
+        cx.set_state("a(«b\nˇ»);");
+        open(&mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.context_menu_last(&Default::default(), window, cx)
+        });
+        confirm(&mut cx);
+        assert!(!cx.buffer_text().contains('b'), "{}", cx.buffer_text());
+
+        cx.set_state("// ˇ");
+        open(&mut cx);
+        assert_eq!(menu_labels(&mut cx).map(|labels| labels.len()), Some(4));
     }
 
     #[gpui::test]

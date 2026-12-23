@@ -81,6 +81,7 @@ mod markdown_actions;
 mod navigation;
 mod rewrap;
 mod selection;
+mod surround_with;
 
 pub(crate) use actions::*;
 pub use clipboard::ClipboardSelection;

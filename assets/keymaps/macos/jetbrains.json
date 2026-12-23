@@ -119,7 +119,9 @@
       "alt-cmd-m": "editor::RefactorExtractMethod",
       "alt-cmd-n": "editor::RefactorInline",
       "ctrl-space": "editor::ShowCompletions",
-      "cmd-j": "editor::Hover",
+      "ctrl-j": "editor::Hover",
+      "cmd-j": "editor::InsertLiveTemplate", // Conflicts with workspace::ToggleBottomDock
+      "cmd-alt-t": "editor::SurroundWith", // Conflicts with pane::CloseOtherItems
       "cmd-p": "editor::ShowSignatureHelp",
       "ctrl-alt-h": "call_hierarchy::ShowIncomingCalls",
     },
