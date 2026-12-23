@@ -5,11 +5,19 @@ description: "Configure Emmet language support in Zed, including language server
 
 # Emmet
 
-Emmet support is available through the [Emmet extension](https://github.com/zed-extensions/emmet).
+Expanding abbreviations with `tab` and updating tags are built in. Completions and wrapping are available through the [Emmet extension](https://github.com/zed-extensions/emmet).
 
 [Emmet](https://emmet.io/) is a web-developer’s toolkit that can greatly improve your HTML & CSS workflow.
 
 - Language Server: [olrtg/emmet-language-server](https://github.com/olrtg/emmet-language-server)
+
+## Expand an abbreviation
+
+Type an abbreviation such as `ul>li.item*3` or `m10` and press `tab`. This works in HTML, Vue, Svelte, Django, Jinja and ERB templates, in the rules of CSS, SCSS and Less, and in JSX: between tags, and after `return` or `=>`. An open completion list, the next tab stop of a snippet, postfix templates and live templates come first.
+
+## Update a tag
+
+Run `editor: update tag with emmet` with the caret in an element of an HTML, Vue, Svelte or XML file, and enter an abbreviation for a single element. A name such as `section` renames the element, `.card` adds a class, and `#main` and `[data-x=1]` set attributes.
 
 ## Wrap with abbreviation
 

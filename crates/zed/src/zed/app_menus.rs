@@ -285,6 +285,14 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             ],
         },
         Menu {
+            name: "Code".into(),
+            disabled: false,
+            items: vec![MenuItem::action(
+                "Update Tag with Emmet",
+                editor::actions::UpdateTagWithEmmet,
+            )],
+        },
+        Menu {
             name: "Run".into(),
             disabled: false,
             items: vec![
