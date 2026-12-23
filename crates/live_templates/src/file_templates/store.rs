@@ -225,13 +225,15 @@ impl FileTemplateStore {
             .builtins
             .iter()
             .filter(|template| !customizations.deleted.contains(&template.id))
-            .map(|template| match customizations.templates.get(&template.id) {
-                Some(edited) => FileTemplate {
-                    id: template.id.clone(),
-                    ..edited.clone()
+            .map(
+                |template| match customizations.templates.get(&template.id) {
+                    Some(edited) => FileTemplate {
+                        id: template.id.clone(),
+                        ..edited.clone()
+                    },
+                    None => template.clone(),
                 },
-                None => template.clone(),
-            });
+            );
         let added = customizations
             .templates
             .iter()
@@ -293,8 +295,7 @@ impl FileTemplateStore {
     }
 
     pub fn is_modified_template(&self, root: Option<&str>, id: &str) -> bool {
-        self.is_builtin_template(id)
-            && self.file.customizations(root).templates.contains_key(id)
+        self.is_builtin_template(id) && self.file.customizations(root).templates.contains_key(id)
     }
 
     pub fn is_builtin_include(&self, name: &str) -> bool {
@@ -304,8 +305,7 @@ impl FileTemplateStore {
     }
 
     pub fn is_modified_include(&self, root: Option<&str>, name: &str) -> bool {
-        self.is_builtin_include(name)
-            && self.file.customizations(root).includes.contains_key(name)
+        self.is_builtin_include(name) && self.file.customizations(root).includes.contains_key(name)
     }
 
     pub fn is_modified_code_template(&self, root: Option<&str>, name: &str) -> bool {
@@ -417,9 +417,10 @@ impl FileTemplateStore {
         let previous_builtin = previous_name
             .as_deref()
             .is_some_and(|name| self.is_builtin_include(name));
-        let is_unchanged_builtin = self.builtin_includes.iter().any(|builtin| {
-            builtin.name == include.name && builtin.body == include.body
-        });
+        let is_unchanged_builtin = self
+            .builtin_includes
+            .iter()
+            .any(|builtin| builtin.name == include.name && builtin.body == include.body);
         self.change_customizations(root, None, cx, move |customizations| {
             customizations
                 .deleted_includes
@@ -591,7 +592,11 @@ mod tests {
         }
     }
 
-    fn names(store: &Entity<FileTemplateStore>, root: Option<&str>, cx: &TestAppContext) -> Vec<String> {
+    fn names(
+        store: &Entity<FileTemplateStore>,
+        root: Option<&str>,
+        cx: &TestAppContext,
+    ) -> Vec<String> {
         store.read_with(cx, |store, _| {
             store
                 .templates(root)
@@ -612,9 +617,7 @@ mod tests {
             .unwrap();
         rust.name = "Rust Source".to_string();
         store
-            .update(cx, |store, cx| {
-                store.save_template(None, None, rust, cx)
-            })
+            .update(cx, |store, cx| store.save_template(None, None, rust, cx))
             .await
             .unwrap();
         store
@@ -645,7 +648,9 @@ mod tests {
 
         for id in ["rust", "go"] {
             store
-                .update(cx, |store, cx| store.reset_template(None, id.to_string(), cx))
+                .update(cx, |store, cx| {
+                    store.reset_template(None, id.to_string(), cx)
+                })
                 .await
                 .unwrap();
         }

@@ -18,11 +18,11 @@ use serde::{Deserialize, Serialize};
 use crate::expression::words;
 
 pub use builtins::{builtin_code_templates, builtin_file_templates, builtin_includes};
+pub(crate) use store::init;
 pub use store::{
     FileTemplateCustomizations, FileTemplateFile, FileTemplateStore, ProjectFileTemplates,
     TemplateScheme,
 };
-pub(crate) use store::init;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -190,9 +190,9 @@ pub fn plan_file(
     }
     let is_invalid = |part: &&str| {
         matches!(*part, "." | "..")
-            || part.chars().any(|character| {
-                character.is_control() || "<>:\"|?*".contains(character)
-            })
+            || part
+                .chars()
+                .any(|character| character.is_control() || "<>:\"|?*".contains(character))
     };
     if parts.iter().any(is_invalid) {
         return None;
@@ -381,8 +381,7 @@ pub fn infer_php_namespace(directory: &[&str], mappings: &[(String, String)]) ->
             .split('/')
             .filter(|segment| !segment.is_empty() && *segment != ".")
             .collect::<Vec<_>>();
-        if directory.starts_with(&segments)
-            && best.is_none_or(|(_, depth)| segments.len() > depth)
+        if directory.starts_with(&segments) && best.is_none_or(|(_, depth)| segments.len() > depth)
         {
             best = Some((prefix, segments.len()));
         }
@@ -429,9 +428,8 @@ fn csharp_identifier(text: &str) -> String {
 
 /// The `<RootNamespace>` of a .csproj, else its file name.
 pub fn csproj_root_namespace(project_file: &str, file_name: &str) -> String {
-    static ROOT_NAMESPACE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)<RootNamespace>\s*([^<]*?)\s*</RootNamespace>").ok()
-    });
+    static ROOT_NAMESPACE: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)<RootNamespace>\s*([^<]*?)\s*</RootNamespace>").ok());
     let name = captured(&ROOT_NAMESPACE, project_file)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| {
@@ -449,9 +447,8 @@ pub fn csproj_root_namespace(project_file: &str, file_name: &str) -> String {
 
 /// Whether a .csproj's C# version has file-scoped namespaces (C# 10).
 pub fn csproj_file_scoped(project_file: &str) -> bool {
-    static LANGUAGE_VERSION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)<LangVersion>\s*([^<]*?)\s*</LangVersion>").ok()
-    });
+    static LANGUAGE_VERSION: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)<LangVersion>\s*([^<]*?)\s*</LangVersion>").ok());
     static FRAMEWORKS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)<TargetFrameworks?>\s*([^<]*?)\s*</TargetFrameworks?>").ok()
     });
@@ -524,19 +521,21 @@ pub fn find_fragment<'a>(
     code_templates: &'a [TemplateFragment],
     name: &str,
 ) -> Option<&'a str> {
-    [includes, code_templates].into_iter().find_map(|fragments| {
-        fragments
-            .iter()
-            .find(|fragment| fragment.name == name)
-            .or_else(|| {
-                // IntelliJ's names carry the extension (`File Header.java`).
-                fragments.iter().find(|fragment| {
-                    name.strip_prefix(fragment.name.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
+    [includes, code_templates]
+        .into_iter()
+        .find_map(|fragments| {
+            fragments
+                .iter()
+                .find(|fragment| fragment.name == name)
+                .or_else(|| {
+                    // IntelliJ's names carry the extension (`File Header.java`).
+                    fragments.iter().find(|fragment| {
+                        name.strip_prefix(fragment.name.as_str())
+                            .is_some_and(|rest| rest.starts_with('.'))
+                    })
                 })
-            })
-            .map(|fragment| fragment.body.as_str())
-    })
+                .map(|fragment| fragment.body.as_str())
+        })
 }
 
 /// Expands `#parse("name")`, nested a few levels deep. Unknown names stay as written, and a line
@@ -691,9 +690,14 @@ pub fn render_file_template<'a>(
 /// Drops the lines that mention the package, together with one blank line following each.
 fn without_package_lines(body: &str) -> String {
     let mentions_package = |line: &str| {
-        ["$PACKAGE$", "$PACKAGE_NAME$", "${PACKAGE}", "${PACKAGE_NAME}"]
-            .iter()
-            .any(|variable| line.contains(variable))
+        [
+            "$PACKAGE$",
+            "$PACKAGE_NAME$",
+            "${PACKAGE}",
+            "${PACKAGE_NAME}",
+        ]
+        .iter()
+        .any(|variable| line.contains(variable))
     };
     let mut lines = body.split('\n').peekable();
     let mut kept = Vec::new();
@@ -733,7 +737,10 @@ pub fn detect_project_type(entries: &HashSet<String>) -> Option<&'static str> {
     let types: [(&str, bool); 17] = [
         ("flutter", has("pubspec.yaml") && has(".metadata")),
         ("dart", has("pubspec.yaml")),
-        ("vite", has("package.json") && entries.iter().any(is_vite_config)),
+        (
+            "vite",
+            has("package.json") && entries.iter().any(is_vite_config),
+        ),
         (
             "gradle",
             has_any(&[
@@ -905,16 +912,29 @@ mod tests {
             ("src/main/java/my-app/x", "my_app.x"),
             ("src/main/java/1bad", ""),
         ] {
-            assert_eq!(infer_jvm_package(&segments(directory)), package, "{directory}");
+            assert_eq!(
+                infer_jvm_package(&segments(directory)),
+                package,
+                "{directory}"
+            );
         }
     }
 
     #[test]
     fn infers_go_packages() {
-        assert_eq!(infer_go_package("p", &segments("internal/store"), None), "store");
+        assert_eq!(
+            infer_go_package("p", &segments("internal/store"), None),
+            "store"
+        );
         assert_eq!(infer_go_package("p", &segments("cmd/server"), None), "main");
-        assert_eq!(infer_go_package("p", &segments("pkg/http-util"), None), "httputil");
-        assert_eq!(infer_go_package("p", &segments("pkg/x"), Some("xsvc")), "xsvc");
+        assert_eq!(
+            infer_go_package("p", &segments("pkg/http-util"), None),
+            "httputil"
+        );
+        assert_eq!(
+            infer_go_package("p", &segments("pkg/x"), Some("xsvc")),
+            "xsvc"
+        );
         assert_eq!(infer_go_package("my-mod", &[], None), "mymod");
         assert_eq!(infer_go_package("2go", &[], None), "main");
         assert_eq!(
@@ -948,7 +968,10 @@ mod tests {
 
     #[test]
     fn infers_csharp_namespaces() {
-        assert_eq!(csproj_root_namespace("<Project/>", "My.App.csproj"), "My.App");
+        assert_eq!(
+            csproj_root_namespace("<Project/>", "My.App.csproj"),
+            "My.App"
+        );
         assert_eq!(
             csproj_root_namespace("<RootNamespace>Acme.Shop</RootNamespace>", "Web.csproj"),
             "Acme.Shop"
@@ -966,13 +989,26 @@ mod tests {
         for (properties, file_scoped) in [
             ("<TargetFramework>net8.0</TargetFramework>", true),
             ("<TargetFrameworks>net6.0;net8.0</TargetFrameworks>", true),
-            ("<TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>", false),
+            (
+                "<TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>",
+                false,
+            ),
             ("<TargetFramework>net48</TargetFramework>", false),
             ("<TargetFramework>net5.0</TargetFramework>", false),
-            ("<TargetFramework>netstandard2.1</TargetFramework><LangVersion>latest</LangVersion>", true),
-            ("<TargetFrameworkVersion>v4.7.1</TargetFrameworkVersion><LangVersion>9.0</LangVersion>", false),
+            (
+                "<TargetFramework>netstandard2.1</TargetFramework><LangVersion>latest</LangVersion>",
+                true,
+            ),
+            (
+                "<TargetFrameworkVersion>v4.7.1</TargetFrameworkVersion><LangVersion>9.0</LangVersion>",
+                false,
+            ),
         ] {
-            assert_eq!(csproj_file_scoped(&sdk(properties)), file_scoped, "{properties}");
+            assert_eq!(
+                csproj_file_scoped(&sdk(properties)),
+                file_scoped,
+                "{properties}"
+            );
         }
     }
 
@@ -993,7 +1029,13 @@ mod tests {
                 caret: 40,
             }
         );
-        assert_eq!(render("$END$a$END$", "n", ""), RenderedFile { text: "a".to_string(), caret: 0 });
+        assert_eq!(
+            render("$END$a$END$", "n", ""),
+            RenderedFile {
+                text: "a".to_string(),
+                caret: 0
+            }
+        );
     }
 
     #[test]
@@ -1038,7 +1080,10 @@ mod tests {
             "/**\n * @author $USER$\n */\nclass A {\n    @Test\n    void test() {\n        $END$\n    }\n}"
         );
         assert_eq!(expand_includes("a\n#parse(\"Empty\")\nb", &resolve), "a\nb");
-        assert_eq!(expand_includes("#parse(\"Missing\")", &resolve), "#parse(\"Missing\")");
+        assert_eq!(
+            expand_includes("#parse(\"Missing\")", &resolve),
+            "#parse(\"Missing\")"
+        );
         assert_eq!(expand_includes("x #parse(\"Empty\") y", &resolve), "x  y");
 
         let java = builtin("java");
@@ -1089,7 +1134,10 @@ mod tests {
             detect_project_type(&names.iter().map(|name| name.to_string()).collect())
         };
         assert_eq!(project_type(&["Cargo.toml", "src/"]), Some("cargo"));
-        assert_eq!(project_type(&["package.json", "vite.config.ts"]), Some("vite"));
+        assert_eq!(
+            project_type(&["package.json", "vite.config.ts"]),
+            Some("vite")
+        );
         assert_eq!(project_type(&["build.gradle", "pom.xml"]), Some("gradle"));
         assert_eq!(project_type(&["App.xcodeproj/"]), Some("swift"));
         assert_eq!(project_type(&["Shop.sln"]), Some("dotnet"));

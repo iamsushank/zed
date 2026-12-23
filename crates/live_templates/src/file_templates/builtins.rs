@@ -12,7 +12,12 @@ struct Builtin {
     dotted_packages: bool,
     default_name: &'static str,
     /// Id, label, body and the extension when it differs from the template's.
-    kinds: &'static [(&'static str, &'static str, &'static str, Option<&'static str>)],
+    kinds: &'static [(
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    )],
 }
 
 pub fn builtin_file_templates() -> Vec<FileTemplate> {
@@ -63,43 +68,73 @@ fn fragments(definitions: &[(&str, &str, &str)]) -> Vec<TemplateFragment> {
         .collect()
 }
 
-const INCLUDES: &[(&str, &str, &str)] = &[
-    ("File Header", "", ""),
-];
+const INCLUDES: &[(&str, &str, &str)] = &[("File Header", "", "")];
 
 const CODE_TEMPLATES: &[(&str, &str, &str)] = &[
-    ("JUnit5 Test Method", "Java Class › JUnit 5 Test", r#"@Test
+    (
+        "JUnit5 Test Method",
+        "Java Class › JUnit 5 Test",
+        r#"@Test
 void test() {
     $END$
 }
-"#),
-    ("Kotlin JUnit5 Test Method", "Kotlin Class/File › JUnit 5 Test", r#"@Test
+"#,
+    ),
+    (
+        "Kotlin JUnit5 Test Method",
+        "Kotlin Class/File › JUnit 5 Test",
+        r#"@Test
 fun test() {
     $END$
 }
-"#),
-    ("Go Test Function", "Go File › Test file", "func Test$NAME$(t *testing.T) {\n\t$END$\n}\n"),
-    ("Zig Test Function", "Zig File › Test file", r#"test "$NAME$" {
+"#,
+    ),
+    (
+        "Go Test Function",
+        "Go File › Test file",
+        "func Test$NAME$(t *testing.T) {\n\t$END$\n}\n",
+    ),
+    (
+        "Zig Test Function",
+        "Zig File › Test file",
+        r#"test "$NAME$" {
     $END$
 }
-"#),
-    ("Rust Test Function", "Rust File › Test module", r#"#[test]
+"#,
+    ),
+    (
+        "Rust Test Function",
+        "Rust File › Test module",
+        r#"#[test]
 fn it_works() {
     $END$
 }
-"#),
-    ("Vitest Test", "TypeScript File › Test", r#"it("works", () => {
+"#,
+    ),
+    (
+        "Vitest Test",
+        "TypeScript File › Test",
+        r#"it("works", () => {
   $END$
 });
-"#),
-    ("PHPUnit Test Method", "PHP Class › PHPUnit Test", r#"public function testSomething(): void
+"#,
+    ),
+    (
+        "PHPUnit Test Method",
+        "PHP Class › PHPUnit Test",
+        r#"public function testSomething(): void
 {
     $END$
 }
-"#),
-    ("pytest Test Function", "Python File › Test (pytest)", r#"def test_$NAME$():
+"#,
+    ),
+    (
+        "pytest Test Function",
+        "Python File › Test (pytest)",
+        r#"def test_$NAME$():
     $END$
-"#),
+"#,
+    ),
 ];
 
 const TEMPLATES: &[Builtin] = &[
@@ -111,9 +146,7 @@ const TEMPLATES: &[Builtin] = &[
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("file", "File", "$END$", None),
-        ],
+        kinds: &[("file", "File", "$END$", None)],
     },
     Builtin {
         id: "rust",
@@ -124,19 +157,34 @@ const TEMPLATES: &[Builtin] = &[
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("module", "Module", r#"$END$
-"#, None),
-            ("struct", "Struct", r#"pub struct $NAME$ {
+            (
+                "module",
+                "Module",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "struct",
+                "Struct",
+                r#"pub struct $NAME$ {
     $END$
 }
-"#, None),
-            ("test", "Test module", r#"#[cfg(test)]
+"#,
+                None,
+            ),
+            (
+                "test",
+                "Test module",
+                r#"#[cfg(test)]
 mod tests {
     use super::*;
 
     #parse("Rust Test Function")
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -148,18 +196,33 @@ mod tests {
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("file", "File", r#"$END$
-"#, None),
-            ("class", "Class", r#"export class $NAME$ {
+            (
+                "file",
+                "File",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "class",
+                "Class",
+                r#"export class $NAME$ {
   $END$
 }
-"#, None),
-            ("test", "Test", r#"import { describe, expect, it } from "vitest";
+"#,
+                None,
+            ),
+            (
+                "test",
+                "Test",
+                r#"import { describe, expect, it } from "vitest";
 
 describe("$NAME$", () => {
   #parse("Vitest Test")
 });
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -171,18 +234,28 @@ describe("$NAME$", () => {
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("component", "Function component", r#"export interface $NAME$Props {}
+            (
+                "component",
+                "Function component",
+                r#"export interface $NAME$Props {}
 
 export function $NAME$(props: $NAME$Props) {
   return <div>$END$</div>;
 }
-"#, None),
-            ("styled", "Component with CSS module", r#"import styles from "./$NAME$.module.css";
+"#,
+                None,
+            ),
+            (
+                "styled",
+                "Component with CSS module",
+                r#"import styles from "./$NAME$.module.css";
 
 export function $NAME$() {
   return <div className={styles.root}>$END$</div>;
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -194,7 +267,10 @@ export function $NAME$() {
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("composition", "Composition API", r#"<script setup lang="ts">
+            (
+                "composition",
+                "Composition API",
+                r#"<script setup lang="ts">
 $END$
 </script>
 
@@ -205,8 +281,13 @@ $END$
 <style scoped>
 
 </style>
-"#, None),
-            ("options", "Options API", r#"<script lang="ts">
+"#,
+                None,
+            ),
+            (
+                "options",
+                "Options API",
+                r#"<script lang="ts">
 import { defineComponent } from "vue";
 
 export default defineComponent({
@@ -221,7 +302,9 @@ export default defineComponent({
 <style scoped>
 
 </style>
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -232,12 +315,15 @@ export default defineComponent({
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("component", "Svelte Component", r#"<script>
+        kinds: &[(
+            "component",
+            "Svelte Component",
+            r#"<script>
   $END$
 </script>
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "javascript",
@@ -247,10 +333,13 @@ export default defineComponent({
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("file", "File", r#"$END$
-"#, None),
-        ],
+        kinds: &[(
+            "file",
+            "File",
+            r#"$END$
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "python",
@@ -261,23 +350,43 @@ export default defineComponent({
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("module", "Module", r#""""$NAME$ module."""
+            (
+                "module",
+                "Module",
+                r#""""$NAME$ module."""
 
 $END$
-"#, None),
-            ("class", "Class", r#"class $NAME$:
+"#,
+                None,
+            ),
+            (
+                "class",
+                "Class",
+                r#"class $NAME$:
     def __init__(self):
         $END$
-"#, None),
-            ("test", "Test (pytest)", r#"#parse("pytest Test Function")
-"#, None),
-            ("script", "Script", r#"def main():
+"#,
+                None,
+            ),
+            (
+                "test",
+                "Test (pytest)",
+                r#"#parse("pytest Test Function")
+"#,
+                None,
+            ),
+            (
+                "script",
+                "Script",
+                r#"def main():
     $END$
 
 
 if __name__ == "__main__":
     main()
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -289,7 +398,10 @@ if __name__ == "__main__":
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("notebook", "Notebook", r#"{
+            (
+                "notebook",
+                "Notebook",
+                r#"{
  "cells": [],
  "metadata": {
   "kernelspec": {
@@ -304,8 +416,13 @@ if __name__ == "__main__":
  "nbformat": 4,
  "nbformat_minor": 5
 }
-"#, None),
-            ("titled", "Notebook with a title", r##"{
+"#,
+                None,
+            ),
+            (
+                "titled",
+                "Notebook with a title",
+                r##"{
  "cells": [
   {
    "cell_type": "markdown",
@@ -329,7 +446,9 @@ if __name__ == "__main__":
  "nbformat": 4,
  "nbformat_minor": 5
 }
-"##, None),
+"##,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -341,17 +460,32 @@ if __name__ == "__main__":
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("file", "Empty file", r#"package $PACKAGE$
+            (
+                "file",
+                "Empty file",
+                r#"package $PACKAGE$
 
 $END$
-"#, None),
-            ("test", "Test file", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "test",
+                "Test file",
+                r#"package $PACKAGE$
 
 import "testing"
 
 #parse("Go Test Function")
-"#, None),
-            ("main", "Main", "package main\n\nfunc main() {\n\t$END$\n}\n", None),
+"#,
+                None,
+            ),
+            (
+                "main",
+                "Main",
+                "package main\n\nfunc main() {\n\t$END$\n}\n",
+                None,
+            ),
         ],
     },
     Builtin {
@@ -362,12 +496,15 @@ import "testing"
         package_style: None,
         dotted_packages: false,
         default_name: "go",
-        kinds: &[
-            ("module", "Module", r#"module $PROJECT_NAME$
+        kinds: &[(
+            "module",
+            "Module",
+            r#"module $PROJECT_NAME$
 
 go 1.20
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "cpp-source",
@@ -378,10 +515,20 @@ go 1.20
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("cpp", "C++ source", r#"$END$
-"#, None),
-            ("c", "C source", r#"$END$
-"#, Some("c")),
+            (
+                "cpp",
+                "C++ source",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "c",
+                "C source",
+                r#"$END$
+"#,
+                Some("c"),
+            ),
         ],
     },
     Builtin {
@@ -393,14 +540,24 @@ go 1.20
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("h", "Header", r#"#pragma once
+            (
+                "h",
+                "Header",
+                r#"#pragma once
 
 $END$
-"#, None),
-            ("hpp", "C++ header", r#"#pragma once
+"#,
+                None,
+            ),
+            (
+                "hpp",
+                "C++ header",
+                r#"#pragma once
 
 $END$
-"#, Some("hpp")),
+"#,
+                Some("hpp"),
+            ),
         ],
     },
     Builtin {
@@ -412,18 +569,38 @@ $END$
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("file", "Empty file", r#"$END$
-"#, None),
-            ("main", "Main", r#"pub fn main() !void {
+            (
+                "file",
+                "Empty file",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "main",
+                "Main",
+                r#"pub fn main() !void {
     $END$
 }
-"#, None),
-            ("test", "Test file", r#"#parse("Zig Test Function")
-"#, None),
-            ("struct", "Struct", r#"pub const $NAME$ = struct {
+"#,
+                None,
+            ),
+            (
+                "test",
+                "Test file",
+                r#"#parse("Zig Test Function")
+"#,
+                None,
+            ),
+            (
+                "struct",
+                "Struct",
+                r#"pub const $NAME$ = struct {
     $END$
 };
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -434,12 +611,15 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("file", "File", r#"<?php
+        kinds: &[(
+            "file",
+            "File",
+            r#"<?php
 
 $END$
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "php-class",
@@ -450,7 +630,10 @@ $END$
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("class", "Class", r#"<?php
+            (
+                "class",
+                "Class",
+                r#"<?php
 
 namespace $PACKAGE$;
 
@@ -459,8 +642,13 @@ class $NAME$
 {
     $END$
 }
-"#, None),
-            ("interface", "Interface", r#"<?php
+"#,
+                None,
+            ),
+            (
+                "interface",
+                "Interface",
+                r#"<?php
 
 namespace $PACKAGE$;
 
@@ -469,8 +657,13 @@ interface $NAME$
 {
     $END$
 }
-"#, None),
-            ("trait", "Trait", r#"<?php
+"#,
+                None,
+            ),
+            (
+                "trait",
+                "Trait",
+                r#"<?php
 
 namespace $PACKAGE$;
 
@@ -479,8 +672,13 @@ trait $NAME$
 {
     $END$
 }
-"#, None),
-            ("enum", "Enum", r#"<?php
+"#,
+                None,
+            ),
+            (
+                "enum",
+                "Enum",
+                r#"<?php
 
 namespace $PACKAGE$;
 
@@ -489,8 +687,13 @@ enum $NAME$
 {
     $END$
 }
-"#, None),
-            ("test", "PHPUnit Test", r#"<?php
+"#,
+                None,
+            ),
+            (
+                "test",
+                "PHPUnit Test",
+                r#"<?php
 
 namespace $PACKAGE$;
 
@@ -501,7 +704,9 @@ final class $NAME$ extends TestCase
 {
     #parse("PHPUnit Test Method")
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -513,48 +718,81 @@ final class $NAME$ extends TestCase
         dotted_packages: true,
         default_name: "",
         kinds: &[
-            ("class", "Class", r#"package $PACKAGE$;
+            (
+                "class",
+                "Class",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public class $NAME$ {
     $END$
 }
-"#, None),
-            ("interface", "Interface", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "interface",
+                "Interface",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public interface $NAME$ {
     $END$
 }
-"#, None),
-            ("enum", "Enum", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "enum",
+                "Enum",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public enum $NAME$ {
     $END$
 }
-"#, None),
-            ("record", "Record", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "record",
+                "Record",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public record $NAME$($END$) {
 }
-"#, None),
-            ("annotation", "Annotation", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "annotation",
+                "Annotation",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public @interface $NAME$ {
     $END$
 }
-"#, None),
-            ("exception", "Exception", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "exception",
+                "Exception",
+                r#"package $PACKAGE$;
 
 #parse("File Header")
 public class $NAME$ extends java.lang.Exception {
     $END$
 }
-"#, None),
-            ("test", "JUnit 5 Test", r#"package $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "test",
+                "JUnit 5 Test",
+                r#"package $PACKAGE$;
 
 import org.junit.jupiter.api.Test;
 
@@ -565,7 +803,9 @@ class $NAME$ {
 
     #parse("JUnit5 Test Method")
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -577,46 +817,71 @@ class $NAME$ {
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("class", "Class", r#"namespace $PACKAGE$;
+            (
+                "class",
+                "Class",
+                r#"namespace $PACKAGE$;
 
 #parse("File Header")
 public class $NAME$
 {
     $END$
 }
-"#, None),
-            ("interface", "Interface", r#"namespace $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "interface",
+                "Interface",
+                r#"namespace $PACKAGE$;
 
 #parse("File Header")
 public interface $NAME$
 {
     $END$
 }
-"#, None),
-            ("struct", "Struct", r#"namespace $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "struct",
+                "Struct",
+                r#"namespace $PACKAGE$;
 
 #parse("File Header")
 public struct $NAME$
 {
     $END$
 }
-"#, None),
-            ("enum", "Enum", r#"namespace $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "enum",
+                "Enum",
+                r#"namespace $PACKAGE$;
 
 #parse("File Header")
 public enum $NAME$
 {
     $END$
 }
-"#, None),
-            ("record", "Record", r#"namespace $PACKAGE$;
+"#,
+                None,
+            ),
+            (
+                "record",
+                "Record",
+                r#"namespace $PACKAGE$;
 
 #parse("File Header")
 public record $NAME$
 {
     $END$
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -628,44 +893,77 @@ public record $NAME$
         dotted_packages: true,
         default_name: "",
         kinds: &[
-            ("class", "Class", r#"package $PACKAGE$
+            (
+                "class",
+                "Class",
+                r#"package $PACKAGE$
 
 #parse("File Header")
 class $NAME$ {
     $END$
 }
-"#, None),
-            ("file", "File", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "file",
+                "File",
+                r#"package $PACKAGE$
 
 $END$
-"#, None),
-            ("interface", "Interface", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "interface",
+                "Interface",
+                r#"package $PACKAGE$
 
 #parse("File Header")
 interface $NAME$ {
     $END$
 }
-"#, None),
-            ("data", "Data class", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "data",
+                "Data class",
+                r#"package $PACKAGE$
 
 #parse("File Header")
 data class $NAME$($END$)
-"#, None),
-            ("enum", "Enum class", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "enum",
+                "Enum class",
+                r#"package $PACKAGE$
 
 #parse("File Header")
 enum class $NAME$ {
     $END$
 }
-"#, None),
-            ("object", "Object", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "object",
+                "Object",
+                r#"package $PACKAGE$
 
 #parse("File Header")
 object $NAME$ {
     $END$
 }
-"#, None),
-            ("test", "JUnit 5 Test", r#"package $PACKAGE$
+"#,
+                None,
+            ),
+            (
+                "test",
+                "JUnit 5 Test",
+                r#"package $PACKAGE$
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.*
@@ -675,7 +973,9 @@ class $NAME$ {
 
     #parse("Kotlin JUnit5 Test Method")
 }
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -687,7 +987,10 @@ class $NAME$ {
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("html5", "HTML 5 file", r#"<!doctype html>
+            (
+                "html5",
+                "HTML 5 file",
+                r#"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -698,9 +1001,16 @@ class $NAME$ {
 $END$
 </body>
 </html>
-"#, None),
-            ("fragment", "Fragment", r#"$END$
-"#, None),
+"#,
+                None,
+            ),
+            (
+                "fragment",
+                "Fragment",
+                r#"$END$
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -712,16 +1022,29 @@ $END$
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("view", "View", r#"@{
+            (
+                "view",
+                "View",
+                r#"@{
     ViewData["Title"] = "$NAME$";
 }
 
 <h1>@ViewData["Title"]</h1>
 $END$
-"#, None),
-            ("partial", "Partial View", r#"$END$
-"#, None),
-            ("layout", "Layout", r#"<!DOCTYPE html>
+"#,
+                None,
+            ),
+            (
+                "partial",
+                "Partial View",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "layout",
+                "Layout",
+                r#"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8" />
@@ -734,21 +1057,33 @@ $END$
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>
-"#, None),
-            ("page", "Razor Page", r#"@page
+"#,
+                None,
+            ),
+            (
+                "page",
+                "Razor Page",
+                r#"@page
 @{
     ViewData["Title"] = "$NAME$";
 }
 
 <h1>@ViewData["Title"]</h1>
 $END$
-"#, None),
-            ("component", "Razor Component", r#"<h3>$NAME$</h3>
+"#,
+                None,
+            ),
+            (
+                "component",
+                "Razor Component",
+                r#"<h3>$NAME$</h3>
 
 @code {
     $END$
 }
-"#, Some("razor")),
+"#,
+                Some("razor"),
+            ),
         ],
     },
     Builtin {
@@ -759,12 +1094,15 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("md", "Markdown file", r#"# $NAME$
+        kinds: &[(
+            "md",
+            "Markdown file",
+            r#"# $NAME$
 
 $END$
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "stylesheet",
@@ -775,14 +1113,34 @@ $END$
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("css", "CSS File", r#"$END$
-"#, None),
-            ("scss", "SCSS File", r#"$END$
-"#, Some("scss")),
-            ("sass", "Sass File", r#"$END$
-"#, Some("sass")),
-            ("less", "Less File", r#"$END$
-"#, Some("less")),
+            (
+                "css",
+                "CSS File",
+                r#"$END$
+"#,
+                None,
+            ),
+            (
+                "scss",
+                "SCSS File",
+                r#"$END$
+"#,
+                Some("scss"),
+            ),
+            (
+                "sass",
+                "Sass File",
+                r#"$END$
+"#,
+                Some("sass"),
+            ),
+            (
+                "less",
+                "Less File",
+                r#"$END$
+"#,
+                Some("less"),
+            ),
         ],
     },
     Builtin {
@@ -793,12 +1151,15 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("json", "JSON file", r#"{
+        kinds: &[(
+            "json",
+            "JSON file",
+            r#"{
   $END$
 }
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "yaml",
@@ -808,10 +1169,13 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("yaml", "YAML file", r#"$END$
-"#, None),
-        ],
+        kinds: &[(
+            "yaml",
+            "YAML file",
+            r#"$END$
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "toml",
@@ -821,10 +1185,13 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "",
-        kinds: &[
-            ("toml", "TOML file", r#"$END$
-"#, None),
-        ],
+        kinds: &[(
+            "toml",
+            "TOML file",
+            r#"$END$
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "shell",
@@ -835,19 +1202,34 @@ $END$
         dotted_packages: false,
         default_name: "",
         kinds: &[
-            ("bash", "Bash script", r#"#!/usr/bin/env bash
+            (
+                "bash",
+                "Bash script",
+                r#"#!/usr/bin/env bash
 set -euo pipefail
 
 $END$
-"#, None),
-            ("sh", "POSIX sh script", r#"#!/bin/sh
+"#,
+                None,
+            ),
+            (
+                "sh",
+                "POSIX sh script",
+                r#"#!/bin/sh
 
 $END$
-"#, None),
-            ("zsh", "Zsh script", r#"#!/usr/bin/env zsh
+"#,
+                None,
+            ),
+            (
+                "zsh",
+                "Zsh script",
+                r#"#!/usr/bin/env zsh
 
 $END$
-"#, Some("zsh")),
+"#,
+                Some("zsh"),
+            ),
         ],
     },
     Builtin {
@@ -858,10 +1240,13 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "Dockerfile",
-        kinds: &[
-            ("dockerfile", "Dockerfile", r#"FROM $END$
-"#, None),
-        ],
+        kinds: &[(
+            "dockerfile",
+            "Dockerfile",
+            r#"FROM $END$
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "editorconfig",
@@ -872,7 +1257,10 @@ $END$
         dotted_packages: false,
         default_name: ".editorconfig",
         kinds: &[
-            ("default", "Default properties", r#"root = true
+            (
+                "default",
+                "Default properties",
+                r#"root = true
 
 [*]
 charset = utf-8
@@ -881,12 +1269,19 @@ indent_style = space
 indent_size = 4
 insert_final_newline = true
 trim_trailing_whitespace = true
-$END$"#, None),
-            ("root", "Root only", r#"root = true
+$END$"#,
+                None,
+            ),
+            (
+                "root",
+                "Root only",
+                r#"root = true
 
 [*]
 $END$
-"#, None),
+"#,
+                None,
+            ),
         ],
     },
     Builtin {
@@ -897,10 +1292,13 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: ".gitignore",
-        kinds: &[
-            ("gitignore", ".gitignore file", r#"$END$
-"#, None),
-        ],
+        kinds: &[(
+            "gitignore",
+            ".gitignore file",
+            r#"$END$
+"#,
+            None,
+        )],
     },
     Builtin {
         id: "tomcat-context",
@@ -910,11 +1308,14 @@ $END$
         package_style: None,
         dotted_packages: false,
         default_name: "context",
-        kinds: &[
-            ("context", "Tomcat Context Descriptor (context.xml)", r#"<?xml version="1.0" encoding="UTF-8"?>
+        kinds: &[(
+            "context",
+            "Tomcat Context Descriptor (context.xml)",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <Context antiJARLocking="true" path="$END$">
 </Context>
-"#, None),
-        ],
+"#,
+            None,
+        )],
     },
 ];
