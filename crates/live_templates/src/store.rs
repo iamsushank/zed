@@ -259,6 +259,34 @@ impl LiveTemplateStore {
         })
     }
 
+    /// Enables or disables several templates in one write.
+    pub fn set_templates_enabled(
+        &mut self,
+        ids: &[String],
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let templates = ids
+            .iter()
+            .filter_map(|id| self.template(id))
+            .filter(|template| template.enabled != enabled)
+            .map(|template| LiveTemplate {
+                enabled,
+                ..template.as_ref().clone()
+            })
+            .collect::<Vec<_>>();
+        let builtins = self.builtins.clone();
+        self.change_file(cx, move |file| {
+            for template in templates {
+                if builtins.iter().any(|builtin| builtin.as_ref() == &template) {
+                    file.templates.shift_remove(&template.id);
+                } else {
+                    file.templates.insert(template.id.clone(), template);
+                }
+            }
+        })
+    }
+
     pub fn remove_template(&mut self, id: String, cx: &mut Context<Self>) -> Task<Result<()>> {
         let is_builtin = self.is_builtin(&id);
         self.change_file(cx, move |file| {

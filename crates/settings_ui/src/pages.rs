@@ -3,11 +3,14 @@ mod audio_test_window;
 mod edit_prediction_provider_setup;
 mod external_agents_page;
 mod feature_flags;
+mod file_templates_page;
+mod live_templates_page;
 mod llm_providers_page;
 mod mcp_servers_page;
 mod sandbox_settings;
 mod skill_creator;
 mod skills_setup;
+mod template_fields;
 mod tool_permissions_setup;
 
 pub(crate) use audio_input_output_setup::{
@@ -19,6 +22,8 @@ pub(crate) use external_agents_page::{
     CustomAgentForm, render_add_agent_popover, render_external_agents_page,
 };
 pub(crate) use feature_flags::render_feature_flags_page;
+pub(crate) use file_templates_page::FileTemplatesPage;
+pub(crate) use live_templates_page::LiveTemplatesPage;
 pub(crate) use llm_providers_page::{
     LlmProviderForm, render_add_llm_provider_popover, render_llm_providers_page,
 };

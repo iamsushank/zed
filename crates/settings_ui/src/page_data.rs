@@ -1,4 +1,4 @@
-use gpui::{Action as _, App};
+use gpui::{Action as _, App, AppContext as _};
 use itertools::Itertools as _;
 use release_channel::ReleaseChannel;
 use settings::{
@@ -14,13 +14,14 @@ use theme::SystemAppearance;
 use ui::IntoElement;
 
 use crate::{
-    ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
+    ActionLink, CustomView, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
     all_language_names,
     pages::{
-        open_audio_test_window, render_edit_prediction_setup_page, render_external_agents_page,
-        render_llm_providers_page, render_mcp_servers_page, render_sandbox_settings_page,
-        render_skills_setup_page, render_tool_permissions_setup_page,
+        FileTemplatesPage, LiveTemplatesPage, open_audio_test_window,
+        render_edit_prediction_setup_page, render_external_agents_page, render_llm_providers_page,
+        render_mcp_servers_page, render_sandbox_settings_page, render_skills_setup_page,
+        render_tool_permissions_setup_page,
     },
 };
 
@@ -74,6 +75,8 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         editor_font_page(),
         keymap_page(),
         editor_page(),
+        file_templates_page(),
+        live_templates_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
         window_and_layout_page(),
@@ -125,7 +128,8 @@ fn name_the_product(pages: &mut [SettingsPage], name: &'static str) {
             }
             SettingsPageItem::SectionHeader(_)
             | SettingsPageItem::SubPageLink(_)
-            | SettingsPageItem::ActionLink(_) => {}
+            | SettingsPageItem::ActionLink(_)
+            | SettingsPageItem::CustomView(_) => {}
         }
     }
 }
@@ -1892,6 +1896,40 @@ fn keymap_page() -> SettingsPage {
     SettingsPage {
         title: "Keymap",
         items,
+    }
+}
+
+fn file_templates_page() -> SettingsPage {
+    SettingsPage {
+        title: "File and Code Templates",
+        items: Box::new([SettingsPageItem::CustomView(CustomView {
+            title: "File and Code Templates",
+            search_aliases: &[
+                "new file",
+                "class",
+                "package",
+                "includes",
+                "file header",
+                "scheme",
+            ],
+            files: USER,
+            build: |original_window, window, cx| {
+                cx.new(|cx| FileTemplatesPage::new(original_window, window, cx))
+                    .into()
+            },
+        })]),
+    }
+}
+
+fn live_templates_page() -> SettingsPage {
+    SettingsPage {
+        title: "Live Templates",
+        items: Box::new([SettingsPageItem::CustomView(CustomView {
+            title: "Live Templates",
+            search_aliases: &["snippet", "abbreviation", "surround", "expand"],
+            files: USER,
+            build: |_, window, cx| cx.new(|cx| LiveTemplatesPage::new(window, cx)).into(),
+        })]),
     }
 }
 

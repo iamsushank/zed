@@ -9,11 +9,11 @@ use editor::{Editor, EditorEvent, actions::Cancel as EditorCancel};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, AvailableSpace, ClipboardItem, Div, Entity, FocusHandle, Focusable,
-    FontWeight, Global, KeyContext, ListState, MouseButton, NavigationDirection, ReadGlobal as _,
-    Role, ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
-    list, point, prelude::*, px, relative, uniform_list,
+    Action, AnyView, App, AsyncApp, AvailableSpace, ClipboardItem, Div, Entity, FocusHandle,
+    Focusable, FontWeight, Global, KeyContext, ListState, MouseButton, NavigationDirection,
+    ReadGlobal as _, Role, ScrollHandle, Stateful, Subscription, Task, TitlebarOptions,
+    UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions,
+    actions, container_query, div, list, point, prelude::*, px, relative, uniform_list,
 };
 
 use language::Buffer;
@@ -1057,6 +1057,8 @@ pub struct SettingsWindow {
     /// mouse, where `focus_visible` styling would otherwise be suppressed).
     pub(crate) external_agent_add_focus_handle: FocusHandle,
     skill_creator_page: Option<(Entity<pages::SkillCreatorPage>, Subscription)>,
+    /// Keyed by title, created when the page is first shown.
+    custom_views: HashMap<&'static str, AnyView>,
 }
 
 struct SearchDocument {
@@ -1150,7 +1152,9 @@ pub fn settings_search_entries(cx: &App) -> Vec<SettingsSearchEntry> {
                 }
                 SettingsPageItem::SettingItem(item) => item,
                 SettingsPageItem::DynamicItem(dynamic_item) => &dynamic_item.discriminant,
-                SettingsPageItem::SubPageLink(_) | SettingsPageItem::ActionLink(_) => continue,
+                SettingsPageItem::SubPageLink(_)
+                | SettingsPageItem::ActionLink(_)
+                | SettingsPageItem::CustomView(_) => continue,
             };
             let Some(path) = setting_item.field.json_path() else {
                 continue;
@@ -1204,6 +1208,8 @@ const SETTINGS_TREE: &[NavNode] = &[
         &[
             nav_page("Editor", "General"),
             nav_page("Font", "Font"),
+            nav_page("File and Code Templates", "File and Code Templates"),
+            nav_page("Live Templates", "Live Templates"),
             nav_page("Search & Files", "Search & Files"),
         ],
     ),
@@ -1272,6 +1278,22 @@ enum SettingsPageItem {
     SubPageLink(SubPageLink),
     DynamicItem(DynamicItem),
     ActionLink(ActionLink),
+    CustomView(CustomView),
+}
+
+/// A page, or part of one, that keeps state of its own.
+#[derive(Clone)]
+struct CustomView {
+    title: &'static str,
+    search_aliases: &'static [&'static str],
+    files: FileMask,
+    build: fn(Option<WindowHandle<MultiWorkspace>>, &mut Window, &mut App) -> AnyView,
+}
+
+impl PartialEq for CustomView {
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title
+    }
 }
 
 impl std::fmt::Debug for SettingsPageItem {
@@ -1290,6 +1312,7 @@ impl std::fmt::Debug for SettingsPageItem {
             SettingsPageItem::ActionLink(action_link) => {
                 write!(f, "ActionLink({})", action_link.title)
             }
+            SettingsPageItem::CustomView(view) => write!(f, "CustomView({})", view.title),
         }
     }
 }
@@ -1468,6 +1491,10 @@ impl SettingsPageItem {
 
                 content.into_any_element()
             }
+            SettingsPageItem::CustomView(view) => div()
+                .w_full()
+                .children(settings_window.custom_views.get(view.title).cloned())
+                .into_any_element(),
             SettingsPageItem::ActionLink(action_link) => {
                 let button = Button::new(
                     ("action-link".into(), action_link.title.clone()),
@@ -2334,6 +2361,7 @@ impl SettingsWindow {
             custom_agent_form: None,
             external_agent_add_focus_handle: cx.focus_handle(),
             skill_creator_page: None,
+            custom_views: HashMap::default(),
         };
 
         this.fetch_files(window, cx);
@@ -2590,7 +2618,8 @@ impl SettingsWindow {
                             any_found_since_last_header = true;
                         }
                     }
-                    SettingsPageItem::ActionLink(ActionLink { files, .. }) => {
+                    SettingsPageItem::ActionLink(ActionLink { files, .. })
+                    | SettingsPageItem::CustomView(CustomView { files, .. }) => {
                         if !files.contains(current_file) {
                             page_filter[index] = false;
                         } else {
@@ -2851,6 +2880,18 @@ impl SettingsWindow {
                             sub_page_link.title.as_ref(),
                         );
                         for alias in sub_page_link.search_aliases {
+                            push_candidates(&mut fuzzy_match_candidates, key_index, alias);
+                        }
+                    }
+                    SettingsPageItem::CustomView(view) => {
+                        let mut parts = vec![page.title, page_label, header_str, view.title];
+                        parts.extend(view.search_aliases);
+                        documents.push(SearchDocument {
+                            id: key_index,
+                            words: split_into_words(&parts),
+                        });
+                        push_candidates(&mut fuzzy_match_candidates, key_index, view.title);
+                        for alias in view.search_aliases {
                             push_candidates(&mut fuzzy_match_candidates, key_index, alias);
                         }
                     }
@@ -4246,11 +4287,32 @@ impl SettingsWindow {
             )
     }
 
+    fn build_custom_views(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
+        let Some(page) = self.pages.get(self.current_page_index()) else {
+            return;
+        };
+        let views = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::CustomView(view) => Some((view.title, view.build)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (title, build) in views {
+            let original_window = self.original_window;
+            self.custom_views
+                .entry(title)
+                .or_insert_with(|| build(original_window, window, cx));
+        }
+    }
+
     fn render_current_page_items(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement {
+        self.build_custom_views(window, cx);
         let current_page_index = self.current_page_index();
         let mut page_content = v_flex()
             .on_children_prepainted(cx.processor(|settings_window, _, window, cx| {
@@ -6167,6 +6229,7 @@ pub mod test {
                 custom_agent_form: None,
                 external_agent_add_focus_handle: cx.focus_handle(),
                 skill_creator_page: None,
+                custom_views: HashMap::default(),
             }
         }
     }
@@ -6204,6 +6267,7 @@ pub mod test {
                 vec![link.json_path.unwrap_or(link.title.as_ref())]
             }
             SettingsPageItem::ActionLink(link) => vec![link.title.as_ref()],
+            SettingsPageItem::CustomView(view) => vec![view.title],
         }
     }
 
@@ -6265,6 +6329,52 @@ pub mod test {
                 .collect::<Vec<_>>();
             assert_eq!(missing, Vec::<&str>::new());
         });
+    }
+
+    #[gpui::test]
+    fn template_pages_open_by_name_and_are_found_by_search(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            full_settings_window(window, cx)
+        });
+
+        for title in ["File and Code Templates", "Live Templates"] {
+            settings_window.update_in(cx, |settings_window, window, cx| {
+                let entry = settings_window.page_entry_named(title).unwrap();
+                settings_window.open_and_scroll_to_navbar_entry(entry, None, false, window, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            settings_window.read_with(cx, |settings_window, _| {
+                assert_eq!(
+                    settings_window.current_page().title,
+                    title,
+                    "the page is shown"
+                );
+                assert!(settings_window.custom_views.contains_key(title), "{title}");
+            });
+        }
+
+        for (query, title) in [
+            ("live templates", "Live Templates"),
+            ("file and code templates", "File and Code Templates"),
+        ] {
+            settings_window.update_in(cx, |settings_window, window, cx| {
+                settings_window.search_bar.update(cx, |search_bar, cx| {
+                    search_bar.set_text(query, window, cx);
+                });
+                settings_window.update_matches(cx);
+            });
+            cx.run_until_parked();
+            settings_window.read_with(cx, |settings_window, _| {
+                let found = settings_window
+                    .pages
+                    .iter()
+                    .zip(&settings_window.filter_table)
+                    .any(|(page, matches)| page.title == title && matches.contains(&true));
+                assert!(found, "{query}");
+            });
+        }
     }
 
     #[gpui::test]
@@ -6637,6 +6747,7 @@ pub mod test {
             custom_agent_form: None,
             external_agent_add_focus_handle: cx.focus_handle(),
             skill_creator_page: None,
+            custom_views: HashMap::default(),
         };
 
         settings_window.build_filter_table();
