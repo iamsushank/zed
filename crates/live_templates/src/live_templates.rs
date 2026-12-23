@@ -1,4 +1,5 @@
-//! IntelliJ-style live templates and file templates: the template models, their expansion, the
+//! IntelliJ-style live templates, postfix templates and file templates: the
+//! template models, their expansion, the
 //! templates that ship with the editor, and the user's customizations of them. Contains no UI.
 
 mod builtins;
@@ -6,6 +7,7 @@ mod expression;
 mod file_templates;
 mod index;
 mod model;
+mod postfix;
 mod store;
 mod surrounders;
 
@@ -25,6 +27,11 @@ pub use model::{
     Expansion, ExpansionContext, LiveTemplate, Segment, SurroundedText, TemplateScope,
     TemplateVariable, body_from_text, body_variables, expand, expand_each, parse_body,
     uses_selection,
+};
+pub use postfix::{
+    EXPRESSION_VARIABLE, POSTFIX_GROUPS, PostfixExpression, PostfixGroup, PostfixIndex,
+    PostfixSettings, PostfixTemplate, builtin_postfix_templates, expression_start, is_compound,
+    is_postfix_key, is_postfix_key_character, suggest_variable_name,
 };
 pub use store::{ExpansionKey, LiveTemplateFile, LiveTemplateStore, init};
 pub use surrounders::{

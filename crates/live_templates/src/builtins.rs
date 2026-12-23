@@ -20,7 +20,7 @@ struct Definition {
     scope: TemplateScope,
 }
 
-struct Variable {
+pub(crate) struct Variable {
     name: &'static str,
     expression: &'static str,
     default_value: &'static str,
@@ -55,7 +55,7 @@ impl Definition {
     }
 }
 
-const fn variable(name: &'static str) -> Variable {
+pub(crate) const fn variable(name: &'static str) -> Variable {
     Variable {
         name,
         expression: "",
@@ -65,12 +65,22 @@ const fn variable(name: &'static str) -> Variable {
 }
 
 impl Variable {
-    const fn expression(mut self, expression: &'static str) -> Self {
+    pub(crate) fn to_template_variable(&self) -> TemplateVariable {
+        TemplateVariable {
+            name: self.name.to_string(),
+            expression: self.expression.to_string(),
+            default_value: self.default_value.to_string(),
+            skip_if_defined: self.skip_if_defined,
+            ..TemplateVariable::default()
+        }
+    }
+
+    pub(crate) const fn expression(mut self, expression: &'static str) -> Self {
         self.expression = expression;
         self
     }
 
-    const fn default(mut self, default_value: &'static str) -> Self {
+    pub(crate) const fn default(mut self, default_value: &'static str) -> Self {
         self.default_value = default_value;
         self
     }
@@ -99,13 +109,7 @@ pub fn builtin_templates() -> Vec<LiveTemplate> {
                 variables: definition
                     .variables
                     .iter()
-                    .map(|variable| TemplateVariable {
-                        name: variable.name.to_string(),
-                        expression: variable.expression.to_string(),
-                        default_value: variable.default_value.to_string(),
-                        skip_if_defined: variable.skip_if_defined,
-                        ..TemplateVariable::default()
-                    })
+                    .map(Variable::to_template_variable)
                     .collect(),
                 scope: definition.scope,
                 ..LiveTemplate::default()

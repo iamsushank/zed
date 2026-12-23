@@ -565,6 +565,7 @@ impl Editor {
                 .map(|site| ExpansionContext {
                     functions: site,
                     selection: surrounded,
+                    predefined: &[],
                     line_indentation: &site.line_indentation,
                     indentation_unit: &site.indentation_unit,
                 })

@@ -241,7 +241,7 @@ fn is_pure_function(function: &str) -> bool {
     )
 }
 
-fn call_pure_function(function: &str, arguments: &[&str]) -> Option<String> {
+pub(crate) fn call_pure_function(function: &str, arguments: &[&str]) -> Option<String> {
     let text = arguments.first().copied().unwrap_or_default();
     Some(match function {
         "capitalize" => capitalize(text),

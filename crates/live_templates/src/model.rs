@@ -162,6 +162,8 @@ pub struct SurroundedText<'a> {
 pub struct ExpansionContext<'a> {
     pub functions: &'a dyn TemplateFunctions,
     pub selection: Option<SurroundedText<'a>>,
+    /// Variables that already have a value, which is inserted as it is and cannot be edited.
+    pub predefined: &'a [(&'a str, &'a str)],
     /// Indentation of the line the template is expanded on.
     pub line_indentation: &'a str,
     /// What one leading tab of the body stands for.
@@ -244,7 +246,12 @@ fn expand_with_fields(
         }
     }
 
-    let mut values: HashMap<String, String> = HashMap::default();
+    let mut values = context
+        .predefined
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect::<HashMap<_, _>>();
+    tab_order.retain(|name| !values.contains_key(*name));
     let mut fields: HashMap<&str, Field> = HashMap::default();
     let mut field_names = Vec::new();
     let mut completing = Vec::new();
@@ -505,6 +512,7 @@ mod tests {
             &ExpansionContext {
                 functions: &Functions(functions.iter().copied().collect()),
                 selection,
+                predefined: &[],
                 line_indentation,
                 indentation_unit: "\t",
             },
@@ -627,6 +635,7 @@ mod tests {
         let context = |functions| ExpansionContext {
             functions,
             selection: None,
+            predefined: &[],
             line_indentation: "",
             indentation_unit: "\t",
         };
