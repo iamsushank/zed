@@ -1,4 +1,4 @@
-use super::{live_templates::merge_live_templates, *};
+use super::{live_templates::merge_live_templates, postfix_templates::merge_postfix_templates, *};
 
 /// The server that the user's snippets are attributed to in the completion list.
 pub(super) const USER_SNIPPETS_SERVER_ID: LanguageServerId = LanguageServerId(usize::MAX);
@@ -540,18 +540,21 @@ impl Editor {
         });
         let requires_strong_snippet_match = !menu_is_open && !trigger_in_words && word_trigger;
 
-        let live_templates = if provider
+        let (live_templates, postfix_templates) = if provider
             .as_ref()
             .is_some_and(|provider| provider.show_snippets())
         {
-            self.live_template_completions(
-                position,
-                trigger.is_none() && !menu_is_open,
-                requires_strong_snippet_match,
-                cx,
+            (
+                self.live_template_completions(
+                    position,
+                    trigger.is_none() && !menu_is_open,
+                    requires_strong_snippet_match,
+                    cx,
+                ),
+                self.postfix_completions(requires_strong_snippet_match, cx),
             )
         } else {
-            Vec::new()
+            Default::default()
         };
 
         let snippets = if let Some(provider) = &provider
@@ -662,6 +665,7 @@ impl Editor {
                     .flat_map(|response| response.completions),
             );
             merge_live_templates(&mut completions, live_templates);
+            merge_postfix_templates(&mut completions, postfix_templates);
 
             let menu = if completions.is_empty() {
                 None
@@ -850,6 +854,10 @@ impl Editor {
         if let CompletionSource::LiveTemplate { template_id } = &completion.source {
             let result =
                 self.confirm_live_template(template_id, completion.match_start, window, cx);
+            return Some(Task::ready(result));
+        }
+        if let CompletionSource::PostfixTemplate { template_id } = &completion.source {
+            let result = self.confirm_postfix_template(template_id, window, cx);
             return Some(Task::ready(result));
         }
 

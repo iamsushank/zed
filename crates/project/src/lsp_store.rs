@@ -8811,6 +8811,7 @@ impl LspStore {
                 CompletionSource::BufferWord { .. }
                 | CompletionSource::Dap { .. }
                 | CompletionSource::LiveTemplate { .. }
+                | CompletionSource::PostfixTemplate { .. }
                 | CompletionSource::Custom => {
                     return Ok(());
                 }
@@ -8968,6 +8969,7 @@ impl LspStore {
                 }
                 CompletionSource::Custom
                 | CompletionSource::LiveTemplate { .. }
+                | CompletionSource::PostfixTemplate { .. }
                 | CompletionSource::Dap { .. }
                 | CompletionSource::BufferWord { .. } => {
                     return Ok(());
@@ -14734,7 +14736,9 @@ impl LspStore {
                 serialized_completion.buffer_word_end = Some(serialize_anchor(&word_range.end));
                 serialized_completion.resolved = *resolved;
             }
-            CompletionSource::Custom | CompletionSource::LiveTemplate { .. } => {
+            CompletionSource::Custom
+            | CompletionSource::LiveTemplate { .. }
+            | CompletionSource::PostfixTemplate { .. } => {
                 serialized_completion.source = proto::completion::Source::Custom as i32;
                 serialized_completion.resolved = true;
             }

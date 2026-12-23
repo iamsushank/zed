@@ -2,10 +2,13 @@ use ::live_templates::{
     LiveTemplateStore, PostfixExpression, PostfixTemplate, expression_start,
     is_postfix_key_character,
 };
+use project::CompletionSource;
 
 use super::{
+    completions::USER_SNIPPETS_SERVER_ID,
     live_templates::{
-        ReplacedExpression, editable_buffer_at, is_in_comment_or_string, template_language_at,
+        ReplacedExpression, editable_buffer_at, is_in_comment_or_string, is_subsequence,
+        template_language_at,
     },
     template_chooser::{ChooserEntry, TemplateChooser},
     *,
@@ -347,6 +350,54 @@ fn contains_statement(text: &str) -> bool {
     false
 }
 
+fn postfix_completion(template: &PostfixTemplate, range: Range<text::Anchor>) -> Completion {
+    let text = if template.description.is_empty() {
+        template.key.clone()
+    } else {
+        format!("{} {}", template.key, template.description)
+    };
+    Completion {
+        match_start: Some(range.start),
+        replace_range: range,
+        new_text: template.key.clone(),
+        label: CodeLabel::new(text, 0..template.key.len(), Vec::new()),
+        documentation: None,
+        source: CompletionSource::PostfixTemplate {
+            template_id: template.id.as_str().into(),
+        },
+        icon_path: None,
+        icon_color: None,
+        snippet_deduplication_key: None,
+        insert_text_mode: None,
+        confirm: None,
+        group: None,
+    }
+}
+
+/// Adds the templates. They replace snippets of a language server with the same label, which do
+/// the same thing, but not its other items.
+pub(super) fn merge_postfix_templates(
+    completions: &mut Vec<Completion>,
+    templates: Vec<Completion>,
+) {
+    if templates.is_empty() {
+        return;
+    }
+    let keys = templates
+        .iter()
+        .map(|template| template.label.filter_text())
+        .collect::<HashSet<_>>();
+    completions.retain(|completion| {
+        let is_server_snippet = completion.kind() == Some(CompletionItemKind::SNIPPET)
+            && completion
+                .source
+                .server_id()
+                .is_some_and(|server_id| server_id != USER_SNIPPETS_SERVER_ID);
+        !is_server_snippet || !keys.contains(completion.label.filter_text())
+    });
+    completions.extend(templates);
+}
+
 impl Editor {
     /// The only caret, if nothing is selected and it is not inside a word.
     fn postfix_caret(&self, snapshot: &MultiBufferSnapshot) -> Option<MultiBufferOffset> {
@@ -515,6 +566,101 @@ impl Editor {
             cx,
         )
     }
+
+    /// The templates to list with the members after a dot. When `requires_strong_match` is set,
+    /// only those that start with what is typed.
+    pub(super) fn postfix_completions(
+        &self,
+        requires_strong_match: bool,
+        cx: &App,
+    ) -> Vec<Completion> {
+        self.find_postfix_completions(requires_strong_match, cx)
+            .unwrap_or_default()
+    }
+
+    fn find_postfix_completions(
+        &self,
+        requires_strong_match: bool,
+        cx: &App,
+    ) -> Option<Vec<Completion>> {
+        if !self.mode.is_full() || self.read_only(cx) {
+            return None;
+        }
+        let store = LiveTemplateStore::try_global(cx)?.read(cx);
+        if !store.postfix_settings().show_in_completion {
+            return None;
+        }
+        let snapshot = self.buffer.read(cx).read(cx);
+        let caret = self.postfix_caret(&snapshot)?;
+        let key = key_before(&snapshot, caret)?;
+        if requires_strong_match && key.chars().nth(1).is_none() {
+            return None;
+        }
+        let language = template_language_at(&snapshot, caret)?;
+        let lowercase_key = key.to_lowercase();
+        let mut templates = store
+            .postfix_index()
+            .templates(&language)
+            .iter()
+            .filter(|template| {
+                if requires_strong_match {
+                    template.key.to_lowercase().starts_with(&lowercase_key)
+                } else {
+                    is_subsequence(&key, &template.key)
+                }
+            })
+            .collect::<Vec<_>>();
+        if templates.is_empty() {
+            return None;
+        }
+        let target = PostfixTarget::find(&snapshot, caret, &key, &language)?;
+        templates.retain(|template| template.applicable(&target.expressions).next().is_some());
+        // The first one with a key is the one that Tab applies.
+        let mut keys = HashSet::default();
+        templates.retain(|template| keys.insert(template.key.as_str()));
+
+        let start = caret.saturating_sub_usize(key.len());
+        let (start, _) = snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(start))?;
+        let (end, _) = snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(caret))?;
+        Some(
+            templates
+                .into_iter()
+                .map(|template| postfix_completion(template, start..end))
+                .collect(),
+        )
+    }
+
+    /// Applies a template chosen from the completion list to the expression before the dot.
+    pub(super) fn confirm_postfix_template(
+        &mut self,
+        template_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let Some(caret) = self.postfix_caret(&snapshot) else {
+            return Ok(());
+        };
+        let Some(key) = key_before(&snapshot, caret) else {
+            return Ok(());
+        };
+        let Some(language) = template_language_at(&snapshot, caret) else {
+            return Ok(());
+        };
+        let template = LiveTemplateStore::try_global(cx)
+            .and_then(|store| {
+                let index = store.read(cx).postfix_index();
+                let mut templates = index.templates(&language).iter();
+                templates
+                    .find(|template| template.id == template_id)
+                    .cloned()
+            })
+            .with_context(|| format!("no postfix template {template_id:?}"))?;
+        if let Some(target) = PostfixTarget::find(&snapshot, caret, &key, &language) {
+            self.apply_postfix_template(template, &target, &snapshot, window, cx);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -526,7 +672,12 @@ mod tests {
     use workspace::MultiWorkspace;
 
     use super::*;
-    use crate::{editor_tests::init_test, test::editor_test_context::EditorTestContext};
+    use crate::{
+        editor_tests::init_test,
+        test::{
+            editor_lsp_test_context::EditorLspTestContext, editor_test_context::EditorTestContext,
+        },
+    };
 
     async fn postfix_test_context(
         cx: &mut TestAppContext,
@@ -963,5 +1114,136 @@ mod tests {
             "fn f() {\n    let «user_storeˇ»: UserStore = UserStore::new(\"UserStore\");\n}",
             &mut cx,
         );
+    }
+
+    const MEMBERS: &[(&str, CompletionItemKind)] = &[
+        ("await", CompletionItemKind::KEYWORD),
+        ("not", CompletionItemKind::METHOD),
+        ("unwrap_or", CompletionItemKind::METHOD),
+        ("if", CompletionItemKind::SNIPPET),
+        ("unsafe", CompletionItemKind::SNIPPET),
+    ];
+
+    async fn completion_test_context(
+        members: &'static [(&'static str, CompletionItemKind)],
+        cx: &mut TestAppContext,
+    ) -> EditorLspTestContext {
+        init_test(cx, |settings| {
+            settings.defaults.completions = Some(settings::CompletionSettingsContent {
+                words: Some(WordsCompletionMode::Disabled),
+                ..Default::default()
+            });
+        });
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| ::live_templates::init(fs, cx));
+        let cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                completion_provider: Some(lsp::CompletionOptions {
+                    trigger_characters: Some(vec![".".into()]),
+                    ..lsp::CompletionOptions::default()
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, _, _| async move {
+            Ok(Some(lsp::CompletionResponse::Array(
+                members
+                    .iter()
+                    .map(|(label, kind)| lsp::CompletionItem {
+                        label: label.to_string(),
+                        kind: Some(*kind),
+                        ..lsp::CompletionItem::default()
+                    })
+                    .collect(),
+            )))
+        });
+        cx
+    }
+
+    fn type_text(text: &str, cx: &mut EditorLspTestContext) -> Vec<String> {
+        cx.simulate_input(text);
+        cx.run_until_parked();
+        cx.update_editor(|editor, _, _| {
+            let menu = editor.context_menu.borrow();
+            let Some(CodeContextMenu::Completions(menu)) = menu.as_ref() else {
+                return Vec::new();
+            };
+            let entries = menu.entries.borrow();
+            let completions = menu.completions.borrow();
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_match())
+                .map(|entry| completions[entry.candidate_id].label.text.clone())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_templates_in_the_completion_list(cx: &mut TestAppContext) {
+        let mut cx = completion_test_context(MEMBERS, cx).await;
+        cx.set_state("fn f() {\n    readyˇ\n}");
+        let labels = type_text(".", &mut cx);
+        let first_template = labels.iter().position(|label| label.contains(' ')).unwrap();
+        assert_eq!(first_template, MEMBERS.len() - 1, "{labels:?}");
+        assert!(labels.contains(&"if if expr".to_string()));
+        assert!(!labels.contains(&"if".to_string()));
+
+        // Also below a member that only matches within its words.
+        assert_eq!(type_text("no", &mut cx), ["not", "unwrap_or", "not !expr"]);
+        assert_eq!(type_text("t", &mut cx), ["not", "not !expr"]);
+        cx.update_editor(|editor, window, cx| {
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor
+                .confirm_completion(&ConfirmCompletion::default(), window, cx)
+                .unwrap()
+                .detach();
+        });
+        cx.assert_editor_state("fn f() {\n    !readyˇ\n}");
+        cx.update_editor(|editor, window, cx| editor.undo(&Undo, window, cx));
+        cx.assert_editor_state("fn f() {\n    ready.notˇ\n}");
+
+        // Only what applies here.
+        cx.set_state("fn f() {\n    g(readyˇ)\n}");
+        let labels = type_text(".", &mut cx);
+        assert!(labels.contains(&"dbg dbg!(expr)".to_string()));
+        assert!(labels.contains(&"if".to_string()));
+        assert!(!labels.contains(&"if if expr".to_string()));
+
+        for state in ["// readyˇ", "fn f() {\n    1ˇ\n}", "fn f() {\n    a.ˇ\n}"] {
+            cx.set_state(state);
+            let labels = type_text(".", &mut cx);
+            assert!(
+                labels.iter().all(|label| !label.contains(' ')),
+                "{state}: {labels:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_completion_without_members(cx: &mut TestAppContext) {
+        let mut cx = completion_test_context(&[], cx).await;
+        cx.set_state("fn f() {\n    a + readyˇ\n}");
+        assert!(type_text(".", &mut cx).contains(&"while while expr".to_string()));
+        assert_eq!(type_text("whi", &mut cx), ["while while expr"]);
+        cx.update_editor(|editor, window, cx| {
+            editor
+                .confirm_completion(&ConfirmCompletion::default(), window, cx)
+                .unwrap()
+                .detach();
+        });
+        cx.assert_editor_state("fn f() {\n    while a + ready {\n        ˇ\n    }\n}");
+
+        cx.update(|_, cx| {
+            let store = LiveTemplateStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| {
+                store.change_postfix_settings(cx, |settings| settings.show_in_completion = false)
+            })
+        })
+        .await
+        .unwrap();
+        cx.set_state("fn f() {\n    readyˇ\n}");
+        assert_eq!(type_text(".", &mut cx), [""; 0]);
     }
 }

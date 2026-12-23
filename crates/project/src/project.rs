@@ -650,6 +650,10 @@ pub enum CompletionSource {
     LiveTemplate {
         template_id: Arc<str>,
     },
+    /// Like a live template, but replaces the expression before the dot as well.
+    PostfixTemplate {
+        template_id: Arc<str>,
+    },
 }
 
 impl CompletionSource {
@@ -7289,7 +7293,9 @@ impl ProjectItem for Buffer {
 
 impl Completion {
     pub fn kind(&self) -> Option<CompletionItemKind> {
-        if let CompletionSource::LiveTemplate { .. } = self.source {
+        if let CompletionSource::LiveTemplate { .. } | CompletionSource::PostfixTemplate { .. } =
+            self.source
+        {
             return Some(CompletionItemKind::SNIPPET);
         }
         self.source

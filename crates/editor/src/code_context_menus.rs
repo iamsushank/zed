@@ -2345,6 +2345,12 @@ enum MatchTier<'a> {
     OtherMatch {
         sort_score: Reverse<OrderedFloat<f64>>,
     },
+    /// Below every member, also one with the same name.
+    PostfixTemplate {
+        sort_exact: Reverse<bool>,
+        sort_score: Reverse<OrderedFloat<f64>>,
+        sort_label: &'a str,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2356,6 +2362,9 @@ enum MatchQuality {
         sort_exact_case_matches: Reverse<usize>,
     },
     OtherMatch {
+        sort_score: Reverse<OrderedFloat<f64>>,
+    },
+    PostfixTemplate {
         sort_score: Reverse<OrderedFloat<f64>>,
     },
 }
@@ -2376,6 +2385,7 @@ impl From<MatchTier<'_>> for MatchQuality {
                 sort_exact_case_matches,
             },
             MatchTier::OtherMatch { sort_score } => Self::OtherMatch { sort_score },
+            MatchTier::PostfixTemplate { sort_score, .. } => Self::PostfixTemplate { sort_score },
         }
     }
 }
@@ -2402,6 +2412,13 @@ fn match_tier<'a, 'query>(
     // Snippets do their own first-letter matching logic elsewhere.
     let is_snippet = completion.is_snippet_kind();
     let query = query_for_start(completion.match_start);
+    if let CompletionSource::PostfixTemplate { .. } = completion.source {
+        return MatchTier::PostfixTemplate {
+            sort_exact: Reverse(completion.filter_text() == query),
+            sort_score,
+            sort_label,
+        };
+    }
     let query_start_lower = query
         .chars()
         .next()
