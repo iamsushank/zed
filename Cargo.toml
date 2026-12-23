@@ -129,6 +129,7 @@ members = [
     "crates/llama_cpp",
     "crates/lmstudio",
     "crates/local_history",
+    "crates/local_history_ui",
     "crates/lsp",
     "crates/lsp_command_selector",
     "crates/lsp_locations",
@@ -404,6 +405,7 @@ livekit_client = { path = "crates/livekit_client" }
 llama_cpp = { path = "crates/llama_cpp" }
 lmstudio = { path = "crates/lmstudio" }
 local_history = { path = "crates/local_history" }
+local_history_ui = { path = "crates/local_history_ui" }
 lsp = { path = "crates/lsp" }
 lsp_command_selector = { path = "crates/lsp_command_selector" }
 lsp_locations = { path = "crates/lsp_locations" }

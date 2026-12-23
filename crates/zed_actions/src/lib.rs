@@ -378,6 +378,26 @@ pub mod git {
     );
 }
 
+pub mod local_history {
+    use gpui::actions;
+
+    actions!(
+        local_history,
+        [
+            /// Shows the Local History of the current file or the selected folder.
+            ShowHistory,
+            /// Shows how the selected lines changed in the Local History of the file.
+            ShowHistoryForSelection,
+            /// Names the current state of every file of the project in Local History.
+            PutLabel,
+            /// Shows the latest changes in the Local History of the project.
+            RecentChanges,
+            /// Deletes the Local History of the project.
+            ClearHistory
+        ]
+    );
+}
+
 pub mod toast {
     use gpui::actions;
 

@@ -87,6 +87,7 @@ use workspace::{
 };
 use worktree::CreatedEntry;
 use zed_actions::{
+    local_history,
     project_panel::{Toggle, ToggleFocus},
     workspace::OpenWithSystem,
 };
@@ -1308,6 +1309,11 @@ impl ProjectPanel {
                             "Copy Relative Path",
                             Box::new(zed_actions::workspace::CopyRelativePath),
                         )
+                        .separator()
+                        .submenu("Local History", |menu, _, _| {
+                            menu.action("Show History", Box::new(local_history::ShowHistory))
+                                .action("Put Label…", Box::new(local_history::PutLabel))
+                        })
                         .when(has_git_repo, |menu| {
                             menu.separator()
                                 .when(!is_dir && self.has_git_changes(entry_id), |menu| {

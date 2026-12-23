@@ -155,6 +155,7 @@
       "shift-f10": "task::Spawn",
       "ctrl-f5": "task::Rerun",
       "ctrl-e": "recent_files::Toggle",
+      "alt-shift-c": "local_history::RecentChanges",
       "ctrl-k": "git_panel::FocusEditor",
       "ctrl-shift-n": "search_everywhere::ToggleFiles",
       "ctrl-alt-n": "search_everywhere::ToggleFiles",

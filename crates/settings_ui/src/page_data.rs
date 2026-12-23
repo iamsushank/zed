@@ -569,6 +569,100 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    fn local_history_section() -> [SettingsPageItem; 5] {
+        [
+            SettingsPageItem::SectionHeader("Local History"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep Local History",
+                description: "Keep copies of changed files on this computer. Turning this off keeps the copies made so far.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.enabled"),
+                    pick: |settings_content| {
+                        settings_content.local_history.as_ref()?.enabled.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .local_history
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep local history for",
+                description: "How many working days of history to keep (1-365). Only days on which files changed count.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.working_days"),
+                    pick: |settings_content| {
+                        settings_content
+                            .local_history
+                            .as_ref()?
+                            .working_days
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .local_history
+                            .get_or_insert_default()
+                            .working_days = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum local history size per project",
+                description: "The most space the history of one project may take on disk, in MB (16-16384). The oldest copies are removed first.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.max_project_size_mb"),
+                    pick: |settings_content| {
+                        settings_content
+                            .local_history
+                            .as_ref()?
+                            .max_project_size_mb
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .local_history
+                            .get_or_insert_default()
+                            .max_project_size_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum local history size for all projects",
+                description: "The most space the history of all projects together may take on disk, in MB (16-1048576).",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.max_total_size_mb"),
+                    pick: |settings_content| {
+                        settings_content
+                            .local_history
+                            .as_ref()?
+                            .max_total_size_mb
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .local_history
+                            .get_or_insert_default()
+                            .max_total_size_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn extensions_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Extensions"),
@@ -599,6 +693,7 @@ fn general_page(cx: &App) -> SettingsPage {
             scoped_settings_section(),
             privacy_section(),
             auto_update_section(),
+            local_history_section(),
             extensions_section(),
         )
         .into(),

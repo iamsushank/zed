@@ -168,6 +168,7 @@
       "shift-f10": "task::Spawn",
       "cmd-f5": "task::Rerun",
       "cmd-e": "recent_files::Toggle",
+      "alt-shift-c": "local_history::RecentChanges",
       "cmd-k": "git_panel::FocusEditor",
       "cmd-t": "git::Pull",
       "cmd-shift-o": "search_everywhere::ToggleFiles",

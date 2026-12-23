@@ -156,6 +156,8 @@ languages = { workspace = true, features = ["load-grammars"] }
 line_ending_selector.workspace = true
 live_templates.workspace = true
 lsp_command_selector.workspace = true
+local_history.workspace = true
+local_history_ui.workspace = true
 log.workspace = true
 lsp_locations.workspace = true
 managed_resources.workspace = true

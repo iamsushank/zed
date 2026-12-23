@@ -16,6 +16,7 @@ use std::ops::Range;
 use text::PointUtf16;
 use workspace::OpenInTerminal;
 use zed_actions::agent::AddSelectionToThread;
+use zed_actions::local_history;
 use zed_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
@@ -228,6 +229,12 @@ pub fn deploy_context_menu(
             cx,
         );
 
+        let has_local_history = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| buffer.read(cx).file().is_some());
+
         let can_update_tag = editor.can_update_tag_with_emmet(cx);
 
         let is_markdown = editor
@@ -349,6 +356,18 @@ pub fn deploy_context_menu(
                         "Copy Permalink to Line",
                         Box::new(CopyPermalinkToLine),
                     )
+                })
+                .when(has_local_history, |builder| {
+                    builder.submenu("Local History", move |menu, _, _| {
+                        menu.action("Show History", Box::new(local_history::ShowHistory))
+                            .when(has_selections, |menu| {
+                                menu.action(
+                                    "Show History for Selection",
+                                    Box::new(local_history::ShowHistoryForSelection),
+                                )
+                            })
+                            .action("Put Label…", Box::new(local_history::PutLabel))
+                    })
                 })
                 .separator()
                 .action(

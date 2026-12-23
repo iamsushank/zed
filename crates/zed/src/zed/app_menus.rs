@@ -4,7 +4,7 @@ use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
 use settings::Settings;
 use terminal_view::terminal_panel;
-use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
+use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, local_history, project_panel};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     let mut view_items = vec![
@@ -61,6 +61,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("Test Results", test_runner::ToggleFocus),
         MenuItem::action("Notifications", notifications::ToggleFocus),
         MenuItem::action("Diagnostics", diagnostics::Deploy),
+        MenuItem::separator(),
+        MenuItem::action("Recent Changes", local_history::RecentChanges),
         MenuItem::separator(),
     ]);
 
@@ -291,6 +293,14 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 "Update Tag with Emmet",
                 editor::actions::UpdateTagWithEmmet,
             )],
+        },
+        Menu {
+            name: "Git".into(),
+            disabled: false,
+            items: vec![MenuItem::submenu(Menu::new("Current File").items([
+                MenuItem::action("Local History", local_history::ShowHistory),
+                MenuItem::action("Put Label…", local_history::PutLabel),
+            ]))],
         },
         Menu {
             name: "Run".into(),

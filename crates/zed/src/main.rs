@@ -736,6 +736,8 @@ fn main() {
         search_everywhere::init(cx);
         run_anything::init(cx);
         recent_files::init(cx);
+        local_history::init(local_history::default_store_dir(), cx);
+        local_history_ui::init(cx);
         run_configurations::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
