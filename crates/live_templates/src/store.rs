@@ -13,7 +13,12 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{builtins::builtin_templates, index::TemplateIndex, model::LiveTemplate};
+use crate::{
+    builtins::builtin_templates,
+    index::TemplateIndex,
+    model::LiveTemplate,
+    postfix::{PostfixIndex, PostfixSettings, PostfixTemplate, builtin_postfix_templates},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +39,8 @@ pub struct LiveTemplateFile {
     pub templates: IndexMap<String, LiveTemplate>,
     /// Ids of removed built-in templates.
     pub deleted: Vec<String>,
+    #[serde(skip_serializing_if = "PostfixSettings::is_default")]
+    pub postfix: PostfixSettings,
     /// Fields this version does not know, kept so that saving does not drop them.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -46,6 +53,7 @@ impl Default for LiveTemplateFile {
             show_in_completion: true,
             templates: IndexMap::default(),
             deleted: Vec::new(),
+            postfix: PostfixSettings::default(),
             other: serde_json::Map::new(),
         }
     }
@@ -55,7 +63,7 @@ struct GlobalLiveTemplateStore(Entity<LiveTemplateStore>);
 
 impl Global for GlobalLiveTemplateStore {}
 
-/// The live templates: the built-in ones with the user's changes applied. Observers are notified
+/// The live templates and the postfix templates: the built-in ones with the user's changes applied. Observers are notified
 /// when the templates, the options or the load error change.
 pub struct LiveTemplateStore {
     fs: Arc<dyn Fs>,
@@ -65,6 +73,8 @@ pub struct LiveTemplateStore {
     templates: Vec<Arc<LiveTemplate>>,
     by_id: HashMap<String, Arc<LiveTemplate>>,
     index: Arc<TemplateIndex>,
+    postfix_builtins: Vec<Arc<PostfixTemplate>>,
+    postfix_index: Arc<PostfixIndex>,
     load_error: Option<SharedString>,
     /// Held from reading the file until its contents are applied, so that changes made at the same
     /// time are not lost and an older version of the file never replaces a newer one.
@@ -101,6 +111,11 @@ impl LiveTemplateStore {
             templates: Vec::new(),
             by_id: HashMap::default(),
             index: Arc::default(),
+            postfix_builtins: builtin_postfix_templates()
+                .into_iter()
+                .map(Arc::new)
+                .collect(),
+            postfix_index: Arc::default(),
             load_error: None,
             file_access: Arc::default(),
             _watch_file: watch_file,
@@ -190,6 +205,10 @@ impl LiveTemplateStore {
             .map(|template| (template.id.clone(), template.clone()))
             .collect();
         self.index = Arc::new(TemplateIndex::new(&self.templates));
+        self.postfix_index = Arc::new(PostfixIndex::new(
+            &self.postfix_builtins,
+            &self.file.postfix,
+        ));
     }
 
     pub fn path(&self) -> &Path {
@@ -339,6 +358,77 @@ impl LiveTemplateStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         self.change_file(cx, move |file| file.show_in_completion = show_in_completion)
+    }
+
+    pub fn postfix_settings(&self) -> &PostfixSettings {
+        &self.file.postfix
+    }
+
+    pub fn postfix_index(&self) -> &Arc<PostfixIndex> {
+        &self.postfix_index
+    }
+
+    /// Every postfix template of a group, including disabled ones, the built-in ones first.
+    pub fn postfix_templates(&self, group: &str) -> Vec<PostfixTemplate> {
+        let added = self.file.postfix.templates.iter().map(|(id, template)| {
+            let mut template = template.clone();
+            template.id = id.clone();
+            template
+        });
+        self.postfix_builtins
+            .iter()
+            .map(|template| template.as_ref().clone())
+            .chain(added)
+            .filter(|template| template.group == group)
+            .collect()
+    }
+
+    pub fn change_postfix_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut PostfixSettings) + Send + 'static,
+    ) -> Task<Result<()>> {
+        self.change_file(cx, move |file| change(&mut file.postfix))
+    }
+
+    pub fn new_postfix_template_id(group: &str) -> String {
+        format!("custom.{group}.{}", uuid::Uuid::new_v4())
+    }
+
+    /// Adds a postfix template, or replaces the added one with the same id.
+    pub fn save_postfix_template(
+        &mut self,
+        template: PostfixTemplate,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.change_postfix_settings(cx, move |settings| {
+            settings.templates.insert(template.id.clone(), template);
+        })
+    }
+
+    pub fn remove_postfix_template(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.change_postfix_settings(cx, move |settings| {
+            settings.templates.shift_remove(&id);
+            settings.disabled.retain(|disabled| *disabled != id);
+        })
+    }
+
+    pub fn set_postfix_template_enabled(
+        &mut self,
+        id: String,
+        is_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.change_postfix_settings(cx, move |settings| {
+            settings.disabled.retain(|disabled| *disabled != id);
+            if !is_enabled {
+                settings.disabled.push(id);
+            }
+        })
     }
 
     /// Changes the file as it is on disk now. Fails without writing when it cannot be read, since
@@ -601,5 +691,92 @@ mod tests {
             assert_eq!(store.file.expansion_key, reloaded.expansion_key);
             assert!(store.file.deleted.is_empty());
         });
+    }
+
+    #[gpui::test]
+    async fn test_postfix_templates_are_saved(cx: &mut TestAppContext) {
+        let (fs, store) = store(
+            Some(r#"{"postfix": {"show_in_completion": false, "future": 1}}"#),
+            cx,
+        )
+        .await;
+        let ids = |cx: &TestAppContext| {
+            store.read_with(cx, |store, _| {
+                store
+                    .postfix_index()
+                    .templates("rust")
+                    .iter()
+                    .filter(|template| template.key == "if")
+                    .map(|template| template.id.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        store.read_with(cx, |store, _| {
+            let settings = store.postfix_settings();
+            assert!(settings.enabled && settings.expand_with_tab);
+            assert!(!settings.show_in_completion);
+        });
+        assert_eq!(ids(cx), ["rust.if"]);
+
+        let template = PostfixTemplate {
+            id: "mine".into(),
+            group: "rust".into(),
+            key: "if".into(),
+            body: "when($EXPR$)".into(),
+            ..PostfixTemplate::default()
+        };
+        store
+            .update(cx, |store, cx| store.save_postfix_template(template, cx))
+            .await
+            .unwrap();
+        store
+            .update(cx, |store, cx| {
+                store.set_postfix_template_enabled("rust.if".into(), false, cx)
+            })
+            .await
+            .unwrap();
+        assert_eq!(ids(cx), ["mine"]);
+        let text = fs.load(Path::new(PATH)).await.unwrap();
+        let saved: LiveTemplateFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved.postfix.other.get("future"), Some(&json!(1)));
+        assert_eq!(saved.postfix.templates["mine"].body, "when($EXPR$)");
+        store.read_with(cx, |store, _| {
+            let templates = store.postfix_templates("rust");
+            assert_eq!(templates.last().map(|template| &*template.id), Some("mine"));
+            assert!(templates.iter().any(|template| template.id == "rust.if"));
+        });
+
+        write(&fs, r#"{"postfix": {"enabled": "yes"}}"#, cx).await;
+        store.read_with(cx, |store, _| assert!(store.load_error().is_some()));
+        assert_eq!(ids(cx), ["mine"]);
+
+        write(&fs, &text, cx).await;
+        for id in ["mine", "rust.if"] {
+            store
+                .update(cx, |store, cx| {
+                    store.set_postfix_template_enabled(id.into(), id == "rust.if", cx)
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(ids(cx), ["rust.if"]);
+        store
+            .update(cx, |store, cx| {
+                store.remove_postfix_template("mine".into(), cx)
+            })
+            .await
+            .unwrap();
+        store.read_with(cx, |store, _| {
+            assert!(store.postfix_settings().templates.is_empty());
+            assert!(store.postfix_settings().disabled.is_empty());
+        });
+
+        // The file has no section for what was never changed.
+        write(&fs, "{}", cx).await;
+        store
+            .update(cx, |store, cx| store.set_show_in_completion(false, cx))
+            .await
+            .unwrap();
+        assert!(!fs.load(Path::new(PATH)).await.unwrap().contains("postfix"));
     }
 }
