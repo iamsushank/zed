@@ -807,6 +807,17 @@ impl TerminalPanel {
             .collect()
     }
 
+    /// Whether some pane of this panel has `terminal` as its active tab. The panel itself may
+    /// still be hidden.
+    pub fn shows_terminal(&self, terminal: &Entity<Terminal>, cx: &App) -> bool {
+        self.center.panes().into_iter().any(|pane| {
+            pane.read(cx)
+                .active_item()
+                .and_then(|item| item.act_as::<TerminalView>(cx))
+                .is_some_and(|view| view.read(cx).terminal() == terminal)
+        })
+    }
+
     /// Activates the pane item showing `target`. Returns `Some(true)` if the terminal lives in
     /// the bottom terminal dock, `Some(false)` if it lives in a center workspace pane, or `None`
     /// if no pane contains it.
@@ -1195,6 +1206,8 @@ impl TerminalPanel {
             terminal_to_replace.update_in(cx, |terminal_to_replace, window, cx| {
                 terminal_to_replace.set_terminal(new_terminal.clone(), window, cx);
             })?;
+            // The tab keeps its view, so nothing else tells observers that its terminal changed.
+            terminal_panel.update(cx, |_, cx| cx.notify())?;
 
             let reveal_target = terminal_panel.update(cx, |panel, _| {
                 if panel.center.panes().iter().any(|p| **p == task_pane) {

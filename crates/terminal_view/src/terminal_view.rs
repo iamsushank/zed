@@ -126,6 +126,7 @@ pub struct TerminalView {
     background_corner_radii: Option<Corners<Rems>>,
     content_top_padding: Rems,
     read_only: bool,
+    is_secondary_view: bool,
     // Explicit override for whether workspace-specific context menu actions are shown.
     // When `None`, visibility is derived from `mode` (hidden for embedded terminals).
     show_workspace_actions: Option<bool>,
@@ -269,6 +270,7 @@ impl TerminalView {
             background_corner_radii: None,
             content_top_padding: Rems::ZERO,
             read_only: false,
+            is_secondary_view: false,
             show_workspace_actions: None,
             workspace_id,
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
@@ -334,6 +336,15 @@ impl TerminalView {
     /// or local navigation.
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Marks an extra view of a terminal that a pane already hosts. Both views receive every
+    /// terminal event, so what must happen once per terminal (opening a clicked link, ringing
+    /// the system bell) is left to the hosting view. Actions on terminal tabs are hidden.
+    pub fn as_secondary_view(mut self) -> Self {
+        self.is_secondary_view = true;
+        self.show_workspace_actions = Some(false);
         self
     }
 
@@ -433,6 +444,10 @@ impl TerminalView {
 
     pub(crate) fn terminal_bounds(&self, cx: &App) -> TerminalBounds {
         self.terminal.read(cx).last_content().terminal_bounds
+    }
+
+    pub fn is_secondary_view(&self) -> bool {
+        self.is_secondary_view
     }
 
     pub fn entity(&self) -> &Entity<Terminal> {
@@ -1175,7 +1190,9 @@ fn subscribe_for_terminal_events(
 
                 Event::Bell => {
                     terminal_view.has_bell = true;
-                    if let TerminalBell::System = TerminalSettings::get_global(cx).bell {
+                    if !terminal_view.is_secondary_view
+                        && let TerminalBell::System = TerminalSettings::get_global(cx).bell
+                    {
                         window.play_system_bell();
                     }
                     cx.emit(Event::Wakeup);
@@ -1248,6 +1265,8 @@ fn subscribe_for_terminal_events(
                         }
                     }
                 }
+
+                Event::Open(_) if terminal_view.is_secondary_view => {}
 
                 Event::Open(maybe_navigation_target) => match maybe_navigation_target {
                     MaybeNavigationTarget::Url(url) => cx.open_url(url),
@@ -3059,6 +3078,60 @@ mod tests {
             )
             .unwrap(),
         );
+    }
+
+    #[gpui::test]
+    async fn test_secondary_view_leaves_opening_links_to_the_hosting_view(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let terminal = cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                CursorShape::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let new_view = |secondary: bool, cx: &mut TestAppContext| {
+            window_handle
+                .update(cx, |_, window, cx| {
+                    cx.new(|cx| {
+                        let view = TerminalView::new(
+                            terminal.clone(),
+                            workspace.downgrade(),
+                            None,
+                            project.downgrade(),
+                            window,
+                            cx,
+                        );
+                        if secondary {
+                            view.as_secondary_view()
+                        } else {
+                            view
+                        }
+                    })
+                })
+                .expect("window")
+        };
+        let open_link = |cx: &mut TestAppContext| {
+            terminal.update(cx, |_, cx| {
+                cx.emit(Event::Open(MaybeNavigationTarget::Url(
+                    "https://example.com/".to_string(),
+                )));
+            });
+            cx.run_until_parked();
+        };
+
+        let secondary_view = new_view(true, cx);
+        open_link(cx);
+        assert_eq!(cx.opened_url(), None);
+
+        let hosting_view = new_view(false, cx);
+        open_link(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/"));
+        drop((secondary_view, hosting_view));
     }
 
     pub(super) fn add_display_only_terminal(
