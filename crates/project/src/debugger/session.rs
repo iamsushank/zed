@@ -704,6 +704,7 @@ pub struct Session {
     output: VecDeque<dap::OutputEvent>,
     watchers: HashMap<SharedString, Watcher>,
     is_session_terminated: bool,
+    stop_requested: bool,
     last_stop_reason: Option<dap::StoppedEventReason>,
     requests: TypeIdHashMap<HashMap<RequestSlot, Shared<Task<Option<()>>>>>,
     pub(crate) breakpoint_store: Entity<BreakpointStore>,
@@ -887,6 +888,7 @@ impl Session {
                 background_tasks: Vec::default(),
                 restart_task: None,
                 is_session_terminated: false,
+                stop_requested: false,
                 last_stop_reason: None,
                 ignore_breakpoints: false,
                 breakpoint_store,
@@ -1094,6 +1096,24 @@ impl Session {
 
     pub fn is_terminated(&self) -> bool {
         self.is_session_terminated
+    }
+
+    /// Whether the user asked for this session to stop. A session that ended by itself, or was
+    /// shut down because it failed, was not.
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested
+    }
+
+    pub(super) fn request_stop(&mut self) {
+        if !self.is_session_terminated {
+            self.stop_requested = true;
+        }
+    }
+
+    /// Shuts the session down on the user's behalf.
+    pub fn stop(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.request_stop();
+        self.shutdown(cx)
     }
 
     pub fn console_output(&mut self, cx: &mut Context<Self>) -> mpsc::UnboundedSender<String> {
@@ -3040,6 +3060,16 @@ impl Session {
             .supports_terminate_threads_request
             .unwrap_or_default()
         {
+            // Ending only some of the threads leaves the session running.
+            let ends_every_thread = thread_ids.as_ref().is_none_or(|thread_ids| {
+                self.active_snapshot
+                    .threads
+                    .keys()
+                    .all(|thread_id| thread_ids.contains(thread_id))
+            });
+            if ends_every_thread {
+                self.request_stop();
+            }
             self.request(
                 TerminateThreadsCommand {
                     thread_ids: thread_ids.map(|ids| ids.into_iter().map(|id| id.0).collect()),
@@ -3049,7 +3079,7 @@ impl Session {
             )
             .detach();
         } else {
-            self.shutdown(cx).detach();
+            self.stop(cx).detach();
         }
     }
 

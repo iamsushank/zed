@@ -768,6 +768,9 @@ impl DapStore {
 
     pub fn shutdown_sessions(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let mut tasks = vec![];
+        for session in self.sessions.values() {
+            session.update(cx, |session, _| session.request_stop());
+        }
         for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
             tasks.push(self.shutdown_session(session_id, cx));
         }
@@ -795,11 +798,17 @@ impl DapStore {
             return Task::ready(Err(anyhow!("Could not find session: {:?}", session_id)));
         };
 
+        let stop_requested = session.read(cx).stop_requested();
         let shutdown_children = session
             .read(cx)
             .child_session_ids()
-            .iter()
-            .map(|session_id| self.remove_session(*session_id, reason, cx))
+            .into_iter()
+            .map(|session_id| {
+                if stop_requested && let Some(child) = self.session_by_id(session_id) {
+                    child.update(cx, |child, _| child.request_stop());
+                }
+                self.remove_session(session_id, reason, cx)
+            })
             .collect::<Vec<_>>();
 
         let shutdown_parent_task = if let Some(parent_session) = session
@@ -813,6 +822,9 @@ impl DapStore {
                 let keep_parent = reason == SessionEndReason::AdapterTerminated
                     && parent_session.quirks().keep_session_on_last_child_exit;
                 if parent_session.child_session_ids().is_empty() && !keep_parent {
+                    if stop_requested {
+                        parent_session.request_stop();
+                    }
                     Some(parent_session.session_id())
                 } else {
                     None

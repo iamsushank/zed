@@ -63,6 +63,7 @@ pub struct DebugSessionSummary {
     pub session_id: u64,
     pub label: SharedString,
     pub is_terminated: bool,
+    pub stop_requested: bool,
     pub is_stopped: bool,
 }
 
@@ -165,7 +166,9 @@ impl DebugPanel {
             .map(|debug_session| {
                 let session_id = u64::from(debug_session.read(cx).session_id(cx).0);
                 let running_state = debug_session.read(cx).running_state().clone();
-                let is_terminated = running_state.read(cx).session().read(cx).is_terminated();
+                let session = running_state.read(cx).session().read(cx);
+                let is_terminated = session.is_terminated();
+                let stop_requested = session.stop_requested();
                 let is_stopped = running_state
                     .read(cx)
                     .thread_status(cx)
@@ -177,6 +180,7 @@ impl DebugPanel {
                     session_id,
                     label,
                     is_terminated,
+                    stop_requested,
                     is_stopped,
                 }
             })
@@ -214,7 +218,7 @@ impl DebugPanel {
         running_state.update(cx, |running_state, cx| {
             if running_state.session().read(cx).is_building() {
                 running_state.session().update(cx, |session, cx| {
-                    session.shutdown(cx).detach();
+                    session.stop(cx).detach();
                 });
             } else {
                 running_state.stop_thread(cx);
@@ -1015,7 +1019,7 @@ impl DebugPanel {
                                     |this, _, _window, cx| {
                                         if this.session().read(cx).is_building() {
                                             this.session().update(cx, |session, cx| {
-                                                session.shutdown(cx).detach()
+                                                session.stop(cx).detach()
                                             });
                                         } else {
                                             this.stop_thread(cx);
