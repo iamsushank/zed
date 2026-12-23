@@ -964,6 +964,7 @@ impl TerminalMode {
                 status: TaskStatus::Running,
                 completion_rx,
                 spawned_task,
+                stop_requested: false,
             },
             completion_tx,
         })
@@ -1597,6 +1598,15 @@ pub struct TaskState {
     /// sender that reports this task's completion.
     completion_rx: Receiver<Option<ExitStatus>>,
     pub spawned_task: SpawnInTerminal,
+    stop_requested: bool,
+}
+
+impl TaskState {
+    /// Whether the running task was asked to stop, which tells a user stop apart from the
+    /// process ending by itself.
+    pub fn stop_requested(&self) -> bool {
+        self.stop_requested
+    }
 }
 
 /// A status of the current terminal tab's task.
@@ -3129,9 +3139,10 @@ impl Terminal {
     }
 
     pub fn kill_active_task(&mut self) {
-        if let Some(task) = self.task()
+        if let Some(task) = &mut self.task
             && task.status == TaskStatus::Running
         {
+            task.stop_requested = true;
             match &self.terminal_type {
                 TerminalType::Pty { info, .. } => {
                     // First kill the foreground process group (the command running in the shell)
@@ -6262,6 +6273,7 @@ mod tests {
         // Kill the active task
         terminal.update(cx, |term, _cx| {
             term.kill_active_task();
+            assert!(term.task().is_some_and(|task| task.stop_requested()));
         });
 
         // The exit status should indicate the process was killed (not a clean exit)
@@ -6297,6 +6309,7 @@ mod tests {
         // Now try to kill - should be a no-op since task already completed
         terminal.update(cx, |term, _cx| {
             term.kill_active_task();
+            assert!(term.task().is_some_and(|task| !task.stop_requested()));
         });
 
         // Content should still be there
