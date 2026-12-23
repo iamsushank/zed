@@ -1037,13 +1037,30 @@ impl ServicesPanel {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        let terminal = match kind {
+            SessionKind::Terminal { terminal_id } => self
+                .terminal_handles
+                .get(&terminal_id)
+                .and_then(WeakEntity::upgrade),
+            SessionKind::Debug { .. } | SessionKind::TestRun { .. } => None,
+        };
+        // Bringing another panel of this dock to the front deactivates this one, which GPUI
+        // refuses to do while this one is being updated.
+        window.defer(cx, move |window, cx| {
+            Self::reveal_session(&workspace, terminal, kind, window, cx);
+        });
+    }
+
+    fn reveal_session(
+        workspace: &Entity<Workspace>,
+        terminal: Option<Entity<Terminal>>,
+        kind: SessionKind,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         match kind {
-            SessionKind::Terminal { terminal_id } => {
-                let Some(terminal) = self
-                    .terminal_handles
-                    .get(&terminal_id)
-                    .and_then(WeakEntity::upgrade)
-                else {
+            SessionKind::Terminal { .. } => {
+                let Some(terminal) = terminal else {
                     return;
                 };
                 let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
@@ -2365,6 +2382,60 @@ mod tests {
             let search_bar = panel.output_search_bar.as_ref().expect("search bar");
             assert!(!search_bar.read(cx).is_dismissed());
         });
+
+        live.panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            live.viewed_terminal(cx),
+            None,
+            "Enter on the focused tree opens the session in the Terminal panel"
+        );
+        assert!(!live.panel.read_with(cx, |panel, _| panel.is_visible));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_opening_a_session_in_a_panel_of_the_same_dock(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+        let terminal = live
+            .spawn_task("server", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        live.test_runner_panel
+            .update_in(cx, |panel, window, cx| {
+                let task = SpawnInTerminal {
+                    label: "tests".to_string(),
+                    command: Some("true".to_string()),
+                    cwd: Some(live.directory.path().to_path_buf()),
+                    ..Default::default()
+                };
+                panel.start_task(task, TestFramework::Cargo, window, cx)
+            })
+            .detach();
+        cx.run_until_parked();
+
+        for session_id in [terminal_session_id(&terminal), "test:1".to_string()] {
+            live.open_services(cx);
+            live.wait_for_status(
+                &session_id,
+                if session_id == "test:1" {
+                    ServiceStatus::Finished
+                } else {
+                    ServiceStatus::Running
+                },
+                cx,
+            );
+            live.panel.update_in(cx, |panel, window, cx| {
+                panel.select_key(Some(ServiceNodeKey::Session { id: session_id }), cx);
+                panel.activate_selected(window, cx);
+            });
+            cx.run_until_parked();
+            assert!(!live.panel.read_with(cx, |panel, _| panel.is_visible));
+        }
     }
 
     #[cfg(unix)]
@@ -2538,6 +2609,13 @@ mod tests {
                 .iter()
                 .all(|summary| summary.is_terminated)
         );
+
+        live.panel.update_in(cx, |panel, window, cx| {
+            panel.select_key(Some(ServiceNodeKey::Session { id: stopped_id }), cx);
+            panel.activate_selected(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!live.panel.read_with(cx, |panel, _| panel.is_visible));
     }
 
     #[cfg(unix)]
