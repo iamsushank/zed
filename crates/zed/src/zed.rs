@@ -55,6 +55,7 @@ use language::Capability;
 use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
 use language_tools::lsp_log_view::LspLogToolbarItemView;
+use live_templates::LiveTemplateStore;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use migrate::{MigrationBanner, MigrationEvent, MigrationNotification, MigrationType};
 use migrator::migrate_keymap;
@@ -2178,6 +2179,31 @@ pub fn watch_user_agents_md(fs: Arc<dyn fs::Fs>, cx: &mut App) {
             });
         }
     });
+}
+
+pub fn init_live_templates(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+    let notification_id = NotificationId::Named("invalid-live-templates-file".into());
+
+    live_templates::init(fs, cx);
+    let Some(store) = LiveTemplateStore::try_global(cx) else {
+        return;
+    };
+    let mut shown_error = None;
+    cx.observe(&store, move |store, cx| {
+        let error = store.read(cx).load_error().cloned();
+        if error == shown_error {
+            return;
+        }
+        shown_error = error.clone();
+        match error {
+            None => dismiss_app_notification(&notification_id, cx),
+            Some(error) => show_app_notification(notification_id.clone(), cx, move |cx| {
+                let message = format!("{error}\nLive templates stay as they were.");
+                cx.new(|cx| MessageNotification::new(message, cx))
+            }),
+        }
+    })
+    .detach();
 }
 
 pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
@@ -7047,6 +7073,39 @@ mod tests {
             shown_notifications, 0,
             "fixing the global tasks file should dismiss the notification"
         );
+    }
+
+    #[gpui::test]
+    async fn test_invalid_live_templates_file_shows_notification(cx: &mut gpui::TestAppContext) {
+        let app_state = init_test(cx);
+        let path = paths::config_dir().join("live_templates.json");
+        let fs = app_state.fs.clone();
+        fs.create_dir(paths::config_dir()).await.unwrap();
+        fs.atomic_write(path.clone(), "{ invalid".into())
+            .await
+            .unwrap();
+        cx.update(|cx| init_live_templates(fs.clone(), cx));
+
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let notification_id = NotificationId::Named("invalid-live-templates-file".into());
+        let is_shown = |cx: &gpui::TestAppContext| {
+            workspace.read_with(cx, |workspace, _| {
+                workspace.notification_ids().contains(&notification_id)
+            })
+        };
+        assert!(is_shown(cx));
+
+        for (text, shown) in [("{}", false), ("[]", true)] {
+            fs.atomic_write(path.clone(), text.into()).await.unwrap();
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            assert_eq!(is_shown(cx), shown, "{text}");
+        }
     }
 
     #[gpui::test]

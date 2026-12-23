@@ -10349,10 +10349,16 @@ dependencies = [
  "anyhow",
  "chrono",
  "collections",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "log",
+ "paths",
  "regex",
  "serde",
  "serde_json",
  "snippet",
+ "uuid",
 ]
 
 [[package]]
@@ -23579,6 +23585,7 @@ dependencies = [
  "language_tools",
  "languages",
  "line_ending_selector",
+ "live_templates",
  "log",
  "lsp_command_selector",
  "lsp_locations",
