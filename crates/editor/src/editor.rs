@@ -83,6 +83,7 @@ mod navigation;
 mod rewrap;
 mod selection;
 mod surround_with;
+mod template_chooser;
 
 pub(crate) use actions::*;
 pub use clipboard::ClipboardSelection;

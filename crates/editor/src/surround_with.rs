@@ -2,14 +2,15 @@ use ::live_templates::{
     LiveTemplate, LiveTemplateStore, SurroundSelection, SurroundedText, assign_mnemonics,
     surrounders_for,
 };
-use gpui::{DismissEvent, KeyDownEvent, ScrollHandle};
-use ui::{ListItem, ListSubHeader, prelude::*};
-use workspace::ModalView;
+use ui::prelude::*;
 
 use super::{
     live_templates::{editable_buffer_at, retain_applicable, template_language_at},
+    template_chooser::{ChooserEntry, TemplateChooser},
     *,
 };
+
+type SurroundWithModal = TemplateChooser;
 
 /// What Surround With wraps.
 struct SurroundTarget {
@@ -19,13 +20,6 @@ struct SurroundTarget {
     /// Indentation of the first line.
     indentation: String,
     selection: SurroundSelection,
-}
-
-struct SurroundEntry {
-    label: SharedString,
-    description: Option<SharedString>,
-    key: Option<char>,
-    template: Arc<LiveTemplate>,
 }
 
 fn surround_target(
@@ -168,20 +162,22 @@ impl Editor {
         let start = target.range.start.to_offset(&snapshot);
         retain_applicable(&mut templates, &snapshot, &language, start, start);
 
-        let mut entries = surrounders_for(&language, target.selection)
-            .map(|surrounder| SurroundEntry {
-                label: surrounder.description.into(),
-                description: None,
-                key: None,
-                template: Arc::new(surrounder.template()),
-            })
-            .collect::<Vec<_>>();
+        let (mut entries, mut choices): (Vec<_>, Vec<_>) =
+            surrounders_for(&language, target.selection)
+                .map(|surrounder| {
+                    let entry = ChooserEntry {
+                        label: surrounder.description.into(),
+                        description: None,
+                        key: None,
+                    };
+                    (entry, Arc::new(surrounder.template()))
+                })
+                .unzip();
         let surrounder_count = entries.len();
-        entries.extend(templates.iter().map(|template| SurroundEntry {
+        entries.extend(templates.iter().map(|template| ChooserEntry {
             label: template.abbreviation.clone().into(),
             description: Some(template.description.clone().into()),
             key: None,
-            template: template.clone(),
         }));
         let mnemonics = assign_mnemonics(
             surrounder_count,
@@ -192,13 +188,31 @@ impl Editor {
         for (entry, mnemonic) in entries.iter_mut().zip(mnemonics) {
             entry.key = mnemonic.map(|mnemonic| mnemonic.key.to_ascii_uppercase());
         }
+        choices.extend(templates);
 
         self.hide_context_menu(window, cx);
         let editor = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| {
                 workspace.toggle_modal(window, cx, |_, cx| {
-                    SurroundWithModal::new(entries, surrounder_count, target, editor, cx)
+                    SurroundWithModal::new(
+                        "Surround With",
+                        "Nothing to surround with here",
+                        entries,
+                        Some((surrounder_count, "Live templates")),
+                        move |index, window, cx| {
+                            let Some(template) = choices.get(index) else {
+                                return;
+                            };
+                            editor
+                                .update(cx, |editor, cx| {
+                                    editor.surround_target_with(template, &target, window, cx)
+                                })
+                                .flatten()
+                                .log_err();
+                        },
+                        cx,
+                    )
                 });
             });
         });
@@ -223,215 +237,6 @@ impl Editor {
             indentation: &target.indentation,
         };
         self.expand_live_template(template, vec![range], Some(surrounded), window, cx)
-    }
-}
-
-pub struct SurroundWithModal {
-    entries: Vec<SurroundEntry>,
-    /// The entries after these are live templates.
-    surrounder_count: usize,
-    selected_index: usize,
-    target: SurroundTarget,
-    editor: WeakEntity<Editor>,
-    focus_handle: FocusHandle,
-    scroll_handle: ScrollHandle,
-}
-
-impl SurroundWithModal {
-    fn new(
-        entries: Vec<SurroundEntry>,
-        surrounder_count: usize,
-        target: SurroundTarget,
-        editor: WeakEntity<Editor>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self {
-            entries,
-            surrounder_count,
-            selected_index: 0,
-            target,
-            editor,
-            focus_handle: cx.focus_handle(),
-            scroll_handle: ScrollHandle::new(),
-        }
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.surround(self.selected_index, window, cx);
-    }
-
-    fn select_next(&mut self, _: &menu::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        let next = self.selected_index + 1;
-        self.select(if next < self.entries.len() { next } else { 0 }, cx);
-    }
-
-    fn select_previous(
-        &mut self,
-        _: &menu::SelectPrevious,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let previous = self
-            .selected_index
-            .checked_sub(1)
-            .unwrap_or_else(|| self.entries.len().saturating_sub(1));
-        self.select(previous, cx);
-    }
-
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected_index = index;
-        let has_header = index >= self.surrounder_count;
-        self.scroll_handle
-            .scroll_to_item(index + usize::from(has_header));
-        cx.notify();
-    }
-
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
-            return;
-        }
-        let mut characters = event.keystroke.key.chars();
-        let (Some(key), None) = (characters.next(), characters.next()) else {
-            return;
-        };
-        let key = key.to_ascii_uppercase();
-        if let Some(index) = self.entries.iter().position(|entry| entry.key == Some(key)) {
-            cx.stop_propagation();
-            self.surround(index, window, cx);
-        }
-    }
-
-    fn surround(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-        let Some(entry) = self.entries.get(index) else {
-            return;
-        };
-        self.editor
-            .update(cx, |editor, cx| {
-                editor.surround_target_with(&entry.template, &self.target, window, cx)
-            })
-            .flatten()
-            .log_err();
-    }
-
-    fn render_entry(
-        &self,
-        index: usize,
-        entry: &SurroundEntry,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_selected = index == self.selected_index;
-        ListItem::new(index)
-            .inset(true)
-            .toggle_state(is_selected)
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div().w(px(14.)).flex_none().child(
-                            Label::new(entry.key.map(String::from).unwrap_or_default())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(
-                        Label::new(entry.label.clone())
-                            .flex_none()
-                            .color(if is_selected {
-                                Color::Accent
-                            } else {
-                                Color::Default
-                            }),
-                    )
-                    .when_some(entry.description.clone(), |this, description| {
-                        this.child(
-                            h_flex().flex_1().min_w_0().justify_end().child(
-                                Label::new(description)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                        )
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.surround(index, window, cx);
-            }))
-    }
-}
-
-impl EventEmitter<DismissEvent> for SurroundWithModal {}
-impl ModalView for SurroundWithModal {}
-
-impl Focusable for SurroundWithModal {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for SurroundWithModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border_color = cx.theme().colors().border_variant;
-        let mut rows = Vec::with_capacity(self.entries.len() + 1);
-        for (index, entry) in self.entries.iter().enumerate() {
-            if index == self.surrounder_count {
-                rows.push(
-                    ListSubHeader::new("Live templates")
-                        .inset(true)
-                        .into_any_element(),
-                );
-            }
-            rows.push(self.render_entry(index, entry, cx).into_any_element());
-        }
-        if rows.is_empty() {
-            rows.push(
-                div()
-                    .px_3()
-                    .py_1()
-                    .child(Label::new("Nothing to surround with here").color(Color::Muted))
-                    .into_any_element(),
-            );
-        }
-
-        v_flex()
-            .key_context("SurroundWithModal")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::select_next))
-            .on_key_down(cx.listener(Self::on_key_down))
-            .elevation_2(cx)
-            .w(rems(26.))
-            .overflow_hidden()
-            .child(
-                h_flex()
-                    .h(px(30.))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(border_color)
-                    .child(
-                        Label::new("Surround With")
-                            .size(LabelSize::Small)
-                            .weight(FontWeight::SEMIBOLD),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("surround-with-entries")
-                    .max_h(rems(24.))
-                    .py_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .children(rows),
-            )
     }
 }
 
