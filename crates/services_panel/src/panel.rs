@@ -60,6 +60,7 @@ actions!(
 const SERVICES_PANEL_KEY: &str = "ServicesPanel";
 const DEFAULT_PANEL_HEIGHT: f32 = 240.;
 const TREE_PANEL_WIDTH: f32 = 280.;
+const TREE_INDENT_STEP: f32 = 12.;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
@@ -1338,6 +1339,16 @@ impl ServicesPanel {
             )
     }
 
+    // `ListItem::indent_level` adds a margin to a full-width row, which pushes the row's right
+    // edge, and anything aligned there, out of the tree by the width of the indent.
+    fn indent_row(indent: usize, item: ListItem) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .pl(px(indent as f32 * TREE_INDENT_STEP))
+            .child(item)
+            .into_any_element()
+    }
+
     fn render_type_row(
         &self,
         group: &ServiceTypeGroup,
@@ -1357,10 +1368,9 @@ impl ServicesPanel {
             (group.running_count > 0).then(|| format!("{} running", group.running_count));
         let key_for_select = row.key.clone();
 
-        ListItem::new(("services-type", row_index))
+        let item = ListItem::new(("services-type", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .indent_level(row.indent)
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1387,9 +1397,12 @@ impl ServicesPanel {
                     .child(Label::new(group.label).truncate())
                     .when_some(running_detail, |this, detail| {
                         this.child(
-                            Label::new(detail)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().flex_none().child(
+                                Label::new(detail)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .single_line(),
+                            ),
                         )
                     }),
             )
@@ -1398,8 +1411,8 @@ impl ServicesPanel {
                 if event.click_count() == 2 {
                     this.toggle_type_expanded(config_type, cx);
                 }
-            }))
-            .into_any_element()
+            }));
+        Self::indent_row(row.indent, item)
     }
 
     fn render_config_row(
@@ -1432,10 +1445,9 @@ impl ServicesPanel {
             )
         };
 
-        ListItem::new(("services-config", row_index))
+        let item = ListItem::new(("services-config", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .indent_level(row.indent)
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1473,9 +1485,15 @@ impl ServicesPanel {
                             .truncate(),
                     )
                     .child(
-                        Label::new(status_label)
-                            .size(LabelSize::Small)
-                            .color(status_color),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| format!("services-row-status-{row_index}"))
+                            .child(
+                                Label::new(status_label)
+                                    .size(LabelSize::Small)
+                                    .color(status_color)
+                                    .single_line(),
+                            ),
                     ),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1488,8 +1506,8 @@ impl ServicesPanel {
                 move |this, event: &MouseDownEvent, window, cx| {
                     this.deploy_context_menu(key_for_menu.clone(), event.position, window, cx);
                 },
-            ))
-            .into_any_element()
+            ));
+        Self::indent_row(row.indent, item)
     }
 
     fn render_session_row(
@@ -1515,10 +1533,9 @@ impl ServicesPanel {
             SessionKind::TestRun { .. } => IconName::Check,
         };
 
-        ListItem::new(("services-session", row_index))
+        let item = ListItem::new(("services-session", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .indent_level(row.indent)
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1536,9 +1553,15 @@ impl ServicesPanel {
                             .truncate(),
                     )
                     .child(
-                        Label::new(status_label)
-                            .size(LabelSize::Small)
-                            .color(status_color),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| format!("services-row-status-{row_index}"))
+                            .child(
+                                Label::new(status_label)
+                                    .size(LabelSize::Small)
+                                    .color(status_color)
+                                    .single_line(),
+                            ),
                     ),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1551,8 +1574,8 @@ impl ServicesPanel {
                 move |this, event: &MouseDownEvent, window, cx| {
                     this.deploy_context_menu(key_for_menu.clone(), event.position, window, cx);
                 },
-            ))
-            .into_any_element()
+            ));
+        Self::indent_row(row.indent, item)
     }
 
     fn render_tree_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -1844,6 +1867,7 @@ impl Render for ServicesPanel {
                     .child(
                         v_flex()
                             .id("services-panel-tree")
+                            .debug_selector(|| "services-panel-tree".into())
                             .w(px(TREE_PANEL_WIDTH))
                             .flex_none()
                             .h_full()
@@ -2011,6 +2035,40 @@ mod tests {
 
         assert!(did_focus);
         assert!(panel.read_with(cx, |panel, _| panel.is_visible));
+    }
+
+    #[gpui::test]
+    async fn test_status_stays_inside_the_tree_beside_a_long_name(cx: &mut TestAppContext) {
+        let (workspace, _project, panel, window_handle) = create_panel_with_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle, cx);
+
+        let configuration = |id: &str, name: String| ServiceConfig {
+            id: id.to_string(),
+            name,
+            config_type: RunConfigurationType::Generic,
+            command: Some("echo".to_string()),
+            debuggable: false,
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<ServicesPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            let configurations = [
+                configuration("short", "a".to_string()),
+                configuration("long", "a very long configuration name ".repeat(8)),
+            ];
+            panel.group_by_type = true;
+            panel.tree = build_tree(&configurations, &[], &ServiceOrder::default());
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let tree = cx.debug_bounds("services-panel-tree").unwrap();
+        let short = cx.debug_bounds("services-row-status-1").unwrap();
+        let long = cx.debug_bounds("services-row-status-2").unwrap();
+        assert!(long.right() <= tree.right(), "{long:?} leaves {tree:?}");
+        assert_eq!(long.size.width, short.size.width);
     }
 
     #[gpui::test]
