@@ -76,6 +76,7 @@ mod config;
 mod cursor_animation;
 mod diagnostics;
 mod edit_prediction;
+mod emmet;
 mod input;
 mod live_templates;
 mod markdown_actions;
@@ -5449,6 +5450,7 @@ impl Editor {
         }
         if self.expand_postfix_template_at_caret(window, cx)
             || self.expand_live_template_at_carets(window, cx)
+            || self.expand_emmet_abbreviation_at_caret(window, cx)
         {
             return;
         }

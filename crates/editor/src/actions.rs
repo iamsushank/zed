@@ -983,6 +983,8 @@ actions!(
         /// Removes the surrounding syntax node (for example brackets, or closures)
         /// from the current selections.
         UnwrapSyntaxNode,
+        /// Applies an Emmet abbreviation to the tag around the caret: its name, classes and attributes.
+        UpdateTagWithEmmet,
         /// Wraps selections in tag specified by language.
         WrapSelectionsInTag,
         /// Wraps selections in an expanded Emmet abbreviation.

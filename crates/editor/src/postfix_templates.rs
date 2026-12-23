@@ -409,6 +409,31 @@ impl Editor {
         (range.is_empty() && !is_within_word(snapshot, range.end)).then_some(range.end)
     }
 
+    /// Whether the text before `position` is the key of a postfix template that Tab expands, after a
+    /// dot. The template may not apply there.
+    pub(super) fn ends_with_postfix_key(
+        &self,
+        snapshot: &MultiBufferSnapshot,
+        position: MultiBufferOffset,
+        cx: &App,
+    ) -> bool {
+        let Some(store) = LiveTemplateStore::try_global(cx) else {
+            return false;
+        };
+        let store = store.read(cx);
+        store.postfix_settings().expand_with_tab
+            && key_before(snapshot, position)
+                .filter(|key| store.postfix_index().has_key(key))
+                .zip(template_language_at(snapshot, position))
+                .is_some_and(|(key, language)| {
+                    store
+                        .postfix_index()
+                        .templates(&language)
+                        .iter()
+                        .any(|template| template.key == key)
+                })
+    }
+
     /// Applies the postfix template whose key is before the caret. Returns whether there was one,
     /// so that the key can do something else otherwise.
     pub(super) fn expand_postfix_template_at_caret(

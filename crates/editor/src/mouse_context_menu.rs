@@ -5,7 +5,7 @@ use crate::{
     SelectionEffects, SelectionExt, ToDisplayPoint, ToggleCodeActions,
     actions::{
         DiffClipboardWithSelection, Fold, FoldAll, Format, FormatSelections, OrganizeImports,
-        ToggleGitBlameInline, UnfoldAll, UnfoldLines,
+        ToggleGitBlameInline, UnfoldAll, UnfoldLines, UpdateTagWithEmmet,
     },
     selections_collection::SelectionsCollection,
 };
@@ -228,6 +228,8 @@ pub fn deploy_context_menu(
             cx,
         );
 
+        let can_update_tag = editor.can_update_tag_with_emmet(cx);
+
         let is_markdown = editor
             .buffer()
             .read(cx)
@@ -308,6 +310,9 @@ pub fn deploy_context_menu(
                 .action("Reformat Code", Box::new(Format))
                 .when(format_selections, |cx| {
                     cx.action("Reformat Selection", Box::new(FormatSelections))
+                })
+                .when(can_update_tag, |builder| {
+                    builder.action("Update Tag with Emmet", Box::new(UpdateTagWithEmmet))
                 })
                 .when(!disable_ai && has_selections, |this| {
                     this.action("Add to Agent Thread", Box::new(AddSelectionToThread))

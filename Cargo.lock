@@ -5492,6 +5492,7 @@ dependencies = [
  "dap",
  "db",
  "edit_prediction_types",
+ "emmet",
  "emojis",
  "feature_flags",
  "file_icons",
