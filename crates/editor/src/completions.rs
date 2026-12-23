@@ -281,6 +281,13 @@ impl Editor {
                 CodeContextMenu::CodeActions(_) => None,
             });
 
+        if requested_source.is_none()
+            && completions_source == Some(CompletionsMenuSource::LiveTemplates)
+            && self.update_live_template_menu(window, cx)
+        {
+            return;
+        }
+
         let multibuffer_snapshot = self.buffer.read(cx).read(cx);
 
         let is_showing_snippet_choices = matches!(
@@ -350,8 +357,9 @@ impl Editor {
                 None
             }
             Some(CompletionsMenuSource::SnippetChoices)
-            | Some(CompletionsMenuSource::SnippetsOnly) => {
-                log::error!("bug: SnippetChoices requested_source is not handled");
+            | Some(CompletionsMenuSource::SnippetsOnly)
+            | Some(CompletionsMenuSource::LiveTemplates) => {
+                log::error!("bug: {requested_source:?} requested_source is not handled");
                 None
             }
         };
@@ -819,6 +827,12 @@ impl Editor {
             .get(candidate_id)?
             .clone();
         cx.stop_propagation();
+
+        if let CompletionSource::LiveTemplate { template_id } = &completion.source {
+            let result =
+                self.confirm_live_template(template_id, completion.match_start, window, cx);
+            return Some(Task::ready(result));
+        }
 
         let buffer_handle = completions_menu.buffer.clone();
         let multibuffer_snapshot = self.buffer.read(cx).snapshot(cx);

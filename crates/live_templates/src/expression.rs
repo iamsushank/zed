@@ -7,7 +7,8 @@ use regex::Regex;
 /// The functions of variable expressions that depend on where the template is expanded. Called only
 /// when a template uses them, so they may do work such as reading the clipboard.
 pub trait TemplateFunctions {
-    /// `None` when the function is unknown or has no value here.
+    /// `None` when the function is unknown or has no value here. A variable whose value is empty
+    /// still counts as defined.
     fn call(&self, function: &str) -> Option<String>;
 }
 
@@ -105,28 +106,34 @@ impl Expression {
         }
     }
 
-    /// Empty when the expression has no value.
+    /// `None` when the expression has no value, which is different from an empty one.
     pub(crate) fn evaluate(
         &self,
         functions: &dyn TemplateFunctions,
         values: &HashMap<String, String>,
-    ) -> String {
+    ) -> Option<String> {
         match self {
-            Self::Literal(literal) => literal.clone(),
-            Self::Variable(name) => values.get(name).cloned().unwrap_or_default(),
+            Self::Literal(literal) => Some(literal.clone()),
+            Self::Variable(name) => values.get(name).cloned(),
             Self::Call {
                 function,
                 arguments,
             } => {
                 if EDITOR_FUNCTIONS.contains(&function.as_str()) {
-                    return functions.call(function).unwrap_or_default();
+                    return functions.call(function);
                 }
                 let arguments = arguments
                     .iter()
                     .map(|argument| argument.evaluate(functions, values))
                     .collect::<Vec<_>>();
-                let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-                call_pure_function(function, &arguments).unwrap_or_default()
+                if !arguments.is_empty() && arguments.iter().all(Option::is_none) {
+                    return None;
+                }
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| argument.as_deref().unwrap_or_default())
+                    .collect::<Vec<_>>();
+                call_pure_function(function, &arguments)
             }
         }
     }
@@ -144,7 +151,7 @@ impl Expression {
             } if function == "enum" => Some(
                 arguments
                     .iter()
-                    .map(|argument| argument.evaluate(functions, values))
+                    .map(|argument| argument.evaluate(functions, values).unwrap_or_default())
                     .collect(),
             ),
             _ => None,
@@ -570,7 +577,7 @@ mod tests {
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         Expression::parse(source)
-            .map(|expression| expression.evaluate(&ClassName, &values))
+            .and_then(|expression| expression.evaluate(&ClassName, &values))
             .unwrap_or_default()
     }
 

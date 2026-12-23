@@ -1625,6 +1625,8 @@ impl Editor {
                 None => None,
             };
             let completion_position = completion_menu.map(|menu| menu.initial_position);
+            let is_live_template_menu = completion_menu
+                .is_some_and(|menu| menu.source == CompletionsMenuSource::LiveTemplates);
             drop(context_menu);
 
             if effects.completions
@@ -1638,7 +1640,9 @@ impl Editor {
                 {
                     false
                 } else if position_matches {
-                    if self.snippet_stack.is_empty() {
+                    if is_live_template_menu {
+                        true
+                    } else if self.snippet_stack.is_empty() {
                         buffer.char_kind_before(start_offset, Some(CharScopeContext::Completion))
                             == Some(CharKind::Word)
                     } else {

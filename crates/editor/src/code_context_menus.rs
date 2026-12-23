@@ -318,6 +318,11 @@ pub enum CompletionsMenuSource {
     ///
     /// Used when word completions are explicitly triggered
     Words { ignore_threshold: bool },
+    /// Show only live templates
+    ///
+    /// Used when they are explicitly requested, and to choose between several with the same
+    /// abbreviation
+    LiveTemplates,
 }
 
 pub struct CompletionMatchResults {
@@ -1648,8 +1653,15 @@ impl CompletionsMenu {
         let preselected_candidates = self.preselected_candidates.clone();
         let sort_completions = self.sort_completions;
         let snippet_sort_order = self.snippet_sort_order;
+        let is_live_template_menu = self.source == CompletionsMenuSource::LiveTemplates;
         cx.foreground_executor().spawn(async move {
             let (mut results, query_at_anchor, recovered_candidates) = matches_task.await;
+            if is_live_template_menu {
+                // Templates may share an abbreviation; sorting keeps the order of equal matches.
+                results
+                    .filter_matches
+                    .sort_by_key(|filter_match| filter_match.candidate_id);
+            }
 
             let completions_ref = completions.borrow();
             let query_for_start = |match_start: Option<text::Anchor>| {

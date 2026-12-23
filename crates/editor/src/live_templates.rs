@@ -1,0 +1,961 @@
+use std::sync::LazyLock;
+
+use ::live_templates::{
+    ExpansionContext, ExpansionKey, LiveTemplate, LiveTemplateStore, SurroundedText,
+    TemplateFunctions, TemplateScope, expand_each, language_id, retain_applicable_at,
+};
+use project::{CompletionDisplayOptions, CompletionSource};
+use regex::Regex;
+use settings::SnippetSortOrder;
+
+use super::*;
+
+const MAX_ABBREVIATION_LENGTH: usize = 64;
+
+/// Enough to see what precedes a template, without copying a large file.
+const TEXT_BEFORE_LENGTH: usize = 1_000;
+
+const NAME_LOOKUP_LENGTH: usize = 20_000;
+
+fn is_abbreviation_character(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '$' | '!' | '#' | '@' | '-')
+}
+
+/// The text before a position that can be a template's abbreviation, possibly empty. `None` after a
+/// dot, where members are typed.
+fn abbreviation_before(
+    snapshot: &MultiBufferSnapshot,
+    position: MultiBufferOffset,
+) -> Option<String> {
+    let mut reversed = Vec::new();
+    for character in snapshot.reversed_chars_at(position) {
+        if character == '.' || reversed.len() > MAX_ABBREVIATION_LENGTH {
+            return None;
+        }
+        if !is_abbreviation_character(character) {
+            break;
+        }
+        reversed.push(character);
+    }
+    Some(reversed.into_iter().rev().collect())
+}
+
+/// Whether fuzzy matching can find the query in the text.
+fn is_subsequence(query: &str, text: &str) -> bool {
+    let mut characters = text.chars().flat_map(char::to_lowercase);
+    query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|query_character| characters.any(|character| character == query_character))
+}
+
+/// The buffer at a position, unless the text there cannot be edited, as in a deleted diff hunk.
+fn editable_buffer_at(
+    snapshot: &MultiBufferSnapshot,
+    position: MultiBufferOffset,
+) -> Option<(&BufferSnapshot, usize)> {
+    let anchor = snapshot.anchor_before(position);
+    if anchor.diff_base_anchor().is_some() {
+        return None;
+    }
+    let (anchor, buffer) = snapshot.anchor_to_buffer_anchor(anchor)?;
+    buffer
+        .capability
+        .editable()
+        .then(|| (buffer, text::ToOffset::to_offset(&anchor, buffer)))
+}
+
+pub(super) fn template_language_at(
+    snapshot: &MultiBufferSnapshot,
+    position: MultiBufferOffset,
+) -> Option<String> {
+    let (buffer, offset) = editable_buffer_at(snapshot, position)?;
+    // Hidden languages are those within comments, regular expressions and the like.
+    let language = buffer
+        .syntax_layers_for_range(offset..offset, false)
+        .last()
+        .map(|layer| layer.language.clone())
+        .or_else(|| buffer.language().cloned())?;
+    Some(language_id(language.name().as_ref()))
+}
+
+/// Whether text at `start..end` is part of a comment or a string that begins before it.
+fn is_in_comment_or_string(buffer: &BufferSnapshot, start: usize, end: usize) -> bool {
+    let Some(layer) = buffer.syntax_layers_for_range(start..end, false).last() else {
+        return false;
+    };
+    let lookup_start = if start == end {
+        start.saturating_sub(1)
+    } else {
+        start
+    };
+    let mut node = layer.node().descendant_for_byte_range(lookup_start, end);
+    while let Some(current) = node {
+        let kind = current.kind();
+        if kind.ends_with("substitution")
+            || matches!(kind, "interpolation" | "interpolated_expression")
+        {
+            return false;
+        }
+        if current.start_byte() < start {
+            let extends_beyond = current.end_byte() > start;
+            if kind.contains("comment") {
+                let is_closed = !extends_beyond
+                    && buffer
+                        .chars_at(current.start_byte())
+                        .take(2)
+                        .eq("/*".chars());
+                return !is_closed;
+            }
+            if extends_beyond
+                && (kind.contains("string")
+                    || kind.contains("heredoc")
+                    || matches!(kind, "char_literal" | "character_literal" | "rune_literal"))
+            {
+                return true;
+            }
+        }
+        node = current.parent();
+    }
+    false
+}
+
+/// Drops the templates that do not apply to an abbreviation at `start..end`.
+pub(super) fn retain_applicable(
+    templates: &mut Vec<Arc<LiveTemplate>>,
+    snapshot: &MultiBufferSnapshot,
+    language: &str,
+    start: MultiBufferOffset,
+    end: MultiBufferOffset,
+) {
+    retain_applicable_at(templates, language, || {
+        let text_start =
+            snapshot.clip_offset(start.saturating_sub_usize(TEXT_BEFORE_LENGTH), Bias::Left);
+        snapshot.text_for_range(text_start..start).collect()
+    });
+    if templates
+        .iter()
+        .any(|template| template.scope == TemplateScope::Code)
+        && let Some((buffer, buffer_end)) = editable_buffer_at(snapshot, end)
+        && is_in_comment_or_string(buffer, buffer_end.saturating_sub(end - start), buffer_end)
+    {
+        templates.retain(|template| template.scope == TemplateScope::Any);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnclosingItem {
+    Type,
+    Function,
+}
+
+/// The name of the innermost type or function around a position.
+fn enclosing_name(buffer: &BufferSnapshot, offset: usize, item: EnclosingItem) -> Option<String> {
+    let mut unparsed_start =
+        buffer.clip_offset(offset.saturating_sub(NAME_LOOKUP_LENGTH), Bias::Left);
+    let layer = buffer.syntax_layers_for_range(offset..offset, false).last();
+    if let Some(layer) = layer {
+        let mut error_start = None;
+        let mut node = layer
+            .node()
+            .descendant_for_byte_range(offset.saturating_sub(1), offset);
+        while let Some(current) = node {
+            node = current.parent();
+            if current.is_error() {
+                error_start = Some(current.start_byte());
+            }
+            let kind = current.kind();
+            let is_definition = [
+                "_declaration",
+                "_definition",
+                "_item",
+                "_specifier",
+                "_spec",
+            ]
+            .iter()
+            .any(|suffix| kind.ends_with(suffix));
+            let words: &[&str] = match item {
+                EnclosingItem::Type => &[
+                    "class",
+                    "interface",
+                    "struct",
+                    "enum",
+                    "trait",
+                    "impl",
+                    "object",
+                    "record",
+                ],
+                EnclosingItem::Function => &["function", "method", "constructor"],
+            };
+            if !is_definition
+                || !kind.split('_').any(|word| words.contains(&word))
+                || current.start_byte() >= offset
+            {
+                continue;
+            }
+
+            let mut name = current.child_by_field_name(if kind.starts_with("impl") {
+                "type"
+            } else {
+                "name"
+            });
+            // In C the name is inside the declarator, which may be nested.
+            let mut declarator = current.child_by_field_name("declarator");
+            while name.is_none() && declarator.is_some() {
+                let inner = declarator.and_then(|node| node.child_by_field_name("declarator"));
+                if inner.is_none() {
+                    name = declarator;
+                }
+                declarator = inner;
+            }
+            let name = name.or_else(|| {
+                (0..current.named_child_count())
+                    .filter_map(|index| current.named_child(index as u32))
+                    .find(|child| child.kind().ends_with("identifier"))
+            });
+            if let Some(name) = name {
+                let text = buffer
+                    .text_for_range(name.start_byte()..name.end_byte())
+                    .collect::<String>();
+                let without_parameters = text.split('<').next().unwrap_or_default();
+                let simple_name = without_parameters
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                if !simple_name.is_empty() {
+                    return Some(simple_name.to_string());
+                }
+            }
+        }
+        unparsed_start = unparsed_start.max(error_start?);
+    }
+
+    // Code being typed may not parse, and some languages have no grammar here.
+    static TYPE_DEFINITION: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(?:class|interface|struct|enum|trait|object|record|impl(?:<[^>\n]*>)?(?:\s+[\w:<>]+\s+for)?)\s+([A-Za-z_$][\w$]*)",
+        )
+        .log_err()
+    });
+    static FUNCTION_DEFINITION: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"\b(?:fn|def|func|function|fun)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_$][\w$]*)\s*[(<]")
+            .log_err()
+    });
+    let regex = match item {
+        EnclosingItem::Type => &TYPE_DEFINITION,
+        EnclosingItem::Function => &FUNCTION_DEFINITION,
+    };
+    let text = buffer
+        .text_for_range(unparsed_start..offset)
+        .collect::<String>();
+    let captures = regex.as_ref()?.captures_iter(&text).last()?;
+    Some(captures.get(1)?.as_str().to_string())
+}
+
+/// Where one copy of a template goes.
+struct ExpansionSite<'a> {
+    snapshot: &'a MultiBufferSnapshot,
+    position: MultiBufferOffset,
+    line_indentation: String,
+    indentation_unit: String,
+    cx: &'a App,
+}
+
+impl<'a> ExpansionSite<'a> {
+    fn new(snapshot: &'a MultiBufferSnapshot, position: MultiBufferOffset, cx: &'a App) -> Self {
+        let line_start = Point::new(position.to_point(snapshot).row, 0);
+        let line_indentation = snapshot
+            .text_for_range(line_start..position.to_point(snapshot))
+            .flat_map(str::chars)
+            .take_while(|character| matches!(character, ' ' | '\t'))
+            .collect();
+        let settings = snapshot.language_settings_at(position, cx);
+        let indentation_unit = if settings.hard_tabs {
+            "\t".to_string()
+        } else {
+            " ".repeat(settings.tab_size.get() as usize)
+        };
+        Self {
+            snapshot,
+            position,
+            line_indentation,
+            indentation_unit,
+            cx,
+        }
+    }
+
+    fn enclosing_name(&self, item: EnclosingItem) -> Option<String> {
+        let (buffer, offset) = editable_buffer_at(self.snapshot, self.position)?;
+        enclosing_name(buffer, offset, item)
+    }
+
+    /// What starts and ends a comment here, or nothing within one.
+    fn comment_delimiters(&self) -> (String, String) {
+        let is_in_comment = editable_buffer_at(self.snapshot, self.position)
+            .is_some_and(|(buffer, offset)| is_in_comment_or_string(buffer, offset, offset));
+        if is_in_comment {
+            return Default::default();
+        }
+        let scope = self.snapshot.language_scope_at(self.position);
+        let line_comment = scope
+            .as_ref()
+            .and_then(|scope| scope.line_comment_prefixes().first());
+        let block_comment = scope.as_ref().and_then(|scope| scope.block_comment());
+        match (line_comment, block_comment) {
+            (None, Some(block_comment)) => (
+                format!("{} ", block_comment.start.trim_end()),
+                format!(" {}", block_comment.end.trim_start()),
+            ),
+            (Some(line_comment), _) => (format!("{} ", line_comment.trim_end()), String::new()),
+            (None, None) => ("// ".to_string(), String::new()),
+        }
+    }
+}
+
+impl TemplateFunctions for ExpansionSite<'_> {
+    fn call(&self, function: &str) -> Option<String> {
+        let file = || self.snapshot.file_at(self.position);
+        match function {
+            "className" => self.enclosing_name(EnclosingItem::Type),
+            "methodName" | "functionName" => self.enclosing_name(EnclosingItem::Function),
+            "fileName" => Some(file()?.file_name(self.cx).to_string()),
+            "fileNameWithoutExtension" => {
+                let name = file()?.file_name(self.cx);
+                Some(match name.rsplit_once('.') {
+                    Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+                    _ => name.to_string(),
+                })
+            }
+            "filePath" => {
+                let file = file()?;
+                let path = file
+                    .as_local()
+                    .map_or_else(|| file.full_path(self.cx), |file| file.abs_path(self.cx));
+                Some(path.to_string_lossy().into_owned())
+            }
+            "user" => Some(
+                util::paths::home_dir()
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            "clipboard" => self.cx.read_from_clipboard()?.text(),
+            "commentStart" => Some(self.comment_delimiters().0),
+            "commentEnd" => Some(self.comment_delimiters().1),
+            "lineCommentStart" => self
+                .snapshot
+                .language_scope_at(self.position)
+                .and_then(|scope| Some(scope.line_comment_prefixes().first()?.trim_end().into())),
+            _ => None,
+        }
+    }
+}
+
+fn live_template_completion(template: &LiveTemplate, range: Range<text::Anchor>) -> Completion {
+    let text = if template.description.is_empty() {
+        template.abbreviation.clone()
+    } else {
+        format!("{} {}", template.abbreviation, template.description)
+    };
+    Completion {
+        match_start: Some(range.start),
+        replace_range: range,
+        new_text: template.abbreviation.clone(),
+        label: CodeLabel::new(text, 0..template.abbreviation.len(), Vec::new()),
+        documentation: None,
+        source: CompletionSource::LiveTemplate {
+            template_id: template.id.as_str().into(),
+        },
+        icon_path: None,
+        icon_color: None,
+        snippet_deduplication_key: None,
+        insert_text_mode: None,
+        confirm: None,
+        group: None,
+    }
+}
+
+impl Editor {
+    /// Expands the abbreviation before the carets. Returns whether there was one, so that the key
+    /// can do something else otherwise.
+    pub(super) fn expand_live_template_at_carets(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.mode.is_full() {
+            return false;
+        }
+        let Some(store) = LiveTemplateStore::try_global(cx) else {
+            return false;
+        };
+        let store = store.read(cx);
+        if store.expansion_key() != ExpansionKey::Tab {
+            return false;
+        }
+        let index = store.index().clone();
+
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let mut carets = Vec::new();
+        let mut abbreviation = None;
+        for selection in self.selections.disjoint_anchors_arc().iter() {
+            let caret = selection.head().to_offset(&snapshot);
+            let is_within_word = snapshot
+                .chars_at(caret)
+                .next()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_');
+            if selection.start != selection.end
+                && !selection.range().to_offset(&snapshot).is_empty()
+                || is_within_word
+            {
+                return false;
+            }
+            match abbreviation_before(&snapshot, caret) {
+                Some(found)
+                    if !found.is_empty()
+                        && abbreviation.as_ref().is_none_or(|other| *other == found) =>
+                {
+                    abbreviation = Some(found);
+                }
+                _ => return false,
+            }
+            carets.push(caret);
+        }
+        let Some(abbreviation) = abbreviation else {
+            return false;
+        };
+        if !index.has_abbreviation(&abbreviation) {
+            return false;
+        }
+
+        let ranges = carets
+            .into_iter()
+            .map(|caret| caret.saturating_sub_usize(abbreviation.len())..caret)
+            .collect::<Vec<_>>();
+        let mut applicable: Option<Vec<Arc<LiveTemplate>>> = None;
+        for range in &ranges {
+            let Some(language) = template_language_at(&snapshot, range.end) else {
+                return false;
+            };
+            let mut templates = index.with_abbreviation(&language, &abbreviation);
+            retain_applicable(&mut templates, &snapshot, &language, range.start, range.end);
+            match &mut applicable {
+                None => applicable = Some(templates),
+                Some(applicable) => applicable
+                    .retain(|template| templates.iter().any(|other| other.id == template.id)),
+            }
+        }
+        let applicable = applicable.unwrap_or_default();
+        match applicable.as_slice() {
+            [] => false,
+            [template] => {
+                self.expand_live_template(template, ranges, None, window, cx)
+                    .log_err();
+                true
+            }
+            templates => {
+                let newest_caret = self.selections.newest_anchor().head().to_offset(&snapshot);
+                self.show_live_template_menu(
+                    templates,
+                    newest_caret.saturating_sub_usize(abbreviation.len())..newest_caret,
+                    &snapshot,
+                    window,
+                    cx,
+                );
+                true
+            }
+        }
+    }
+
+    /// Replaces each range with the template. Undone in one step.
+    pub(super) fn expand_live_template(
+        &mut self,
+        template: &LiveTemplate,
+        ranges: Vec<Range<MultiBufferOffset>>,
+        surrounded: Option<SurroundedText>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let expansions = {
+            let sites = ranges
+                .iter()
+                .map(|range| ExpansionSite::new(&snapshot, range.start, cx))
+                .collect::<Vec<_>>();
+            let contexts = sites
+                .iter()
+                .map(|site| ExpansionContext {
+                    functions: site,
+                    selection: surrounded,
+                    line_indentation: &site.line_indentation,
+                    indentation_unit: &site.indentation_unit,
+                })
+                .collect::<Vec<_>>();
+            expand_each(template, &contexts)?
+        };
+        let show_completions = expansions
+            .first()
+            .map(|expansion| expansion.completing.clone())
+            .unwrap_or_default();
+        let insertions = ranges
+            .into_iter()
+            .zip(expansions.iter().map(|expansion| &expansion.snippet))
+            .collect::<Vec<_>>();
+
+        // Undoing restores the abbreviation, also when it was typed just before.
+        self.finalize_last_transaction(cx);
+        let mut result = Ok(());
+        self.transact(window, cx, |editor, window, cx| {
+            result = editor.insert_snippets(&insertions, show_completions, None, window, cx);
+        });
+        result
+    }
+
+    /// Lists the templates at the caret, filtered by the text in `range`. Typing filters further.
+    fn show_live_template_menu(
+        &mut self,
+        templates: &[Arc<LiveTemplate>],
+        range: Range<MultiBufferOffset>,
+        snapshot: &MultiBufferSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hide_context_menu(window, cx);
+        let query = snapshot.text_for_range(range.clone()).collect::<String>();
+        let Some((start, _)) =
+            snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(range.start))
+        else {
+            return;
+        };
+        let Some((end, _)) = snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(range.end))
+        else {
+            return;
+        };
+        let Some(buffer) = self.buffer.read(cx).buffer(end.buffer_id) else {
+            return;
+        };
+        let completions = templates
+            .iter()
+            .map(|template| live_template_completion(template, start..end))
+            .collect::<Vec<_>>();
+
+        let query = Arc::new(query);
+        let id = post_inc(&mut self.next_completion_id);
+        let mut menu = CompletionsMenu::new(
+            id,
+            CompletionsMenuSource::LiveTemplates,
+            true,
+            false,
+            snapshot.anchor_after(range.end),
+            Some(query.clone()),
+            false,
+            buffer.clone(),
+            completions.into(),
+            None,
+            CompletionDisplayOptions::default(),
+            SnippetSortOrder::Inline,
+            None,
+            None,
+            cx,
+        );
+        let matches = menu.do_async_filtering(query, end, &buffer, cx);
+        let task = cx.spawn_in(window, async move |editor, cx| {
+            let matches = matches.await;
+            editor
+                .update_in(cx, |editor, window, cx| {
+                    menu.set_filter_results(matches, None, window, cx);
+                    if !menu.visible() || !editor.focus_handle.is_focused(window) {
+                        return;
+                    }
+                    *editor.context_menu.borrow_mut() = Some(CodeContextMenu::Completions(menu));
+                    crate::hover_popover::hide_hover(editor, cx);
+                    if editor.show_edit_predictions_in_menu() {
+                        editor.update_visible_edit_prediction(window, cx);
+                    } else {
+                        editor.discard_edit_prediction(EditPredictionDiscardReason::Ignored, cx);
+                    }
+                    cx.notify();
+                })
+                .log_err();
+        });
+        self.completion_tasks.push((id, task));
+    }
+
+    /// Filters the open template menu by the text before the caret. Returns false after closing the
+    /// menu, when that text cannot be an abbreviation of a listed template.
+    pub(super) fn update_live_template_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let head = self.selections.newest_anchor().head().to_offset(&snapshot);
+        let caret = snapshot
+            .anchor_to_buffer_anchor(snapshot.anchor_before(head))
+            .map(|(anchor, _)| anchor);
+        let is_updated = match (self.context_menu.borrow_mut().as_mut(), caret) {
+            (Some(CodeContextMenu::Completions(menu)), Some(caret)) => {
+                let buffer = menu.buffer.clone();
+                let buffer_snapshot = buffer.read(cx).snapshot();
+                let query = {
+                    let completions = menu.completions.borrow();
+                    completions
+                        .first()
+                        .and_then(|completion| completion.match_start)
+                        .filter(|start| {
+                            start.buffer_id == caret.buffer_id
+                                && start.cmp(&caret, &buffer_snapshot).is_le()
+                        })
+                        .map(|start| {
+                            buffer_snapshot
+                                .text_for_range(start..caret)
+                                .collect::<String>()
+                        })
+                        .filter(|query| {
+                            query.chars().all(is_abbreviation_character)
+                                && completions.iter().any(|completion| {
+                                    is_subsequence(query, completion.label.filter_text())
+                                })
+                        })
+                };
+                match query {
+                    Some(query) => {
+                        menu.filter(Arc::new(query), caret, &buffer, None, window, cx);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if !is_updated {
+            self.hide_context_menu(window, cx);
+        }
+        is_updated
+    }
+
+    /// Expands a template chosen from a menu, replacing the text that was used to find it.
+    pub(super) fn confirm_live_template(
+        &mut self,
+        template_id: &str,
+        match_start: Option<text::Anchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let template = LiveTemplateStore::try_global(cx)
+            .and_then(|store| store.read(cx).template(template_id).cloned())
+            .with_context(|| format!("no live template {template_id:?}"))?;
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let newest_selection = self.selections.newest_anchor().range().to_offset(&snapshot);
+        let query = match_start
+            .and_then(|start| snapshot.anchor_in_buffer(start))
+            .map(|start| start.to_offset(&snapshot))
+            .filter(|start| newest_selection.is_empty() && *start < newest_selection.end)
+            .map(|start| {
+                snapshot
+                    .text_for_range(start..newest_selection.end)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let ranges = self
+            .selections
+            .disjoint_anchors_arc()
+            .iter()
+            .map(|selection| {
+                let range = selection.range().to_offset(&snapshot);
+                let start = range.start.saturating_sub_usize(query.len());
+                if range.is_empty() && snapshot.contains_str_at(start, &query) {
+                    start..range.end
+                } else {
+                    range
+                }
+            })
+            .collect();
+        self.expand_live_template(&template, ranges, None, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::live_templates::TemplateVariable;
+    use gpui::{ClipboardItem, TestAppContext};
+    use language::rust_lang;
+    use project::FakeFs;
+
+    use super::*;
+    use crate::{editor_tests::init_test, test::editor_test_context::EditorTestContext};
+
+    async fn template_test_context(cx: &mut TestAppContext) -> EditorTestContext {
+        init_test(cx, |_| {});
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| ::live_templates::init(fs, cx));
+        cx.run_until_parked();
+        let mut cx = EditorTestContext::new(cx).await;
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+        cx
+    }
+
+    fn rust_template(id: &str, abbreviation: &str, body: &str) -> LiveTemplate {
+        LiveTemplate {
+            id: id.into(),
+            abbreviation: abbreviation.into(),
+            description: format!("{id} description"),
+            body: body.into(),
+            contexts: vec!["rust".into()],
+            ..LiveTemplate::default()
+        }
+    }
+
+    async fn save_template(template: LiveTemplate, cx: &mut EditorTestContext) {
+        cx.update(|_, cx| {
+            let store = LiveTemplateStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| store.save_template(template, cx))
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn tab(cx: &mut EditorTestContext) {
+        cx.update_editor(|editor, window, cx| editor.tab(&Tab, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn menu_labels(cx: &mut EditorTestContext) -> Option<Vec<String>> {
+        cx.update_editor(|editor, _, _| {
+            let menu = editor.context_menu.borrow();
+            let Some(CodeContextMenu::Completions(menu)) = menu.as_ref() else {
+                return None;
+            };
+            let entries = menu.entries.borrow();
+            let completions = menu.completions.borrow();
+            Some(
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.as_match())
+                    .map(|entry| completions[entry.candidate_id].label.text.clone())
+                    .collect(),
+            )
+        })
+    }
+
+    #[gpui::test]
+    async fn test_tab_expands_a_template(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        cx.set_state(indoc::indoc! {"
+            mod a {
+                fnrˇ
+            }
+        "});
+        tab(&mut cx);
+        cx.assert_editor_state(indoc::indoc! {"
+            mod a {
+                fn ˇ() ->  {
+                    
+                }
+            }
+        "});
+        cx.simulate_input("run");
+        tab(&mut cx);
+        cx.simulate_input("x: u8");
+        tab(&mut cx);
+        cx.simulate_input("u8");
+        tab(&mut cx);
+        cx.assert_editor_state(indoc::indoc! {"
+            mod a {
+                fn run(x: u8) -> u8 {
+                    ˇ
+                }
+            }
+        "});
+    }
+
+    #[gpui::test]
+    async fn test_expansion_is_one_undo_step(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        cx.set_state("ˇ");
+        cx.simulate_input("loop");
+        tab(&mut cx);
+        cx.assert_editor_state("loop {\n    ˇ\n}");
+        cx.update_editor(|editor, window, cx| editor.undo(&Undo, window, cx));
+        cx.assert_editor_state("loopˇ");
+    }
+
+    #[gpui::test]
+    async fn test_tab_expands_at_several_carets(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        cx.set_state("letˇ\nmod a {\n    letˇ\n}\n");
+        tab(&mut cx);
+        cx.assert_editor_state("let ˇ = ;\nmod a {\n    let ˇ = ;\n}\n");
+        cx.simulate_input("x");
+        tab(&mut cx);
+        cx.assert_editor_state("let x = ˇ;\nmod a {\n    let x = ˇ;\n}\n");
+        cx.update_editor(|editor, window, cx| {
+            editor.undo(&Undo, window, cx);
+            editor.undo(&Undo, window, cx);
+        });
+        cx.assert_editor_state("letˇ\nmod a {\n    letˇ\n}\n");
+
+        // Different abbreviations.
+        cx.set_state("letˇ\nloopˇ\n");
+        tab(&mut cx);
+        cx.assert_editor_state("let ˇ\nloop    ˇ\n");
+    }
+
+    #[gpui::test]
+    async fn test_carets_with_different_values(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        save_template(
+            LiveTemplate {
+                variables: vec![TemplateVariable {
+                    name: "NAME".into(),
+                    expression: "className()".into(),
+                    skip_if_defined: true,
+                    ..TemplateVariable::default()
+                }],
+                ..rust_template("name", "nm", "$NAME$;")
+            },
+            &mut cx,
+        )
+        .await;
+        cx.set_state("impl Foo {\n    nmˇ\n}\nnmˇ\n");
+        tab(&mut cx);
+        cx.assert_editor_state("impl Foo {\n    «Fooˇ»;\n}\nˇ;\n");
+    }
+
+    #[gpui::test]
+    async fn test_tab_without_a_template(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        for (before, after) in [
+            ("ˇ", "    ˇ"),
+            ("unknownˇ", "unknown ˇ"),
+            ("x.letˇ", "x.let   ˇ"),
+            ("loˇop", "lo  ˇop"),
+            ("«loopˇ»", "    «loopˇ»"),
+            ("// loopˇ", "// loop ˇ"),
+            ("let a = \"loopˇ\";", "let a = \"loop   ˇ\";"),
+        ] {
+            cx.set_state(before);
+            tab(&mut cx);
+            cx.assert_editor_state(after);
+        }
+
+        cx.set_state("loopˇ");
+        cx.update_editor(|editor, _, _| editor.set_read_only(true));
+        tab(&mut cx);
+        cx.assert_editor_state("loopˇ");
+        cx.update_editor(|editor, _, _| editor.set_read_only(false));
+
+        cx.update(|_, cx| {
+            let store = LiveTemplateStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| {
+                store.set_expansion_key(ExpansionKey::None, cx)
+            })
+        })
+        .await
+        .unwrap();
+        tab(&mut cx);
+        cx.assert_editor_state("loop    ˇ");
+    }
+
+    #[gpui::test]
+    async fn test_templates_for_comments(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        for (before, after) in [
+            ("todoˇ", "// TODO: ˇ"),
+            ("// todoˇ", "// TODO: ˇ"),
+            ("/* todoˇ */", "/* TODO: ˇ */"),
+            ("/* a */ todoˇ", "/* a */ // TODO: ˇ"),
+        ] {
+            cx.set_state(before);
+            tab(&mut cx);
+            cx.assert_editor_state(after);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_several_templates_with_one_abbreviation(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        save_template(rust_template("one", "xy", "one($END$)"), &mut cx).await;
+        save_template(rust_template("two", "xy", "two($END$)"), &mut cx).await;
+        cx.set_state("xyˇ");
+        tab(&mut cx);
+        cx.assert_editor_state("xyˇ");
+        assert_eq!(
+            menu_labels(&mut cx),
+            Some(vec![
+                "xy one description".into(),
+                "xy two description".into()
+            ])
+        );
+        cx.update_editor(|editor, window, cx| {
+            editor.context_menu_next(&Default::default(), window, cx);
+            editor
+                .confirm_completion(&ConfirmCompletion::default(), window, cx)
+                .unwrap()
+                .detach();
+        });
+        cx.assert_editor_state("two(ˇ)");
+        assert_eq!(menu_labels(&mut cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_functions(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("a}$b\\".into()));
+        });
+        for (function, expected) in [
+            ("className()", "Foo"),
+            ("methodName()", "run"),
+            ("fileName()", "file"),
+            ("clipboard()", "a}$b\\"),
+            ("lineCommentStart()", "//"),
+            ("groovyScript(\"x\")", "default"),
+        ] {
+            save_template(
+                LiveTemplate {
+                    variables: vec![TemplateVariable {
+                        name: "V".into(),
+                        expression: function.into(),
+                        default_value: "\"default\"".into(),
+                        skip_if_defined: true,
+                        ..TemplateVariable::default()
+                    }],
+                    ..rust_template("value", "vv", "$V$$END$")
+                },
+                &mut cx,
+            )
+            .await;
+            cx.set_state(
+                "struct Bar;\nimpl<T> Trait for Foo<T> {\n    fn run() {\n        vvˇ\n    }\n}\n",
+            );
+            tab(&mut cx);
+            cx.assert_editor_state(&format!(
+                "struct Bar;\nimpl<T> Trait for Foo<T> {{\n    fn run() {{\n        {expected}ˇ\n    }}\n}}\n",
+            ));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_completing_fields_open_the_menu(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        save_template(
+            LiveTemplate {
+                variables: vec![TemplateVariable {
+                    name: "KIND".into(),
+                    expression: "enum(\"a\", \"b\")".into(),
+                    ..TemplateVariable::default()
+                }],
+                ..rust_template("kind", "kd", "$KIND$;")
+            },
+            &mut cx,
+        )
+        .await;
+        cx.set_state("kdˇ");
+        tab(&mut cx);
+        cx.assert_editor_state("«aˇ»;");
+        assert_eq!(menu_labels(&mut cx), Some(vec!["a".into(), "b".into()]));
+    }
+}

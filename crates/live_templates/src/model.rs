@@ -251,21 +251,22 @@ fn expand_with_fields(
     for name in tab_order {
         let variable = declared.get(name).copied();
         let expression = variable.and_then(|variable| Expression::parse(&variable.expression));
-        let mut value = expression
+        let evaluated = expression
             .as_ref()
-            .map(|expression| expression.evaluate(context.functions, &values))
-            .unwrap_or_default();
+            .and_then(|expression| expression.evaluate(context.functions, &values));
+        let is_evaluated = evaluated.is_some();
+        let mut value = evaluated.unwrap_or_default();
         if value.is_empty()
             && let Some(variable) = variable
         {
             value = Expression::parse(&variable.default_value)
-                .map(|expression| expression.evaluate(context.functions, &values))
+                .and_then(|expression| expression.evaluate(context.functions, &values))
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| unquote(&variable.default_value).to_string());
         }
 
         let skipped = variable.is_some_and(|variable| variable.skip_if_defined)
-            && !value.is_empty()
+            && (is_evaluated || !value.is_empty())
             && !always_editable.contains(name);
         if !skipped {
             let choices = expression
@@ -283,7 +284,9 @@ fn expand_with_fields(
                 },
             );
         }
-        values.insert(name.to_string(), value);
+        if is_evaluated || !value.is_empty() {
+            values.insert(name.to_string(), value);
+        }
     }
 
     let mut source = String::new();
@@ -600,6 +603,14 @@ mod tests {
         );
         assert_eq!(expansion.snippet_source, "print(\"Foo.${1}\");${0}");
         assert_eq!(expansion.fields, ["M"]);
+
+        let expansion = expand_with(
+            &builtin("any.todo"),
+            &[("commentStart", ""), ("commentEnd", "")],
+            None,
+            "",
+        );
+        assert_eq!(expansion.snippet_source, "TODO: ${0}");
     }
 
     #[test]

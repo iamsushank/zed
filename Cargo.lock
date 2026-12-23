@@ -5508,6 +5508,7 @@ dependencies = [
  "language_detection",
  "languages",
  "linkify",
+ "live_templates",
  "log",
  "lsp",
  "markdown",

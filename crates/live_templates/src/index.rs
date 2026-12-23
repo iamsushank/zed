@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 
 use crate::model::{LiveTemplate, uses_selection};
 
@@ -38,6 +38,7 @@ fn contexts_of(language: &str) -> Vec<&str> {
 #[derive(Default)]
 pub struct TemplateIndex {
     by_context: HashMap<String, ContextTemplates>,
+    abbreviations: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -50,11 +51,15 @@ struct ContextTemplates {
 impl TemplateIndex {
     pub fn new(templates: &[Arc<LiveTemplate>]) -> Self {
         let mut by_context: HashMap<String, ContextTemplates> = HashMap::default();
+        let mut abbreviations = HashSet::default();
         for template in templates.iter().filter(|template| template.enabled) {
             let Some(first_character) = template.abbreviation.chars().next() else {
                 continue;
             };
             let surrounds = uses_selection(&template.body);
+            if !surrounds {
+                abbreviations.insert(template.abbreviation.clone());
+            }
             for context in &template.contexts {
                 let templates = by_context.entry(context.clone()).or_default();
                 if surrounds {
@@ -73,7 +78,10 @@ impl TemplateIndex {
                     .push(template.clone());
             }
         }
-        Self { by_context }
+        Self {
+            by_context,
+            abbreviations,
+        }
     }
 
     /// Templates with exactly this abbreviation. Those that need a selection are left out here and
@@ -82,6 +90,12 @@ impl TemplateIndex {
         self.collect(language, |templates| {
             templates.by_abbreviation.get(abbreviation).into_iter()
         })
+    }
+
+    /// Whether any language has a template with this abbreviation. Needs no knowledge of the
+    /// language, which is costlier to determine.
+    pub fn has_abbreviation(&self, abbreviation: &str) -> bool {
+        self.abbreviations.contains(abbreviation)
     }
 
     /// Templates whose abbreviation starts with a character, in either case.
@@ -191,6 +205,8 @@ mod tests {
     #[test]
     fn test_lookup_by_language() {
         let index = index();
+        assert!(index.has_abbreviation("fn"));
+        assert!(!index.has_abbreviation("nothing"));
         assert_eq!(ids(&index.with_abbreviation("rust", "fn")), ["rust.fn"]);
         assert_eq!(ids(&index.with_abbreviation("python", "fn")), [""; 0]);
         assert_eq!(

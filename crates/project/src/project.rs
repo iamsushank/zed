@@ -646,6 +646,10 @@ pub enum CompletionSource {
         word_range: Range<Anchor>,
         resolved: bool,
     },
+    /// Expanded by the editor, by id, instead of inserting the completion's text.
+    LiveTemplate {
+        template_id: Arc<str>,
+    },
 }
 
 impl CompletionSource {
@@ -7285,6 +7289,9 @@ impl ProjectItem for Buffer {
 
 impl Completion {
     pub fn kind(&self) -> Option<CompletionItemKind> {
+        if let CompletionSource::LiveTemplate { .. } = self.source {
+            return Some(CompletionItemKind::SNIPPET);
+        }
         self.source
             // `lsp::CompletionListItemDefaults` has no `kind` field
             .lsp_completion(false)
@@ -7322,11 +7329,7 @@ impl Completion {
 
     /// Whether this completion is a snippet.
     pub fn is_snippet_kind(&self) -> bool {
-        matches!(
-            &self.source,
-            CompletionSource::Lsp { lsp_completion, .. }
-            if lsp_completion.kind == Some(CompletionItemKind::SNIPPET)
-        )
+        self.kind() == Some(CompletionItemKind::SNIPPET)
     }
 
     /// Whether this completion is a snippet or snippet-style LSP completion.

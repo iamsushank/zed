@@ -76,6 +76,7 @@ mod cursor_animation;
 mod diagnostics;
 mod edit_prediction;
 mod input;
+mod live_templates;
 mod markdown_actions;
 mod navigation;
 mod rewrap;
@@ -1600,6 +1601,8 @@ struct SnippetState {
     ranges: Vec<Vec<Range<Anchor>>>,
     active_index: usize,
     choices: Vec<Option<Vec<String>>>,
+    /// For each tabstop, whether to open the completion menu when it is reached.
+    show_completions: Vec<bool>,
 }
 
 pub struct RenameTarget {
@@ -5032,6 +5035,23 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let insertions = insertion_ranges
+            .iter()
+            .map(|range| (range.clone(), &snippet))
+            .collect::<Vec<_>>();
+        self.insert_snippets(&insertions, Vec::new(), autoindent_mode, window, cx)
+    }
+
+    /// Inserts a snippet at each range. The snippets must have corresponding tabstops, since they
+    /// are visited together.
+    fn insert_snippets(
+        &mut self,
+        insertions: &[(Range<MultiBufferOffset>, &Snippet)],
+        show_completions: Vec<bool>,
+        autoindent_mode: Option<AutoindentMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         struct Tabstop<T> {
             is_end_tabstop: bool,
             ranges: Vec<Range<T>>,
@@ -5039,35 +5059,48 @@ impl Editor {
         }
 
         let tabstops = self.buffer.update(cx, |buffer, cx| {
-            let snippet_text: Arc<str> = snippet.text.clone().into();
-            let edits = insertion_ranges
+            let edits = insertions
                 .iter()
-                .cloned()
-                .map(|range| (range, snippet_text.clone()));
+                .map(|(range, snippet)| (range.clone(), snippet.text.as_str()));
             buffer.edit(edits, autoindent_mode, cx);
 
             let snapshot = &*buffer.read(cx);
-            let snippet = &snippet;
-            snippet
-                .tabstops
+            let mut delta = 0_isize;
+            let inserted = insertions
                 .iter()
-                .map(|tabstop| {
-                    let is_end_tabstop = tabstop.ranges.first().is_some_and(|tabstop| {
-                        tabstop.is_empty() && tabstop.start == snippet.text.len() as isize
+                .map(|(range, snippet)| {
+                    let insertion_start = range.start + delta;
+                    delta += snippet.text.len() as isize - (range.end - range.start) as isize;
+                    (insertion_start, *snippet)
+                })
+                .collect::<Vec<_>>();
+            let tabstop_count = inserted
+                .iter()
+                .map(|(_, snippet)| snippet.tabstops.len())
+                .max()
+                .unwrap_or_default();
+            (0..tabstop_count)
+                .map(|index| {
+                    // Parsing leaves out the final tabstop when it equals the one before it, which
+                    // can be the case for some of the snippets only.
+                    let tabstops = inserted.iter().filter_map(|(insertion_start, snippet)| {
+                        let tabstop = snippet
+                            .tabstops
+                            .get(index)
+                            .or_else(|| snippet.tabstops.last())?;
+                        Some((*insertion_start, *snippet, tabstop))
                     });
-                    let mut tabstop_ranges = tabstop
-                        .ranges
-                        .iter()
-                        .flat_map(|tabstop_range| {
-                            let mut delta = 0_isize;
-                            insertion_ranges.iter().map(move |insertion_range| {
-                                let insertion_start = insertion_range.start + delta;
-                                delta += snippet.text.len() as isize
-                                    - (insertion_range.end - insertion_range.start) as isize;
-
-                                let start =
-                                    (insertion_start + tabstop_range.start).min(snapshot.len());
-                                let end = (insertion_start + tabstop_range.end).min(snapshot.len());
+                    let is_end_tabstop = tabstops.clone().all(|(_, snippet, tabstop)| {
+                        tabstop.ranges.first().is_some_and(|range| {
+                            range.is_empty() && range.start == snippet.text.len() as isize
+                        })
+                    });
+                    let mut tabstop_ranges = tabstops
+                        .clone()
+                        .flat_map(|(insertion_start, _, tabstop)| {
+                            tabstop.ranges.iter().map(move |range| {
+                                let start = (insertion_start + range.start).min(snapshot.len());
+                                let end = (insertion_start + range.end).min(snapshot.len());
                                 snapshot.anchor_before(start)..snapshot.anchor_after(end)
                             })
                         })
@@ -5077,7 +5110,9 @@ impl Editor {
                     Tabstop {
                         is_end_tabstop,
                         ranges: tabstop_ranges,
-                        choices: tabstop.choices.clone(),
+                        choices: tabstops
+                            .clone()
+                            .find_map(|(_, _, tabstop)| tabstop.choices.clone()),
                     }
                 })
                 .collect::<Vec<_>>()
@@ -5094,6 +5129,8 @@ impl Editor {
             {
                 self.show_snippet_choices(choices, selection.clone(), cx)
             }
+
+            let completes_first_tabstop = show_completions.first() == Some(&true);
 
             // If we're already at the last tabstop and it's at the end of the snippet,
             // we're done, we don't need to keep the state around.
@@ -5112,6 +5149,7 @@ impl Editor {
                     active_index: 0,
                     ranges,
                     choices,
+                    show_completions,
                 });
             }
 
@@ -5173,6 +5211,10 @@ impl Editor {
                     }
                 }
             }
+
+            if completes_first_tabstop {
+                self.show_completions(&ShowCompletions, window, cx);
+            }
         }
         Ok(())
     }
@@ -5229,6 +5271,8 @@ impl Editor {
                     && let Some(selection) = current_ranges.first()
                 {
                     self.show_snippet_choices(choices, selection.clone(), cx);
+                } else if snippet.show_completions.get(snippet.active_index) == Some(&true) {
+                    self.show_completions(&ShowCompletions, window, cx);
                 }
 
                 // If snippet state is not at the last tabstop, push it back on the stack
@@ -5397,6 +5441,9 @@ impl Editor {
             return;
         }
         if self.read_only(cx) {
+            return;
+        }
+        if self.expand_live_template_at_carets(window, cx) {
             return;
         }
         let snapshot = self.display_snapshot(cx);

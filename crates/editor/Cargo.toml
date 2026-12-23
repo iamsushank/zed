@@ -61,6 +61,7 @@ itertools.workspace = true
 language.workspace = true
 language_detection.workspace = true
 linkify.workspace = true
+live_templates.workspace = true
 log.workspace = true
 lsp.workspace = true
 markdown.workspace = true
