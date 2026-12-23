@@ -26,7 +26,7 @@ use rpc::{
 
 use settings::Settings;
 use std::{io, sync::Arc, time::Instant};
-use text::{BufferId, ReplicaId};
+use text::{BufferId, ReplicaId, Rope};
 use util::{ResultExt as _, TryFutureExt, debug_panic, maybe, rel_path::RelPath};
 use worktree::{File, PathChange, ProjectEntryId, Worktree, WorktreeId, WorktreeSettings};
 
@@ -95,6 +95,22 @@ pub enum BufferStoreEvent {
         buffer: Entity<Buffer>,
         old_file: Option<Arc<dyn language::File>>,
     },
+    /// A buffer is about to be written to this path.
+    BufferSaving(ProjectPath),
+    /// `saved` is what was written, or `None` if that failed.
+    BufferSaved {
+        path: ProjectPath,
+        saved: Option<SavedText>,
+    },
+}
+
+/// What a save wrote to a file; the buffer may have changed since it started.
+#[derive(Clone, Debug)]
+pub struct SavedText {
+    pub text: Rope,
+    pub line_ending: LineEnding,
+    pub encoding: &'static encoding_rs::Encoding,
+    pub has_bom: bool,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -410,12 +426,30 @@ impl LocalBufferStore {
                 .as_ref()
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
+        let project_path = ProjectPath {
+            worktree_id: worktree.read(cx).id(),
+            path: path.clone(),
+        };
+        let saved = SavedText {
+            text: text.clone(),
+            line_ending,
+            encoding,
+            has_bom,
+        };
+        cx.emit(BufferStoreEvent::BufferSaving(project_path.clone()));
         let save = worktree.update(cx, |worktree, cx| {
             worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
         });
 
         cx.spawn(async move |this, cx| {
-            let new_file = save.await?;
+            let result = save.await;
+            this.update(cx, |_, cx| {
+                cx.emit(BufferStoreEvent::BufferSaved {
+                    path: project_path,
+                    saved: result.is_ok().then_some(saved),
+                });
+            })?;
+            let new_file = result?;
             let mtime = new_file.disk_state().mtime();
             this.update(cx, |this, cx| {
                 if let Some((downstream_client, project_id)) = this.downstream_client.clone() {

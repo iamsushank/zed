@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU64, AtomicUsize},
@@ -10,7 +11,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
-use fs::{Fs, copy_recursive};
+use fs::{Fs, TrashId, copy_recursive};
 use futures::{FutureExt, future::Shared};
 use gpui::{
     App, AppContext as _, AsyncApp, BorrowAppContext, Context, Entity, EntityId, EventEmitter,
@@ -36,7 +37,7 @@ use worktree::{
     WorktreeId,
 };
 
-use crate::{ProjectPath, trusted_worktrees::TrustedWorktrees};
+use crate::{ProjectPath, change_recorder::ChangeRecorder, trusted_worktrees::TrustedWorktrees};
 
 /// The current paths for a project's worktrees. Each folder path has a corresponding
 /// main worktree path at the same position. The two lists are always the
@@ -284,6 +285,7 @@ pub struct WorktreeStore {
     retain_worktrees: bool,
     worktrees: Vec<WorktreeHandle>,
     scanning_enabled: bool,
+    change_recorder: Option<Rc<dyn ChangeRecorder>>,
     loading_worktrees:
         HashMap<Arc<SanitizedPath>, Shared<Task<Result<Entity<Worktree>, Arc<anyhow::Error>>>>>,
     initial_scan_complete: (watch::Sender<bool>, watch::Receiver<bool>),
@@ -332,6 +334,7 @@ impl WorktreeStore {
             downstream_client: None,
             worktrees: Vec::new(),
             scanning_enabled: true,
+            change_recorder: None,
             retain_worktrees,
             initial_scan_complete: watch::channel_with(true),
             state: WorktreeStoreState::Local { fs },
@@ -352,6 +355,7 @@ impl WorktreeStore {
             downstream_client: None,
             worktrees: Vec::new(),
             scanning_enabled: true,
+            change_recorder: None,
             retain_worktrees,
             initial_scan_complete: watch::channel_with(true),
             state: WorktreeStoreState::Remote {
@@ -1455,6 +1459,7 @@ impl WorktreeStore {
             this.worktree_for_entry(entry_id, cx)
                 .context("worktree not found")
         })?;
+        Self::record_guest_deletion(&this, &worktree, entry_id, &mut cx).await;
         Worktree::handle_trash_entry(worktree, envelope.payload, cx).await
     }
 
@@ -1477,7 +1482,78 @@ impl WorktreeStore {
             this.worktree_for_entry(entry_id, cx)
                 .context("worktree not found")
         })?;
+        Self::record_guest_deletion(&this, &worktree, entry_id, &mut cx).await;
         Worktree::handle_delete_entry(worktree, envelope.payload, cx).await
+    }
+
+    pub fn set_change_recorder(&mut self, recorder: Option<Rc<dyn ChangeRecorder>>) {
+        self.change_recorder = recorder;
+    }
+
+    pub fn change_recorder(&self) -> Option<Rc<dyn ChangeRecorder>> {
+        self.change_recorder.clone()
+    }
+
+    fn record_deletion(
+        &self,
+        worktree: &Entity<Worktree>,
+        entry_id: ProjectEntryId,
+        cx: &mut App,
+    ) -> Option<Task<()>> {
+        let recorder = self.change_recorder.clone()?;
+        let path = worktree.read(cx).entry_for_id(entry_id)?.path.clone();
+        recorder.before_deletion(worktree, path, cx)
+    }
+
+    async fn record_guest_deletion(
+        this: &Entity<Self>,
+        worktree: &Entity<Worktree>,
+        entry_id: ProjectEntryId,
+        cx: &mut AsyncApp,
+    ) {
+        let recorded = this.update(cx, |this, cx| this.record_deletion(worktree, entry_id, cx));
+        if let Some(recorded) = recorded {
+            recorded.await;
+        }
+    }
+
+    pub fn trash_entry(
+        &mut self,
+        entry_id: ProjectEntryId,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<TrashId>>> {
+        self.remove_entry(entry_id, Worktree::trash_entry, cx)
+    }
+
+    pub fn delete_entry(
+        &mut self,
+        entry_id: ProjectEntryId,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        self.remove_entry(entry_id, Worktree::delete_entry, cx)
+    }
+
+    fn remove_entry<R: 'static>(
+        &mut self,
+        entry_id: ProjectEntryId,
+        remove: fn(
+            &mut Worktree,
+            ProjectEntryId,
+            &mut Context<Worktree>,
+        ) -> Option<Task<Result<R>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<R>>> {
+        let worktree = self.worktree_for_entry(entry_id, cx)?;
+        let Some(recorded) = self.record_deletion(&worktree, entry_id, cx) else {
+            return worktree.update(cx, |worktree, cx| remove(worktree, entry_id, cx));
+        };
+        Some(cx.spawn(async move |_, cx| {
+            recorded.await;
+            worktree
+                .update(cx, |worktree, cx| remove(worktree, entry_id, cx))
+                .context("the entry no longer exists")?
+                .await
+        }))
     }
 
     pub async fn handle_restore_project_entry(

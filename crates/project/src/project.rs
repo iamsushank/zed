@@ -2,6 +2,7 @@ pub mod agent_registry_store;
 pub mod agent_server_store;
 pub mod bookmark_store;
 pub mod buffer_store;
+pub mod change_recorder;
 pub mod color_extractor;
 pub mod context_server_store;
 pub mod debounced_delay;
@@ -2841,7 +2842,8 @@ impl Project {
     ) -> Option<Task<Result<TrashId>>> {
         let worktree = self.worktree_for_entry(entry_id, cx)?;
         cx.emit(Event::DeletedEntry(worktree.read(cx).id(), entry_id));
-        worktree.update(cx, |worktree, cx| worktree.trash_entry(entry_id, cx))
+        self.worktree_store
+            .update(cx, |store, cx| store.trash_entry(entry_id, cx))
     }
 
     #[inline]
@@ -2852,7 +2854,8 @@ impl Project {
     ) -> Option<Task<Result<()>>> {
         let worktree = self.worktree_for_entry(entry_id, cx)?;
         cx.emit(Event::DeletedEntry(worktree.read(cx).id(), entry_id));
-        worktree.update(cx, |worktree, cx| worktree.delete_entry(entry_id, cx))
+        self.worktree_store
+            .update(cx, |store, cx| store.delete_entry(entry_id, cx))
     }
 
     #[inline]
@@ -4860,9 +4863,22 @@ impl Project {
         push_to_history: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectTransaction>> {
-        self.lsp_store.update(cx, |lsp_store, cx| {
+        let refactoring = action
+            .lsp_action
+            .action_kind()
+            .is_some_and(|kind| {
+                kind.as_str()
+                    .strip_prefix(CodeActionKind::REFACTOR.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+            .then(|| action.lsp_action.title().to_string());
+        let transaction = self.lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.apply_code_action(buffer_handle, action, push_to_history, cx)
-        })
+        });
+        match refactoring {
+            Some(name) => self.record_refactoring(name, transaction, cx),
+            None => transaction,
+        }
     }
 
     pub fn apply_code_action_kind(
@@ -4922,7 +4938,24 @@ impl Project {
             .language_server_id
             .map(LanguageServerToQuery::Other)
             .unwrap_or(LanguageServerToQuery::FirstCapable);
-        self.request_lsp(buffer, server_to_query, request, cx)
+        let transaction = self.request_lsp(buffer, server_to_query, request, cx);
+        self.record_refactoring("Rename".to_string(), transaction, cx)
+    }
+
+    fn record_refactoring(
+        &self,
+        name: String,
+        transaction: Task<Result<ProjectTransaction>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        let Some(recorder) = self.worktree_store.read(cx).change_recorder() else {
+            return transaction;
+        };
+        cx.spawn(async move |_, cx| {
+            let transaction = transaction.await?;
+            cx.update(|cx| recorder.refactored(&name, &transaction, cx));
+            Ok(transaction)
+        })
     }
 
     pub fn preview_rename<T: ToPointUtf16>(

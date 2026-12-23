@@ -7,6 +7,7 @@ pub mod pending_op;
 use crate::{
     Project, ProjectEnvironment, ProjectItem, ProjectPath,
     buffer_store::{BufferStore, BufferStoreEvent},
+    change_recorder::ChangeRecorder,
     project_settings::ProjectSettings,
     trusted_worktrees::{
         PathTrust, TrustedWorktrees, TrustedWorktreesEvent, TrustedWorktreesStore,
@@ -3212,6 +3213,7 @@ impl GitStore {
                     diffs.remove(buffer_id);
                 }
             }
+            BufferStoreEvent::BufferSaving(_) | BufferStoreEvent::BufferSaved { .. } => {}
             BufferStoreEvent::BufferChangedFilePath { buffer, .. } => {
                 self.activate_parked_repositories_for_buffer(buffer, cx);
                 // Whenever a buffer's file path changes, it's possible that the
@@ -7083,6 +7085,57 @@ impl Repository {
         self.send_keyed_job(description, None, status, job)
     }
 
+    /// Like [`Self::send_job`] for a job that rewrites files of the working copy, which are
+    /// recorded before it runs. `paths` are the files it is about, if not the whole repository.
+    fn send_recorded_job<F, Fut, R>(
+        &mut self,
+        description: &'static str,
+        operation: &'static str,
+        paths: Vec<RepoPath>,
+        status: Option<SharedString>,
+        job: F,
+    ) -> oneshot::Receiver<R>
+    where
+        F: FnOnce(RepositoryState, AsyncApp) -> Fut + 'static,
+        Fut: Future<Output = R> + 'static,
+        R: Send + 'static,
+    {
+        let this = self.this.clone();
+        self.send_job(description, status, move |state, mut cx| async move {
+            let recorder = match &state {
+                RepositoryState::Local(_) => this
+                    .read_with(&cx, |this, cx| this.change_recorder(cx))
+                    .ok()
+                    .flatten(),
+                RepositoryState::Remote(_) => None,
+            };
+            let Some(recorder) = recorder else {
+                return job(state, cx).await;
+            };
+            let recorded = this
+                .update(&mut cx, |this, cx| {
+                    recorder.before_git_operation(operation, this.snapshot.clone(), paths, cx)
+                })
+                .ok()
+                .flatten();
+            if let Some(recorded) = recorded {
+                recorded.await;
+            }
+            let result = job(state, cx.clone()).await;
+            this.update(&mut cx, |this, cx| {
+                recorder.after_git_operation(operation, this.snapshot.clone(), cx)
+            })
+            .ok();
+            result
+        })
+    }
+
+    fn change_recorder(&self, cx: &App) -> Option<Rc<dyn ChangeRecorder>> {
+        let git_store = self.git_store.upgrade()?;
+        let worktree_store = &git_store.read(cx).worktree_store;
+        worktree_store.read(cx).change_recorder()
+    }
+
     fn send_keyed_job<F, Fut, R>(
         &mut self,
         description: &'static str,
@@ -7301,8 +7354,10 @@ impl Repository {
 
         self.spawn_job_with_tracking(paths.clone(), git_status, cx, async move |this, cx| {
             this.update(cx, |this, _cx| {
-                this.send_job(
+                this.send_recorded_job(
                     "checkout_files",
+                    "Git rollback",
+                    paths.clone(),
                     Some(description.into()),
                     move |git_repo, _| async move {
                         match git_repo {
@@ -7349,30 +7404,36 @@ impl Repository {
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
 
-        let receiver = self.send_job("reset", None, move |git_repo, _| async move {
-            match git_repo {
-                RepositoryState::Local(LocalRepositoryState {
-                    backend,
-                    environment,
-                    ..
-                }) => backend.reset(commit, reset_mode, environment).await,
-                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                    client
-                        .request(proto::GitReset {
-                            project_id: project_id.0,
-                            repository_id: id.to_proto(),
-                            commit,
-                            mode: match reset_mode {
-                                ResetMode::Soft => git_reset::ResetMode::Soft.into(),
-                                ResetMode::Mixed => git_reset::ResetMode::Mixed.into(),
-                            },
-                        })
-                        .await?;
+        let receiver = self.send_recorded_job(
+            "reset",
+            "Git reset",
+            Vec::new(),
+            None,
+            move |git_repo, _| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.reset(commit, reset_mode, environment).await,
+                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                        client
+                            .request(proto::GitReset {
+                                project_id: project_id.0,
+                                repository_id: id.to_proto(),
+                                commit,
+                                mode: match reset_mode {
+                                    ResetMode::Soft => git_reset::ResetMode::Soft.into(),
+                                    ResetMode::Mixed => git_reset::ResetMode::Mixed.into(),
+                                },
+                            })
+                            .await?;
 
-                    Ok(())
+                        Ok(())
+                    }
                 }
-            }
-        });
+            },
+        );
 
         let scan_updates_tx =
             self.git_store()
@@ -8491,30 +8552,39 @@ impl Repository {
 
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, _| {
-                this.send_job("stash_entries", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_paths(entries, message, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::Stash {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    paths: entries
-                                        .into_iter()
-                                        .map(|repo_path| repo_path.as_unix_str().to_owned())
-                                        .collect(),
-                                    message,
-                                    staged: None,
-                                })
-                                .await?;
-                            Ok(())
+                this.send_recorded_job(
+                    "stash_entries",
+                    "Git stash",
+                    entries.clone(),
+                    None,
+                    move |git_repo, _cx| async move {
+                        match git_repo {
+                            RepositoryState::Local(LocalRepositoryState {
+                                backend,
+                                environment,
+                                ..
+                            }) => backend.stash_paths(entries, message, environment).await,
+                            RepositoryState::Remote(RemoteRepositoryState {
+                                project_id,
+                                client,
+                            }) => {
+                                client
+                                    .request(proto::Stash {
+                                        project_id: project_id.0,
+                                        repository_id: id.to_proto(),
+                                        paths: entries
+                                            .into_iter()
+                                            .map(|repo_path| repo_path.as_unix_str().to_owned())
+                                            .collect(),
+                                        message,
+                                        staged: None,
+                                    })
+                                    .await?;
+                                Ok(())
+                            }
                         }
-                    }
-                })
+                    },
+                )
             })?
             .await??;
             Ok(())
@@ -8530,27 +8600,36 @@ impl Repository {
 
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, _| {
-                this.send_job("stash_staged", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_staged(message, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::Stash {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    paths: Vec::new(),
-                                    message,
-                                    staged: Some(true),
-                                })
-                                .await?;
-                            Ok(())
+                this.send_recorded_job(
+                    "stash_staged",
+                    "Git stash",
+                    Vec::new(),
+                    None,
+                    move |git_repo, _cx| async move {
+                        match git_repo {
+                            RepositoryState::Local(LocalRepositoryState {
+                                backend,
+                                environment,
+                                ..
+                            }) => backend.stash_staged(message, environment).await,
+                            RepositoryState::Remote(RemoteRepositoryState {
+                                project_id,
+                                client,
+                            }) => {
+                                client
+                                    .request(proto::Stash {
+                                        project_id: project_id.0,
+                                        repository_id: id.to_proto(),
+                                        paths: Vec::new(),
+                                        message,
+                                        staged: Some(true),
+                                    })
+                                    .await?;
+                                Ok(())
+                            }
                         }
-                    }
-                })
+                    },
+                )
             })?
             .await??;
             Ok(())
@@ -8565,26 +8644,35 @@ impl Repository {
         let id = self.id;
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, _| {
-                this.send_job("stash_pop", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_pop(index, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::StashPop {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    stash_index: index.map(|i| i as u64),
-                                })
-                                .await
-                                .context("sending stash pop request")?;
-                            Ok(())
+                this.send_recorded_job(
+                    "stash_pop",
+                    "Git unstash",
+                    Vec::new(),
+                    None,
+                    move |git_repo, _cx| async move {
+                        match git_repo {
+                            RepositoryState::Local(LocalRepositoryState {
+                                backend,
+                                environment,
+                                ..
+                            }) => backend.stash_pop(index, environment).await,
+                            RepositoryState::Remote(RemoteRepositoryState {
+                                project_id,
+                                client,
+                            }) => {
+                                client
+                                    .request(proto::StashPop {
+                                        project_id: project_id.0,
+                                        repository_id: id.to_proto(),
+                                        stash_index: index.map(|i| i as u64),
+                                    })
+                                    .await
+                                    .context("sending stash pop request")?;
+                                Ok(())
+                            }
                         }
-                    }
-                })
+                    },
+                )
             })?
             .await??;
             Ok(())
@@ -8599,26 +8687,35 @@ impl Repository {
         let id = self.id;
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, _| {
-                this.send_job("stash_apply", None, move |git_repo, _cx| async move {
-                    match git_repo {
-                        RepositoryState::Local(LocalRepositoryState {
-                            backend,
-                            environment,
-                            ..
-                        }) => backend.stash_apply(index, environment).await,
-                        RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                            client
-                                .request(proto::StashApply {
-                                    project_id: project_id.0,
-                                    repository_id: id.to_proto(),
-                                    stash_index: index.map(|i| i as u64),
-                                })
-                                .await
-                                .context("sending stash apply request")?;
-                            Ok(())
+                this.send_recorded_job(
+                    "stash_apply",
+                    "Git unstash",
+                    Vec::new(),
+                    None,
+                    move |git_repo, _cx| async move {
+                        match git_repo {
+                            RepositoryState::Local(LocalRepositoryState {
+                                backend,
+                                environment,
+                                ..
+                            }) => backend.stash_apply(index, environment).await,
+                            RepositoryState::Remote(RemoteRepositoryState {
+                                project_id,
+                                client,
+                            }) => {
+                                client
+                                    .request(proto::StashApply {
+                                        project_id: project_id.0,
+                                        repository_id: id.to_proto(),
+                                        stash_index: index.map(|i| i as u64),
+                                    })
+                                    .await
+                                    .context("sending stash apply request")?;
+                                Ok(())
+                            }
                         }
-                    }
-                })
+                    },
+                )
             })?
             .await??;
             Ok(())
@@ -9194,8 +9291,10 @@ impl Repository {
             status.push_str(&format!(" {}", b));
         }
 
-        self.send_job(
+        self.send_recorded_job(
             "pull",
+            "Git pull",
+            Vec::new(),
             Some(status.into()),
             move |git_repo, cx| async move {
                 match git_repo {
@@ -10091,35 +10190,45 @@ impl Repository {
         } else {
             format!("git switch -c {branch_name}").into()
         };
-        self.send_job(
-            "create_branch",
-            Some(status_msg),
-            move |repo, _cx| async move {
-                match repo {
-                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                        backend.create_branch(branch_name, base_branch).await
-                    }
-                    RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                        client
-                            .request(proto::GitCreateBranch {
-                                project_id: project_id.0,
-                                repository_id: id.to_proto(),
-                                branch_name,
-                                base_branch,
-                            })
-                            .await?;
-
-                        Ok(())
-                    }
+        let rewrites_files = base_branch.is_some();
+        let job = move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.create_branch(branch_name, base_branch).await
                 }
-            },
-        )
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    client
+                        .request(proto::GitCreateBranch {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            branch_name,
+                            base_branch,
+                        })
+                        .await?;
+
+                    Ok(())
+                }
+            }
+        };
+        if rewrites_files {
+            self.send_recorded_job(
+                "create_branch",
+                "Git checkout",
+                Vec::new(),
+                Some(status_msg),
+                job,
+            )
+        } else {
+            self.send_job("create_branch", Some(status_msg), job)
+        }
     }
 
     pub fn change_branch(&mut self, branch_name: String) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
-        self.send_job(
+        self.send_recorded_job(
             "change_branch",
+            "Git checkout",
+            Vec::new(),
             Some(format!("git switch {branch_name}").into()),
             move |repo, _cx| async move {
                 match repo {
@@ -10211,8 +10320,10 @@ impl Repository {
     }
 
     pub fn merge_branch(&mut self, branch_name: String) -> oneshot::Receiver<Result<()>> {
-        self.send_job(
+        self.send_recorded_job(
             "merge_branch",
+            "Git merge",
+            Vec::new(),
             Some(format!("git merge {branch_name}").into()),
             move |repo, _cx| async move {
                 match repo {
@@ -10228,8 +10339,10 @@ impl Repository {
     }
 
     pub fn rebase_onto(&mut self, base: String) -> oneshot::Receiver<Result<()>> {
-        self.send_job(
+        self.send_recorded_job(
             "rebase_onto",
+            "Git rebase",
+            Vec::new(),
             Some(format!("git rebase {base}").into()),
             move |repo, _cx| async move {
                 match repo {
@@ -10258,8 +10371,10 @@ impl Repository {
     }
 
     pub fn checkout_revision(&mut self, revision: String) -> oneshot::Receiver<Result<()>> {
-        self.send_job(
+        self.send_recorded_job(
             "checkout_revision",
+            "Git checkout",
+            Vec::new(),
             Some(format!("git checkout --detach {revision}").into()),
             move |repo, _cx| async move {
                 match repo {
