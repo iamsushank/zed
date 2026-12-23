@@ -880,7 +880,7 @@ fn open_settings_editor_with(
     if let Some(existing_window) = existing_window {
         existing_window
             .update(cx, |settings_window, window, cx| {
-                settings_window.original_window = workspace_handle;
+                settings_window.set_original_window(workspace_handle);
 
                 window.activate_window();
                 callback(settings_window, window, cx);
@@ -953,7 +953,7 @@ fn open_settings_editor_with(
                     }
                     for (workspace_handle, callback) in requests {
                         settings_window.update(cx, |settings_window, window, cx| {
-                            settings_window.original_window = workspace_handle;
+                            settings_window.set_original_window(workspace_handle);
                             window.activate_window();
                             callback(settings_window, window, cx);
                         })?;
@@ -4285,6 +4285,14 @@ impl SettingsWindow {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
+    }
+
+    fn set_original_window(&mut self, original_window: Option<WindowHandle<MultiWorkspace>>) {
+        // The custom views were built for the project of the previous window.
+        if self.original_window != original_window {
+            self.custom_views.clear();
+        }
+        self.original_window = original_window;
     }
 
     fn build_custom_views(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {

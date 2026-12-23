@@ -38,6 +38,9 @@ pub(crate) struct FileTemplatesPage {
     selected_kind: usize,
     selected_include: Option<String>,
     selected_code: Option<String>,
+    /// The project the fields were loaded for. Their edits are saved there, even if another
+    /// project has become active since.
+    fields_root: Option<String>,
     name: TemplateField,
     extension: TemplateField,
     kind_label: TemplateField,
@@ -85,6 +88,7 @@ impl FileTemplatesPage {
             selected_kind: 0,
             selected_include: None,
             selected_code: None,
+            fields_root: None,
             name,
             extension,
             kind_label,
@@ -129,6 +133,7 @@ impl FileTemplatesPage {
     }
 
     fn load_fields(&mut self, is_forced: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.fields_root = self.project_root(cx);
         match self.tab {
             TemplateTab::Files => {
                 let Some(draft) = self.draft.clone() else {
@@ -691,7 +696,7 @@ impl TemplatePage for FileTemplatesPage {
 
     fn commit(&mut self, cx: &mut App) -> Option<Task<Result<()>>> {
         let store = self.store.clone()?;
-        let root = self.project_root(cx);
+        let root = self.fields_root.clone();
         match self.tab {
             TemplateTab::Files => {
                 let original = self.draft.clone()?;
