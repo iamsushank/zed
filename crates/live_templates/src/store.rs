@@ -63,8 +63,8 @@ struct GlobalLiveTemplateStore(Entity<LiveTemplateStore>);
 
 impl Global for GlobalLiveTemplateStore {}
 
-/// The live templates and the postfix templates: the built-in ones with the user's changes applied. Observers are notified
-/// when the templates, the options or the load error change.
+/// The live templates and the postfix templates: the built-in ones with the user's changes applied.
+/// Observers are notified when the templates, the options or the load error change.
 pub struct LiveTemplateStore {
     fs: Arc<dyn Fs>,
     path: PathBuf,
