@@ -4,15 +4,16 @@ use anyhow::Context as _;
 use db::kvp::KeyValueStore;
 use debugger_ui::debugger_panel::DebugPanel;
 use gpui::{
-    Action, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollHandle, Subscription, Task,
-    WeakEntity, Window, actions, anchored, deferred, px,
+    Action, AnyWindowHandle, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollHandle,
+    Subscription, Task, WeakEntity, Window, actions, anchored, deferred, px,
 };
 use project::Project;
 use run_configurations::{RunConfigurationType, config_icon};
+use search::{BufferSearchBar, buffer_search::Deploy as DeployBufferSearch};
 use serde::{Deserialize, Serialize};
 use terminal::{TaskStatus, Terminal};
-use terminal_view::terminal_panel::TerminalPanel;
+use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use test_runner::{TestFramework, TestRunnerPanel};
 use ui::{
     Button, ButtonStyle, ContextMenu, Icon, IconButton, IconName, IconSize, Label, LabelCommon,
@@ -20,8 +21,9 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{
-    Workspace,
+    ToolbarItemView as _, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    item::ItemHandle,
 };
 
 use crate::model::{
@@ -101,6 +103,13 @@ pub struct ServicesPanel {
     debug_panel_observer: Option<Subscription>,
     test_runner_observer: Option<Subscription>,
     terminal_panel_observer: Option<Subscription>,
+    window_handle: AnyWindowHandle,
+    /// A second view of the selected terminal, alive only while this panel shows it.
+    output_view: Option<Entity<TerminalView>>,
+    output_search_bar: Option<Entity<BufferSearchBar>>,
+    output_view_sync_task: Task<()>,
+    dock_observers: Vec<Subscription>,
+    center_pane_observers: HashMap<EntityId, Subscription>,
     config_refresh_task: Task<()>,
     session_refresh_task: Task<()>,
     full_refresh_task: Task<()>,
@@ -152,7 +161,7 @@ impl ServicesPanel {
         workspace: WeakEntity<Workspace>,
         project: Entity<Project>,
         serialized: Option<&SerializedServicesPanel>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -162,16 +171,20 @@ impl ServicesPanel {
         let order = ServiceOrder::new();
         let tree = build_tree(&[], &[], &order);
 
-        let mut subscriptions = Vec::new();
+        let mut subscriptions =
+            vec![cx.observe_self(|this, cx| this.schedule_output_view_sync(cx))];
         if let Some(workspace_entity) = workspace.upgrade() {
-            subscriptions.push(cx.subscribe(&workspace_entity, |this, _, event, cx| {
-                if matches!(
-                    event,
-                    workspace::Event::ItemAdded { .. } | workspace::Event::ItemRemoved { .. }
-                ) {
-                    this.schedule_session_refresh(cx);
-                }
-            }));
+            subscriptions.push(
+                cx.subscribe(&workspace_entity, |this, _, event, cx| match event {
+                    workspace::Event::ItemAdded { .. } | workspace::Event::ItemRemoved { .. } => {
+                        this.schedule_session_refresh(cx);
+                    }
+                    workspace::Event::PaneAdded(_)
+                    | workspace::Event::PaneRemoved
+                    | workspace::Event::ActiveItemChanged => this.schedule_output_view_sync(cx),
+                    _ => {}
+                }),
+            );
         }
 
         let mut panel = Self {
@@ -200,6 +213,12 @@ impl ServicesPanel {
             debug_panel_observer: None,
             test_runner_observer: None,
             terminal_panel_observer: None,
+            window_handle: window.window_handle(),
+            output_view: None,
+            output_search_bar: None,
+            output_view_sync_task: Task::ready(()),
+            dock_observers: Vec::new(),
+            center_pane_observers: HashMap::new(),
             config_refresh_task: Task::ready(()),
             session_refresh_task: Task::ready(()),
             full_refresh_task: Task::ready(()),
@@ -271,6 +290,13 @@ impl ServicesPanel {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        if self.dock_observers.is_empty() {
+            let docks = workspace.read(cx).all_docks().map(Entity::clone);
+            self.dock_observers = docks
+                .iter()
+                .map(|dock| cx.observe(dock, |this, _, cx| this.schedule_output_view_sync(cx)))
+                .collect();
+        }
         if self.terminal_panel_observer.is_none()
             && let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx)
         {
@@ -307,6 +333,220 @@ impl ServicesPanel {
                 }
             }));
         }
+    }
+
+    // Deferred for the same reason as session refreshes: the `Workspace` may be borrowed now.
+    fn schedule_output_view_sync(&mut self, cx: &mut Context<Self>) {
+        if !self.is_visible && self.output_view.is_none() {
+            return;
+        }
+        let window_handle = self.window_handle;
+        self.output_view_sync_task = cx.spawn(async move |this, cx| {
+            window_handle
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.sync_output_view(window, cx))
+                })
+                .and_then(|result| result)
+                .log_err();
+        });
+    }
+
+    fn sync_output_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let selected_terminal = self.selected_terminal().filter(|_| self.is_visible);
+        if selected_terminal.is_some() {
+            self.observe_center_panes(&workspace, cx);
+        }
+        let wanted_terminal = selected_terminal
+            .filter(|terminal| !Self::is_shown_elsewhere(terminal, workspace.read(cx), cx));
+        let viewed_terminal = self
+            .output_view
+            .as_ref()
+            .map(|view| view.read(cx).terminal());
+        if wanted_terminal.as_ref() == viewed_terminal {
+            return;
+        }
+
+        self.discard_output_view(window, cx);
+        if let Some(terminal) = wanted_terminal {
+            let workspace = self.workspace.clone();
+            let project = self.project.downgrade();
+            self.output_view = Some(cx.new(|cx| {
+                TerminalView::new(terminal, workspace, None, project, window, cx)
+                    .as_secondary_view()
+            }));
+        }
+        cx.notify();
+    }
+
+    fn discard_output_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.output_view.take() else {
+            return;
+        };
+        let view_had_focus = view.focus_handle(cx).contains_focused(window, cx);
+        let search_had_focus = self
+            .output_search_bar
+            .take()
+            .is_some_and(|search_bar| search_bar.focus_handle(cx).contains_focused(window, cx));
+        if view_had_focus {
+            // The dropped view never hears that it lost focus, so tell the process here.
+            view.read(cx)
+                .terminal()
+                .clone()
+                .update(cx, |terminal, _| terminal.focus_out());
+        }
+        if (view_had_focus || search_had_focus) && self.is_visible {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    fn observe_center_panes(&mut self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) {
+        let panes = workspace.read(cx).panes().to_vec();
+        self.center_pane_observers
+            .retain(|pane_id, _| panes.iter().any(|pane| pane.entity_id() == *pane_id));
+        for pane in panes {
+            self.center_pane_observers
+                .entry(pane.entity_id())
+                .or_insert_with(|| {
+                    cx.observe(&pane, |this, _, cx| this.schedule_output_view_sync(cx))
+                });
+        }
+    }
+
+    /// Two views of one terminal that are both on screen would keep resizing it against each
+    /// other.
+    fn is_shown_elsewhere(terminal: &Entity<Terminal>, workspace: &Workspace, cx: &App) -> bool {
+        let in_center_pane = workspace.panes().iter().any(|pane| {
+            pane.read(cx)
+                .active_item()
+                .and_then(|item| item.act_as::<TerminalView>(cx))
+                .is_some_and(|view| view.read(cx).terminal() == terminal)
+        });
+        in_center_pane
+            || workspace
+                .panel::<TerminalPanel>(cx)
+                .is_some_and(|terminal_panel| {
+                    workspace.all_docks().iter().any(|dock| {
+                        dock.read(cx)
+                            .visible_panel()
+                            .is_some_and(|panel| panel.panel_id() == terminal_panel.entity_id())
+                    }) && terminal_panel.read(cx).shows_terminal(terminal, cx)
+                })
+    }
+
+    fn selected_session(&self) -> Option<&ServiceSession> {
+        match self.selected_key.as_ref()? {
+            ServiceNodeKey::Type(_) => None,
+            ServiceNodeKey::Config { id } => self.tree.find_config(id)?.latest_session(),
+            ServiceNodeKey::Session { id } => {
+                self.tree.find_session(id).map(|(_, session)| session)
+            }
+        }
+    }
+
+    fn selected_terminal(&self) -> Option<Entity<Terminal>> {
+        match self.selected_session()?.kind {
+            SessionKind::Terminal { terminal_id } => {
+                self.terminal_handles.get(&terminal_id)?.upgrade()
+            }
+            SessionKind::Debug { .. } | SessionKind::TestRun { .. } => None,
+        }
+    }
+
+    fn deploy_output_search(
+        &mut self,
+        action: &DeployBufferSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.output_view.clone() else {
+            cx.propagate();
+            return;
+        };
+        let search_bar = self
+            .output_search_bar
+            .get_or_insert_with(|| cx.new(|cx| BufferSearchBar::new(None, window, cx)))
+            .clone();
+        let deployed = search_bar.update(cx, |search_bar, cx| {
+            let item: &dyn ItemHandle = &view;
+            search_bar.set_active_pane_item(Some(item), window, cx);
+            search_bar.deploy(action, None, window, cx)
+        });
+        if deployed {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// The live output of `session`, if it is the terminal this panel currently has a view of.
+    fn render_output(
+        &self,
+        session: &ServiceSession,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let view = self.output_view.clone()?;
+        let kind = session.kind;
+        let SessionKind::Terminal { terminal_id } = kind else {
+            return None;
+        };
+        if view.read(cx).terminal().entity_id().as_u64() != terminal_id {
+            return None;
+        }
+        let search_bar = self
+            .output_search_bar
+            .clone()
+            .filter(|search_bar| !search_bar.read(cx).is_dismissed());
+        let open_label = Self::open_button_label(kind);
+
+        Some(
+            v_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(28.))
+                        .px_2()
+                        .gap_2()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(cx.theme().colors().border)
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .child(Label::new(session.label.clone()).truncate())
+                                .child(
+                                    Label::new(session.status.label())
+                                        .size(LabelSize::Small)
+                                        .color(Self::status_color(session.status)),
+                                ),
+                        )
+                        .child(
+                            IconButton::new("services-output-open", IconName::ArrowUpRight)
+                                .icon_size(IconSize::Small)
+                                .aria_label(open_label)
+                                .tooltip(Tooltip::text(open_label))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_session(kind, window, cx);
+                                })),
+                        ),
+                )
+                .when_some(search_bar, |this, search_bar| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .p_1()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border)
+                            .child(search_bar),
+                    )
+                })
+                .child(div().flex_1().min_h_0().child(view))
+                .into_any_element(),
+        )
     }
 
     fn session_seq(&mut self, session_id: &str) -> u64 {
@@ -1441,6 +1681,11 @@ impl ServicesPanel {
                 let Some(node) = self.tree.find_config(id) else {
                     return div().into_any_element();
                 };
+                if let Some(session) = node.latest_session()
+                    && let Some(output) = self.render_output(session, cx)
+                {
+                    return output;
+                }
                 let latest_session = node.latest_session().map(|session| session.kind);
                 v_flex()
                     .flex_1()
@@ -1498,7 +1743,8 @@ impl ServicesPanel {
                 let Some((_, session)) = self.tree.find_session(id) else {
                     return div().into_any_element();
                 };
-                self.render_session_detail(session, cx)
+                self.render_output(session, cx)
+                    .unwrap_or_else(|| self.render_session_detail(session, cx))
             }
         }
     }
@@ -1551,7 +1797,11 @@ impl Render for ServicesPanel {
                 this.refresh_sessions(cx);
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                // Enter typed into the output or its search bar is not meant for the tree.
+                if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && this.focus_handle.is_focused(window)
+                {
                     this.activate_selected(window, cx);
                     cx.stop_propagation();
                 }
@@ -1592,6 +1842,7 @@ impl Render for ServicesPanel {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .on_action(cx.listener(Self::deploy_output_search))
                             .child(self.render_detail(cx)),
                     )
                     .into_any_element()
@@ -1635,6 +1886,9 @@ impl Panel for ServicesPanel {
         self.is_visible = active;
         if active {
             self.schedule_full_refresh(window, cx);
+        } else if self.output_view.is_some() {
+            self.discard_output_view(window, cx);
+            cx.notify();
         }
     }
 
@@ -1663,13 +1917,14 @@ impl Panel for ServicesPanel {
 mod tests {
     use super::*;
     use fs::FakeFs;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext, WindowHandle};
     use serde_json::json;
-    use settings::SettingsStore;
+    use settings::{SettingsStore, TerminalDockPosition};
     use std::path::Path;
     use std::sync::Arc;
-    use task::{SpawnInTerminal, TaskTemplate};
-    use workspace::AppState;
+    use std::time::Duration;
+    use task::{RevealStrategy, RevealTarget, SpawnInTerminal, TaskId, TaskTemplate};
+    use workspace::{AppState, MultiWorkspace, SaveIntent};
 
     struct RecordingTerminalProvider {
         spawned_labels: Arc<parking_lot::Mutex<Vec<String>>>,
@@ -1820,5 +2075,503 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(*spawned_labels.lock(), vec!["build service"]);
+    }
+
+    struct LiveWorkspace {
+        workspace_window: WindowHandle<MultiWorkspace>,
+        workspace: Entity<Workspace>,
+        panel: Entity<ServicesPanel>,
+        terminal_panel: Entity<TerminalPanel>,
+        debug_panel: Entity<DebugPanel>,
+        test_runner_panel: Entity<TestRunnerPanel>,
+        directory: tempfile::TempDir,
+    }
+
+    async fn live_workspace(cx: &mut TestAppContext) -> LiveWorkspace {
+        cx.executor().allow_parking();
+        debugger_ui::tests::init_test(cx);
+        cx.update(init);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/project", json!({ "main.rs": "fn main() {}\n" }))
+            .await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let workspace_window = debugger_ui::tests::init_test_workspace(&project, cx).await;
+        let (workspace, panel, terminal_panel, debug_panel, test_runner_panel) = workspace_window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let (panel, terminal_panel, debug_panel, test_runner_panel) =
+                    workspace.update(cx, |workspace, cx| {
+                        let workspace_handle = workspace.weak_handle();
+                        let project = workspace.project().clone();
+                        let panel = cx.new(|cx| {
+                            ServicesPanel::new(
+                                workspace_handle.clone(),
+                                project.clone(),
+                                None,
+                                window,
+                                cx,
+                            )
+                        });
+                        let test_runner_panel =
+                            cx.new(|cx| TestRunnerPanel::new(workspace_handle, project, cx));
+                        workspace.add_panel(panel.clone(), window, cx);
+                        workspace.add_panel(test_runner_panel.clone(), window, cx);
+                        (
+                            panel,
+                            workspace.panel::<TerminalPanel>(cx),
+                            workspace.panel::<DebugPanel>(cx),
+                            test_runner_panel,
+                        )
+                    });
+                (
+                    workspace,
+                    panel,
+                    terminal_panel.expect("terminal panel"),
+                    debug_panel.expect("debug panel"),
+                    test_runner_panel,
+                )
+            })
+            .expect("window");
+        cx.run_until_parked();
+        LiveWorkspace {
+            workspace_window,
+            workspace,
+            panel,
+            terminal_panel,
+            debug_panel,
+            test_runner_panel,
+            directory: tempfile::tempdir().expect("temporary directory"),
+        }
+    }
+
+    impl LiveWorkspace {
+        fn open_services(&self, cx: &mut VisualTestContext) {
+            self.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_panel::<ServicesPanel>(window, cx);
+            });
+            cx.run_until_parked();
+        }
+
+        async fn spawn_task(
+            &self,
+            label: &str,
+            command: &str,
+            reveal_target: RevealTarget,
+            cx: &mut VisualTestContext,
+        ) -> Entity<Terminal> {
+            let task = SpawnInTerminal {
+                id: TaskId(label.to_string()),
+                full_label: label.to_string(),
+                label: label.to_string(),
+                command_label: label.to_string(),
+                command: Some(command.to_string()),
+                cwd: Some(self.directory.path().to_path_buf()),
+                reveal: RevealStrategy::Never,
+                reveal_target,
+                ..Default::default()
+            };
+            let spawned = self
+                .terminal_panel
+                .update_in(cx, |panel, window, cx| panel.spawn_task(&task, window, cx));
+            let terminal = spawned.await.expect("spawn task").upgrade();
+            cx.run_until_parked();
+            terminal.expect("live terminal")
+        }
+
+        fn viewed_terminal(&self, cx: &mut VisualTestContext) -> Option<EntityId> {
+            cx.run_until_parked();
+            self.panel.read_with(cx, |panel, cx| {
+                panel
+                    .output_view
+                    .as_ref()
+                    .map(|view| view.read(cx).terminal().entity_id())
+            })
+        }
+
+        fn select(&self, key: ServiceNodeKey, cx: &mut VisualTestContext) {
+            self.panel
+                .update(cx, |panel, cx| panel.select_key(Some(key), cx));
+            cx.run_until_parked();
+        }
+
+        fn activate_terminal(&self, terminal: &Entity<Terminal>, cx: &mut VisualTestContext) {
+            self.terminal_panel.update_in(cx, |panel, window, cx| {
+                panel.activate_terminal(terminal, window, cx)
+            });
+            cx.run_until_parked();
+        }
+
+        fn toggle_dock(&self, position: DockPosition, cx: &mut VisualTestContext) {
+            self.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.toggle_dock(position, window, cx);
+            });
+            cx.run_until_parked();
+        }
+
+        fn status(&self, session_id: &str, cx: &mut VisualTestContext) -> Option<ServiceStatus> {
+            self.panel.read_with(cx, |panel, _| {
+                panel
+                    .tree()
+                    .find_session(session_id)
+                    .map(|(_, session)| session.status)
+            })
+        }
+
+        /// Waits for real processes, whose events arrive from other threads and are then
+        /// batched on the test clock.
+        fn wait_for_status(
+            &self,
+            session_id: &str,
+            expected: ServiceStatus,
+            cx: &mut VisualTestContext,
+        ) {
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if self.status(session_id, cx) == Some(expected) {
+                    return;
+                }
+                cx.executor().advance_clock(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(self.status(session_id, cx), Some(expected), "{session_id}");
+        }
+
+        fn stop(&self, session_id: &str, cx: &mut VisualTestContext) {
+            self.select(
+                ServiceNodeKey::Session {
+                    id: session_id.to_string(),
+                },
+                cx,
+            );
+            self.panel.update(cx, |panel, cx| panel.stop_selected(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    fn session_key(terminal: &Entity<Terminal>) -> ServiceNodeKey {
+        ServiceNodeKey::Session {
+            id: terminal_session_id(terminal),
+        }
+    }
+
+    fn terminal_session_id(terminal: &Entity<Terminal>) -> String {
+        format!("terminal:{}", terminal.entity_id().as_u64())
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_output_view_follows_the_selection(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+        let first = live
+            .spawn_task("first", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        let second = live
+            .spawn_task("second", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        assert_eq!(live.viewed_terminal(cx), None);
+
+        live.select(session_key(&first), cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+        let first_view = live.panel.read_with(cx, |panel, cx| {
+            let view = panel.output_view.as_ref().expect("output view");
+            assert!(view.read(cx).is_secondary_view());
+            assert_eq!(view.read(cx).terminal(), &first);
+            view.downgrade()
+        });
+
+        live.select(session_key(&second), cx);
+        assert_eq!(live.viewed_terminal(cx), Some(second.entity_id()));
+        first_view.assert_released();
+
+        live.select(
+            ServiceNodeKey::Config {
+                id: "first".to_string(),
+            },
+            cx,
+        );
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+
+        live.toggle_dock(DockPosition::Bottom, cx);
+        assert_eq!(live.viewed_terminal(cx), None);
+        live.toggle_dock(DockPosition::Bottom, cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+
+        live.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TerminalPanel>(window, cx);
+        });
+        assert_eq!(live.viewed_terminal(cx), None);
+        live.open_services(cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+
+        let (pane, item_id) = live.terminal_panel.read_with(cx, |panel, cx| {
+            let pane = panel.pane().expect("terminal pane");
+            let item_id = pane
+                .read(cx)
+                .items_of_type::<TerminalView>()
+                .find(|view| view.read(cx).terminal() == &first)
+                .map(|view| view.entity_id())
+                .expect("tab of the first terminal");
+            (pane, item_id)
+        });
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(item_id, SaveIntent::Skip, window, cx)
+        })
+        .await
+        .expect("close terminal tab");
+        assert_eq!(live.viewed_terminal(cx), None);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_typing_and_searching_in_the_output(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+        let terminal = live
+            .spawn_task("echoes", "cat", RevealTarget::Dock, cx)
+            .await;
+        live.select(session_key(&terminal), cx);
+        live.panel.update_in(cx, |panel, window, cx| {
+            let view = panel.output_view.as_ref().expect("output view");
+            window.focus(&view.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_input("typed");
+        cx.simulate_keystrokes("enter");
+        let mut content = String::new();
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            content = terminal.read_with(cx, |terminal, _| terminal.get_content());
+            // Once echoed by the terminal and once printed back by `cat`.
+            if content.matches("typed").count() == 2 {
+                break;
+            }
+            cx.executor().advance_clock(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(content.matches("typed").count(), 2, "{content}");
+        assert_eq!(
+            live.viewed_terminal(cx),
+            Some(terminal.entity_id()),
+            "Enter typed into the output must not activate the tree row"
+        );
+
+        cx.dispatch_action(DeployBufferSearch::find());
+        cx.run_until_parked();
+        live.panel.read_with(cx, |panel, cx| {
+            let search_bar = panel.output_search_bar.as_ref().expect("search bar");
+            assert!(!search_bar.read(cx).is_dismissed());
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_no_output_view_while_shown_in_another_dock(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.terminal.get_or_insert_default().dock =
+                        Some(TerminalDockPosition::Right);
+                });
+            });
+        });
+        cx.run_until_parked();
+        live.open_services(cx);
+        let first = live
+            .spawn_task("first", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        let second = live
+            .spawn_task("second", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        live.select(session_key(&first), cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+
+        live.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TerminalPanel>(window, cx);
+        });
+        assert_eq!(
+            live.viewed_terminal(cx),
+            Some(first.entity_id()),
+            "the other tab is in front"
+        );
+        live.activate_terminal(&first, cx);
+        assert_eq!(live.viewed_terminal(cx), None);
+        live.activate_terminal(&second, cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+
+        live.select(session_key(&second), cx);
+        assert_eq!(live.viewed_terminal(cx), None);
+        live.toggle_dock(DockPosition::Right, cx);
+        assert_eq!(live.viewed_terminal(cx), Some(second.entity_id()));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_no_output_view_while_shown_in_a_center_pane(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+        let first = live
+            .spawn_task("first", "sleep 30", RevealTarget::Center, cx)
+            .await;
+        let second = live
+            .spawn_task("second", "sleep 30", RevealTarget::Center, cx)
+            .await;
+
+        live.select(session_key(&first), cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+        live.activate_terminal(&first, cx);
+        assert_eq!(live.viewed_terminal(cx), None);
+        live.activate_terminal(&second, cx);
+        assert_eq!(live.viewed_terminal(cx), Some(first.entity_id()));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_terminal_session_statuses(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+
+        let stopped = live
+            .spawn_task("stopped", "sleep 30", RevealTarget::Dock, cx)
+            .await;
+        let succeeds = live
+            .spawn_task("succeeds", "sleep 1", RevealTarget::Dock, cx)
+            .await;
+        let fails = live
+            .spawn_task("fails", "sleep 1; exit 3", RevealTarget::Dock, cx)
+            .await;
+        let signalled = live
+            .spawn_task("signalled", "sleep 1; kill -9 $$", RevealTarget::Dock, cx)
+            .await;
+
+        live.stop(&terminal_session_id(&stopped), cx);
+        live.wait_for_status(&terminal_session_id(&stopped), ServiceStatus::Stopped, cx);
+        live.wait_for_status(&terminal_session_id(&succeeds), ServiceStatus::Finished, cx);
+        live.wait_for_status(
+            &terminal_session_id(&fails),
+            ServiceStatus::Failed { exit_code: Some(3) },
+            cx,
+        );
+        live.wait_for_status(
+            &terminal_session_id(&signalled),
+            ServiceStatus::Failed { exit_code: None },
+            cx,
+        );
+    }
+
+    // The fake adapter's request handlers must return the protocol's own large error type.
+    #[expect(clippy::result_large_err)]
+    #[gpui::test]
+    async fn test_debug_session_statuses(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let start = |cx: &mut TestAppContext| {
+            let session =
+                debugger_ui::tests::start_debug_session(&live.workspace_window, cx, |client| {
+                    client.on_request::<dap::requests::Threads, _>(|_, _| {
+                        Ok(dap::ThreadsResponse {
+                            threads: vec![dap::Thread {
+                                id: 1,
+                                name: "main".into(),
+                            }],
+                        })
+                    });
+                    client.on_request::<dap::requests::StackTrace, _>(|_, _| {
+                        Ok(dap::StackTraceResponse {
+                            stack_frames: Vec::new(),
+                            total_frames: None,
+                        })
+                    });
+                })
+                .expect("start debug session");
+            let client = session
+                .update(cx, |session, _| session.adapter_client())
+                .expect("adapter client");
+            (session, client)
+        };
+
+        let (stopped, stopped_client) = start(cx);
+        stopped_client
+            .fake_event(dap::messages::Events::Stopped(dap::StoppedEvent {
+                reason: dap::StoppedEventReason::Pause,
+                description: None,
+                thread_id: Some(1),
+                preserve_focus_hint: None,
+                text: None,
+                all_threads_stopped: None,
+                hit_breakpoint_ids: None,
+            }))
+            .await;
+        cx.run_until_parked();
+        let (finished, finished_client) = start(cx);
+
+        let session_id = |session: &Entity<project::debugger::session::Session>,
+                          cx: &mut TestAppContext| {
+            session.read_with(cx, |session, _| format!("debug:{}", session.session_id().0))
+        };
+        let stopped_id = session_id(&stopped, cx);
+        let finished_id = session_id(&finished, cx);
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+        assert_eq!(live.status(&stopped_id, cx), Some(ServiceStatus::Running));
+        assert_eq!(live.status(&finished_id, cx), Some(ServiceStatus::Running));
+
+        live.stop(&stopped_id, cx);
+        finished_client
+            .fake_event(dap::messages::Events::Terminated(None))
+            .await;
+        cx.run_until_parked();
+        live.panel
+            .update(cx, |panel, cx| panel.refresh_sessions(cx));
+
+        assert_eq!(live.status(&stopped_id, cx), Some(ServiceStatus::Stopped));
+        assert_eq!(live.status(&finished_id, cx), Some(ServiceStatus::Finished));
+        assert!(
+            live.debug_panel
+                .update(cx, |panel, cx| panel.session_summaries(cx))
+                .iter()
+                .all(|summary| summary.is_terminated)
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_test_run_statuses(cx: &mut TestAppContext) {
+        let live = live_workspace(cx).await;
+        let cx = &mut VisualTestContext::from_window(live.workspace_window.into(), cx);
+        live.open_services(cx);
+
+        for (label, command) in [
+            ("stopped", "exec sleep 30"),
+            ("succeeds", "true"),
+            ("fails", "exit 3"),
+        ] {
+            let task = SpawnInTerminal {
+                label: label.to_string(),
+                command: Some(command.to_string()),
+                cwd: Some(live.directory.path().to_path_buf()),
+                ..Default::default()
+            };
+            live.test_runner_panel
+                .update_in(cx, |panel, window, cx| {
+                    panel.start_task(task, TestFramework::Cargo, window, cx)
+                })
+                .detach();
+            cx.run_until_parked();
+        }
+
+        // Starting a run brings the test results to the front.
+        live.open_services(cx);
+        live.wait_for_status("test:1", ServiceStatus::Running, cx);
+        live.stop("test:1", cx);
+        live.wait_for_status("test:1", ServiceStatus::Stopped, cx);
+        live.wait_for_status("test:2", ServiceStatus::Finished, cx);
+        live.wait_for_status("test:3", ServiceStatus::Failed { exit_code: Some(3) }, cx);
     }
 }
