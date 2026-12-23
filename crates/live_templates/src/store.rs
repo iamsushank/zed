@@ -11,7 +11,7 @@ use futures::{StreamExt as _, lock::Mutex};
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Task, WeakEntity,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{builtins::builtin_templates, index::TemplateIndex, model::LiveTemplate};
 
@@ -75,6 +75,7 @@ pub struct LiveTemplateStore {
 /// Loads the templates and keeps them up to date with `live_templates.json` in the config
 /// directory.
 pub fn init(fs: Arc<dyn Fs>, cx: &mut App) {
+    crate::file_templates::init(fs.clone(), cx);
     let path = paths::config_dir().join("live_templates.json");
     let store = cx.new(|cx| LiveTemplateStore::new(fs, path, cx));
     cx.set_global(GlobalLiveTemplateStore(store));
@@ -337,14 +338,17 @@ impl LiveTemplateStore {
     }
 }
 
-async fn read_file(fs: &dyn Fs, path: &Path) -> Result<LiveTemplateFile> {
+pub(crate) async fn read_file<File: DeserializeOwned + Default>(
+    fs: &dyn Fs,
+    path: &Path,
+) -> Result<File> {
     let exists = fs
         .metadata(path)
         .await
         .with_context(|| format!("Failed to read {}", path.display()))?
         .is_some();
     if !exists {
-        return Ok(LiveTemplateFile::default());
+        return Ok(File::default());
     }
     let text = fs
         .load(path)
@@ -353,7 +357,11 @@ async fn read_file(fs: &dyn Fs, path: &Path) -> Result<LiveTemplateFile> {
     serde_json::from_str(&text).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
-async fn write_file(fs: &dyn Fs, path: PathBuf, file: &LiveTemplateFile) -> Result<()> {
+pub(crate) async fn write_file<File: Serialize>(
+    fs: &dyn Fs,
+    path: PathBuf,
+    file: &File,
+) -> Result<()> {
     let text = serde_json::to_string_pretty(file)? + "\n";
     // Writing replaces the file, which would turn a symbolic link into a regular file.
     let target = fs.canonicalize(&path).await.unwrap_or(path);

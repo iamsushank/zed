@@ -303,7 +303,7 @@ fn decapitalize(text: &str) -> String {
 
 /// Splits at characters other than letters and digits, before an upper-case letter that follows a
 /// lower-case one, and before the last letter of an upper-case run (`HTTPResponse`).
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let characters = text.chars().collect::<Vec<_>>();
     let mut words = vec![String::new()];
     for (index, &character) in characters.iter().enumerate() {
