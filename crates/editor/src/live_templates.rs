@@ -8,7 +8,7 @@ use project::{CompletionDisplayOptions, CompletionSource};
 use regex::Regex;
 use settings::SnippetSortOrder;
 
-use super::*;
+use super::{completions::USER_SNIPPETS_SERVER_ID, *};
 
 const MAX_ABBREVIATION_LENGTH: usize = 64;
 
@@ -376,6 +376,46 @@ fn live_template_completion(template: &LiveTemplate, range: Range<text::Anchor>)
     }
 }
 
+pub(super) struct LiveTemplateCompletion {
+    completion: Completion,
+    /// Whether the user added or edited the template.
+    is_customized: bool,
+}
+
+/// Adds the templates, keeping one item for a label that a snippet has too. Snippets of the user
+/// win over built-in templates, and templates over the snippets of a language server.
+pub(super) fn merge_live_templates(
+    completions: &mut Vec<Completion>,
+    mut templates: Vec<LiveTemplateCompletion>,
+) {
+    if templates.is_empty() {
+        return;
+    }
+    let user_snippets = completions
+        .iter()
+        .filter(|completion| completion.source.server_id() == Some(USER_SNIPPETS_SERVER_ID))
+        .map(|completion| completion.label.filter_text().to_string())
+        .collect::<HashSet<_>>();
+    templates.retain(|template| {
+        template.is_customized || !user_snippets.contains(template.completion.label.filter_text())
+    });
+
+    let abbreviations = templates
+        .iter()
+        .map(|template| template.completion.label.filter_text().to_string())
+        .collect::<HashSet<_>>();
+    completions.retain(|completion| {
+        // Functions and the like can have the name of a template, and stay.
+        let is_snippet = match completion.kind() {
+            Some(CompletionItemKind::SNIPPET) => true,
+            Some(CompletionItemKind::KEYWORD) | None => completion.is_snippet(),
+            _ => false,
+        };
+        !is_snippet || !abbreviations.contains(completion.label.filter_text())
+    });
+    completions.extend(templates.into_iter().map(|template| template.completion));
+}
+
 impl Editor {
     /// Expands the abbreviation before the carets. Returns whether there was one, so that the key
     /// can do something else otherwise.
@@ -619,6 +659,85 @@ impl Editor {
         self.completion_tasks.push((id, task));
     }
 
+    /// The templates to list with the other completions. Unless the user asked for completions,
+    /// they are left out where a word is likely meant as such, since Enter would replace it.
+    pub(super) fn live_template_completions(
+        &self,
+        position: Anchor,
+        is_requested: bool,
+        requires_strong_match: bool,
+        cx: &App,
+    ) -> Vec<LiveTemplateCompletion> {
+        if !self.mode.is_full() || self.read_only(cx) {
+            return Vec::new();
+        }
+        let Some(store) = LiveTemplateStore::try_global(cx) else {
+            return Vec::new();
+        };
+        let store = store.read(cx);
+        if !store.show_in_completion() {
+            return Vec::new();
+        }
+        let snapshot = self.buffer.read(cx).read(cx);
+        let caret = position.to_offset(&snapshot);
+        let Some(abbreviation) = abbreviation_before(&snapshot, caret) else {
+            return Vec::new();
+        };
+        let Some(first_character) = abbreviation.chars().next() else {
+            return Vec::new();
+        };
+        if requires_strong_match && abbreviation.chars().nth(1).is_none() {
+            return Vec::new();
+        }
+        let Some(language) = template_language_at(&snapshot, caret) else {
+            return Vec::new();
+        };
+        if !is_requested && !store.index().covers_language(&language) {
+            return Vec::new();
+        }
+        let mut templates = store
+            .index()
+            .with_first_character(&language, first_character);
+        let lowercase_abbreviation = abbreviation.to_lowercase();
+        templates.retain(|template| {
+            if requires_strong_match {
+                template
+                    .abbreviation
+                    .to_lowercase()
+                    .starts_with(&lowercase_abbreviation)
+            } else {
+                is_subsequence(&abbreviation, &template.abbreviation)
+            }
+        });
+        if templates.is_empty() {
+            return Vec::new();
+        }
+        let start = caret.saturating_sub_usize(abbreviation.len());
+        if !is_requested
+            && editable_buffer_at(&snapshot, caret).is_some_and(|(buffer, caret)| {
+                let start = caret.saturating_sub(abbreviation.len());
+                is_in_comment_or_string(buffer, start, caret)
+            })
+        {
+            return Vec::new();
+        }
+        retain_applicable(&mut templates, &snapshot, &language, start, caret);
+
+        let anchors = snapshot
+            .anchor_to_buffer_anchor(snapshot.anchor_before(start))
+            .zip(snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(caret)));
+        let Some(((start, _), (end, _))) = anchors else {
+            return Vec::new();
+        };
+        templates
+            .iter()
+            .map(|template| LiveTemplateCompletion {
+                completion: live_template_completion(template, start..end),
+                is_customized: store.is_customized(&template.id),
+            })
+            .collect()
+    }
+
     /// Filters the open template menu by the text before the caret. Returns false after closing the
     /// menu, when that text cannot be an abbreviation of a listed template.
     pub(super) fn update_live_template_menu(
@@ -721,7 +840,12 @@ mod tests {
     use project::FakeFs;
 
     use super::*;
-    use crate::{editor_tests::init_test, test::editor_test_context::EditorTestContext};
+    use crate::{
+        editor_tests::init_test,
+        test::{
+            editor_lsp_test_context::EditorLspTestContext, editor_test_context::EditorTestContext,
+        },
+    };
 
     async fn template_test_context(cx: &mut TestAppContext) -> EditorTestContext {
         init_test(cx, |_| {});
@@ -1043,6 +1167,72 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_bundled_languages(cx: &mut TestAppContext) {
+        let mut cx = template_test_context(cx).await;
+        save_template(
+            LiveTemplate {
+                contexts: vec!["any".into()],
+                variables: ["className", "methodName"]
+                    .into_iter()
+                    .map(|function| TemplateVariable {
+                        name: function.into(),
+                        expression: format!("{function}()"),
+                        default_value: "none".into(),
+                        skip_if_defined: true,
+                        ..TemplateVariable::default()
+                    })
+                    .collect(),
+                ..rust_template("names", "nm", "$className$ $methodName$")
+            },
+            &mut cx,
+        )
+        .await;
+
+        let typescript = tree_sitter_typescript::LANGUAGE_TYPESCRIPT;
+        for (name, grammar, before, after) in [
+            (
+                "typescript",
+                typescript,
+                "class A extends B {\n\trun(): void {\n\t\tnmˇ\n\t}\n}",
+                "class A extends B {\n\trun(): void {\n\t\tA runˇ\n\t}\n}",
+            ),
+            (
+                "typescript",
+                typescript,
+                "let a = `x ${logˇ}`;",
+                "let a = `x ${console.log(ˇ);}`;",
+            ),
+            (
+                "typescript",
+                typescript,
+                "let a = `x logˇ`;",
+                "let a = `x log  ˇ`;",
+            ),
+            (
+                "go",
+                tree_sitter_go::LANGUAGE,
+                "func (s *S) Run() {\n\tnmˇ\n}",
+                "func (s *S) Run() {\n\tnone Runˇ\n}",
+            ),
+            (
+                "c",
+                tree_sitter_c::LANGUAGE,
+                "static char *run(int a) {\n\tnmˇ;\n}",
+                "static char *run(int a) {\n\tnone runˇ;\n}",
+            ),
+            ("bash", tree_sitter_bash::LANGUAGE, "todoˇ", "# TODO: ˇ"),
+            ("yaml", tree_sitter_yaml::LANGUAGE, "todoˇ", "# TODO: ˇ"),
+        ] {
+            let language = languages::language(name, grammar.into());
+            cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+            cx.set_state(before);
+            cx.run_until_parked();
+            tab(&mut cx);
+            cx.assert_editor_state(after);
+        }
+    }
+
+    #[gpui::test]
     async fn test_completing_fields_open_the_menu(cx: &mut TestAppContext) {
         let mut cx = template_test_context(cx).await;
         save_template(
@@ -1061,5 +1251,143 @@ mod tests {
         tab(&mut cx);
         cx.assert_editor_state("«aˇ»;");
         assert_eq!(menu_labels(&mut cx), Some(vec!["a".into(), "b".into()]));
+    }
+
+    async fn completion_test_context(
+        items: &'static [(&'static str, CompletionItemKind)],
+        cx: &mut TestAppContext,
+    ) -> EditorLspTestContext {
+        init_test(cx, |settings| {
+            settings.defaults.completions = Some(settings::CompletionSettingsContent {
+                words: Some(WordsCompletionMode::Disabled),
+                ..Default::default()
+            });
+        });
+        let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| ::live_templates::init(fs, cx));
+        let cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                completion_provider: Some(lsp::CompletionOptions::default()),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, _, _| async move {
+            Ok(Some(lsp::CompletionResponse::Array(
+                items
+                    .iter()
+                    .map(|(label, kind)| lsp::CompletionItem {
+                        label: label.to_string(),
+                        kind: Some(*kind),
+                        ..lsp::CompletionItem::default()
+                    })
+                    .collect(),
+            )))
+        });
+        cx
+    }
+
+    fn type_text(text: &str, cx: &mut EditorLspTestContext) -> Option<Vec<String>> {
+        cx.simulate_input(text);
+        cx.run_until_parked();
+        menu_labels(cx)
+    }
+
+    #[gpui::test]
+    async fn test_templates_in_the_completion_list(cx: &mut TestAppContext) {
+        let mut cx = completion_test_context(
+            &[
+                ("fnord", CompletionItemKind::VARIABLE),
+                ("fn", CompletionItemKind::FUNCTION),
+                ("fnr", CompletionItemKind::SNIPPET),
+            ],
+            cx,
+        )
+        .await;
+
+        // Below the server's items until the whole abbreviation is typed.
+        cx.set_state("ˇ");
+        let labels = type_text("f", &mut cx).unwrap();
+        let first_template = labels.iter().position(|label| label.contains(' ')).unwrap();
+        assert_eq!(first_template, 2, "{labels:?}");
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| label.starts_with("fnr"))
+                .collect::<Vec<_>>(),
+            ["fnr Function with return type"]
+        );
+
+        let labels = type_text("n", &mut cx).unwrap();
+        assert_eq!(labels[..2], ["fn Function".to_string(), "fn".to_string()]);
+        cx.update_editor(|editor, window, cx| {
+            editor
+                .confirm_completion_replace(&ConfirmCompletionReplace, window, cx)
+                .unwrap()
+                .detach();
+        });
+        cx.assert_editor_state("fn ˇ() {\n    \n}");
+
+        // Not where words are meant as such, unless completions are requested.
+        cx.set_state("// ˇ");
+        let labels = type_text("todo", &mut cx);
+        assert_eq!(labels, None);
+        cx.update_editor(|editor, window, cx| {
+            editor.show_completions(&ShowCompletions, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            menu_labels(&mut cx),
+            Some(vec!["todo TODO comment".to_string()])
+        );
+
+        cx.update(|_, cx| {
+            let store = LiveTemplateStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| store.set_show_in_completion(false, cx))
+        })
+        .await
+        .unwrap();
+        cx.set_state("ˇ");
+        let labels = type_text("fn", &mut cx).unwrap();
+        assert!(
+            labels.iter().all(|label| !label.contains(' ')),
+            "{labels:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_templates_and_snippets_with_one_label(cx: &mut TestAppContext) {
+        let mut cx = completion_test_context(&[], cx).await;
+        cx.update_editor(|editor, _, cx| {
+            let snippets = editor.project().unwrap().read(cx).snippets().clone();
+            snippets.update(cx, |snippets, _| {
+                snippets.add_snippet_for_test(
+                    None,
+                    "snippets.json".into(),
+                    ["loop", "mine"]
+                        .into_iter()
+                        .map(|prefix| {
+                            Arc::new(project::snippet_provider::Snippet {
+                                prefix: vec![prefix.to_string()],
+                                body: "snippet".to_string(),
+                                description: None,
+                                name: prefix.to_string(),
+                            })
+                        })
+                        .collect(),
+                );
+            });
+        });
+
+        cx.set_state("ˇ");
+        assert_eq!(type_text("loop", &mut cx), Some(vec!["loop".to_string()]));
+
+        save_template(rust_template("mine", "mine", "template"), &mut cx).await;
+        cx.set_state("ˇ");
+        assert_eq!(
+            type_text("mine", &mut cx),
+            Some(vec!["mine mine description".to_string()])
+        );
     }
 }

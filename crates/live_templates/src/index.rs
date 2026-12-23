@@ -98,6 +98,15 @@ impl TemplateIndex {
         self.abbreviations.contains(abbreviation)
     }
 
+    /// Whether there are templates for the language in particular, rather than for any.
+    pub fn covers_language(&self, language: &str) -> bool {
+        contexts_of(language)
+            .into_iter()
+            .filter(|context| *context != ANY_CONTEXT)
+            .filter_map(|context| self.by_context.get(context))
+            .any(|templates| !templates.by_abbreviation.is_empty())
+    }
+
     /// Templates whose abbreviation starts with a character, in either case.
     pub fn with_first_character(&self, language: &str, character: char) -> Vec<Arc<LiveTemplate>> {
         self.collect(language, |templates| {
@@ -205,6 +214,8 @@ mod tests {
     #[test]
     fn test_lookup_by_language() {
         let index = index();
+        assert!(index.covers_language("rust") && index.covers_language("sql"));
+        assert!(!index.covers_language("markdown") && !index.covers_language("yaml"));
         assert!(index.has_abbreviation("fn"));
         assert!(!index.has_abbreviation("nothing"));
         assert_eq!(ids(&index.with_abbreviation("rust", "fn")), ["rust.fn"]);

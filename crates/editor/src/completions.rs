@@ -1,4 +1,7 @@
-use super::*;
+use super::{live_templates::merge_live_templates, *};
+
+/// The server that the user's snippets are attributed to in the completion list.
+pub(super) const USER_SNIPPETS_SERVER_ID: LanguageServerId = LanguageServerId(usize::MAX);
 
 impl Editor {
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
@@ -529,17 +532,32 @@ impl Editor {
             .char_classifier_at(buffer_position)
             .scope_context(Some(CharScopeContext::Completion));
 
+        let word_trigger = trigger.as_ref().is_some_and(|trigger| {
+            !trigger.is_empty()
+                && trigger
+                    .chars()
+                    .all(|character| snippet_char_classifier.is_word(character))
+        });
+        let requires_strong_snippet_match = !menu_is_open && !trigger_in_words && word_trigger;
+
+        let live_templates = if provider
+            .as_ref()
+            .is_some_and(|provider| provider.show_snippets())
+        {
+            self.live_template_completions(
+                position,
+                trigger.is_none() && !menu_is_open,
+                requires_strong_snippet_match,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
+
         let snippets = if let Some(provider) = &provider
             && provider.show_snippets()
             && let Some(project) = self.project()
         {
-            let word_trigger = trigger.as_ref().is_some_and(|trigger| {
-                !trigger.is_empty()
-                    && trigger
-                        .chars()
-                        .all(|character| snippet_char_classifier.is_word(character))
-            });
-            let requires_strong_snippet_match = !menu_is_open && !trigger_in_words && word_trigger;
             let load_snippet_completions = !requires_strong_snippet_match
                 || query.as_ref().is_some_and(|query| {
                     let project = project.read(cx);
@@ -643,6 +661,7 @@ impl Editor {
                     .into_iter()
                     .flat_map(|response| response.completions),
             );
+            merge_live_templates(&mut completions, live_templates);
 
             let menu = if completions.is_empty() {
                 None
@@ -1361,7 +1380,7 @@ fn snippet_completions(
                     new_text: snippet.body.clone(),
                     source: CompletionSource::Lsp {
                         insert_range: None,
-                        server_id: LanguageServerId(usize::MAX),
+                        server_id: USER_SNIPPETS_SERVER_ID,
                         resolved: true,
                         lsp_completion: Box::new(lsp::CompletionItem {
                             label: matching_prefix.clone(),

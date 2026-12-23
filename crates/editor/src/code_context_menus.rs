@@ -2331,6 +2331,8 @@ fn exact_case_match_count(query: &str, string_match: &StringMatch) -> usize {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum MatchTier<'a> {
     WordStartMatch {
+        /// A template goes first when its whole abbreviation was typed, and last until then.
+        sort_live_template: u8,
         sort_exact: Reverse<i32>,
         sort_snippet: Reverse<i32>,
         sort_score: Reverse<OrderedFloat<f64>>,
@@ -2430,7 +2432,18 @@ fn match_tier<'a, 'query>(
             0
         });
 
+        let sort_live_template = match &completion.source {
+            CompletionSource::LiveTemplate { .. } if completion.filter_text() == query => 0,
+            CompletionSource::LiveTemplate { .. }
+                if snippet_sort_order != SnippetSortOrder::Top =>
+            {
+                2
+            }
+            _ => 1,
+        };
+
         MatchTier::WordStartMatch {
+            sort_live_template,
             sort_exact,
             sort_snippet,
             sort_score,
@@ -2461,7 +2474,16 @@ fn preselected_candidate<'query>(
     let first_preselected = matches
         .iter()
         .position(|string_match| preselected_candidates.contains(&string_match.candidate_id))?;
-    let best_quality = matches.iter().map(match_quality).min()?;
+    let best_quality = matches
+        .iter()
+        .filter(|string_match| {
+            // Listed below the others until its whole abbreviation is typed.
+            let completion = &completions[string_match.candidate_id];
+            !matches!(completion.source, CompletionSource::LiveTemplate { .. })
+                || completion.filter_text() == query_for_start(completion.match_start)
+        })
+        .map(match_quality)
+        .min()?;
     matches[first_preselected..]
         .iter()
         .find(|string_match| {
