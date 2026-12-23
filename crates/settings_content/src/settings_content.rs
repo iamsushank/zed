@@ -427,6 +427,9 @@ pub struct SettingsContent {
 
     pub journal: Option<JournalSettingsContent>,
 
+    /// Copies of changed files that One IDE keeps on this computer.
+    pub local_history: Option<LocalHistorySettingsContent>,
+
     /// A map of log scopes to the desired log level.
     /// Useful for filtering out noisy logs or enabling more verbose logging.
     ///
@@ -506,6 +509,33 @@ pub struct SettingsContent {
     pub instrumentation: Option<InstrumentationSettingsContent>,
 }
 
+/// Settings for Local History.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct LocalHistorySettingsContent {
+    /// Whether to keep copies of files when they change. Turning this off keeps the copies made
+    /// so far.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+
+    /// How many days of history to keep, from 1 to 365. Only days on which files changed count.
+    ///
+    /// Default: 5
+    pub working_days: Option<u32>,
+
+    /// The most space the history of one project may take on disk in megabytes, from 16 to 16384.
+    ///
+    /// Default: 256
+    pub max_project_size_mb: Option<u64>,
+
+    /// The most space the history of all projects together may take on disk in megabytes, from 16
+    /// to 1048576.
+    ///
+    /// Default: 1024
+    pub max_total_size_mb: Option<u64>,
+}
+
 /// Configuration for developer-oriented instrumentation tools that collect
 /// diagnostic data about a running Zed instance.
 #[with_fallible_options]
@@ -578,7 +608,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, local_history, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
         instrumentation,

@@ -2116,6 +2116,18 @@
     // 2. hour24
     "hour_format": "hour12",
   },
+  // Local History keeps copies of changed files on this computer. Files that Git ignores, files that
+  // match `private_files` or `file_scan_exclusions`, binary files and files over 2 MB are never copied.
+  "local_history": {
+    // Whether to keep copies. Turning this off keeps the copies made so far.
+    "enabled": true,
+    // How many days of history to keep (1-365). Only days on which files changed count.
+    "working_days": 5,
+    // The most space the history of one project may take on disk, in megabytes (16-16384).
+    "max_project_size_mb": 256,
+    // The most space the history of all projects together may take, in megabytes (16-1048576).
+    "max_total_size_mb": 1024,
+  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.
