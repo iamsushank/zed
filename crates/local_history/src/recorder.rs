@@ -1,10 +1,10 @@
 use crate::{
-    HistoryStore, LABEL_EXTERNAL_CHANGE, LABEL_ORIGINAL, LABEL_SAVED, LocalHistorySettings,
-    MAX_FILE_BYTES, NewEntry, RecordWhen, is_recordable, system_time_ms,
+    ContentId, HistoryStore, LABEL_EXTERNAL_CHANGE, LABEL_ORIGINAL, LABEL_SAVED,
+    LocalHistorySettings, MAX_FILE_BYTES, NewEntry, RecordWhen, is_recordable, system_time_ms,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
-use fs::Fs;
+use fs::{CreateOptions, Fs, RemoveOptions};
 use futures::{
     FutureExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
@@ -12,13 +12,13 @@ use futures::{
 };
 use git::repository::RepoPath;
 use gpui::{
-    App, AppContext as _, BackgroundExecutor, Context, Entity, EntityId, Global, Subscription,
-    Task, WeakEntity,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EntityId, Global,
+    Subscription, Task, WeakEntity,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use language::{Buffer, BufferEvent, LineEnding};
 use project::{
-    Project, ProjectTransaction,
+    Project, ProjectPath, ProjectTransaction,
     buffer_store::{BufferStore, BufferStoreEvent, SavedText},
     change_recorder::ChangeRecorder,
     git_store::RepositorySnapshot,
@@ -285,6 +285,71 @@ impl LocalHistory {
             .into_iter()
             .filter_map(|worktree| self.root(&worktree.upgrade()?, cx))
             .collect()
+    }
+
+    /// Brings back the content that a file had. A file that was `deleted` gets its exact bytes,
+    /// unless there is a file again. Any other file is changed in its buffer, so that this can be
+    /// undone, and saved.
+    pub fn restore(
+        &mut self,
+        project: &Entity<Project>,
+        root: Arc<Path>,
+        path: Arc<str>,
+        content: ContentId,
+        deleted: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let store = self.store.clone();
+        let project = project.clone();
+        cx.spawn(async move |this, cx| {
+            let relative_path = RelPath::from_unix_str(path.as_ref())?.into_arc();
+            let content = cx
+                .background_spawn({
+                    let root = root.clone();
+                    async move { store.content(&root, content) }
+                })
+                .await?;
+            if deleted {
+                let fs = project.read_with(cx, |project, _| project.fs().clone());
+                let abs_path = root.join(relative_path.as_std_path());
+                return cx
+                    .background_spawn(
+                        async move { create_file(fs.as_ref(), &abs_path, &content).await },
+                    )
+                    .await;
+            }
+
+            let project_path = this.read_with(cx, |this, cx| {
+                this.worktrees.iter().find_map(|worktree| {
+                    let worktree = worktree.upgrade()?;
+                    let worktree = worktree.read(cx);
+                    (worktree.abs_path() == root).then(|| ProjectPath {
+                        worktree_id: worktree.id(),
+                        path: relative_path.clone(),
+                    })
+                })
+            })?;
+            let project_path = project_path.context("the folder is no longer in the project")?;
+            let buffer = project
+                .update(cx, |project, cx| project.open_buffer(project_path, cx))
+                .await?;
+            this.update(cx, |this, cx| {
+                // It may have changed while nothing was watching it.
+                if this.settings.enabled {
+                    this.record_saved_content(
+                        &buffer,
+                        LABEL_EXTERNAL_CHANGE.into(),
+                        RecordWhen::Changed,
+                        cx,
+                    );
+                }
+            })?;
+            this.read_with(cx, |this, _| this.flush())?.await;
+            replace_text(&buffer, content, cx).await?;
+            project
+                .update(cx, |project, cx| project.save_buffer(buffer, cx))
+                .await
+        })
     }
 
     fn root_for_id(&mut self, id: WorktreeId, cx: &App) -> Option<Root> {
@@ -703,8 +768,8 @@ impl Worker {
         let Job::SavedContent {
             root,
             path,
-            label,
-            when,
+            mut label,
+            mut when,
             modified_ms,
             buffer,
             version,
@@ -722,7 +787,9 @@ impl Worker {
                 .tracked(&root.path, std::slice::from_ref(&key))?
                 .is_empty()
         {
-            return Ok(());
+            // The file may have changed while nothing was watching it.
+            label = LABEL_EXTERNAL_CHANGE.into();
+            when = RecordWhen::Changed;
         }
         let mut files = self.files(&root).await?;
         if !files.may_copy(&path).await {
@@ -1006,6 +1073,57 @@ impl Worker {
             store: self.store.root(),
             ignores: HashMap::default(),
         })
+    }
+}
+
+async fn create_file(fs: &dyn Fs, path: &Path, content: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs.create_dir(parent).await?;
+    }
+    // Fails if there is a file, even one that has only just appeared.
+    fs.create_file(path, CreateOptions::default())
+        .await
+        .context("there is a file with this name again")?;
+    if let Err(error) = fs.write(path, content).await {
+        fs.remove_file(path, RemoveOptions::default())
+            .await
+            .log_err();
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn replace_text(buffer: &Entity<Buffer>, content: Vec<u8>, cx: &mut AsyncApp) -> Result<()> {
+    let content = String::from_utf8(content)?;
+    let has_bom = content.starts_with('\u{feff}');
+    let mut text = content.trim_start_matches('\u{feff}').to_string();
+    let line_ending = LineEnding::detect(&text);
+    LineEnding::normalize(&mut text);
+    let text: Arc<str> = text.into();
+    loop {
+        let diff = buffer
+            .update(cx, |buffer, cx| buffer.diff(text.clone(), cx))
+            .await;
+        let applied = buffer.update(cx, |buffer, cx| {
+            // Typed into since; the diff would leave out those places.
+            if buffer.version() != diff.base_version {
+                return false;
+            }
+            buffer.finalize_last_transaction();
+            buffer.start_transaction();
+            buffer.apply_diff(diff, cx);
+            buffer.end_transaction(cx);
+            buffer.finalize_last_transaction();
+            if buffer.line_ending() != line_ending {
+                buffer.set_line_ending(line_ending, cx);
+            }
+            buffer.set_encoding(encoding_rs::UTF_8);
+            buffer.set_has_bom(has_bom);
+            true
+        });
+        if applied {
+            return Ok(());
+        }
     }
 }
 

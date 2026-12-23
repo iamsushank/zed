@@ -7,7 +7,6 @@ use git::{
 };
 use gpui::{TestAppContext, UpdateGlobal as _};
 use language::{FakeLspAdapter, rust_lang};
-use project::ProjectPath;
 use serde_json::json;
 use std::path::Path;
 use text::Rope;
@@ -850,6 +849,114 @@ async fn git(directory: &Path, arguments: &[&str]) {
     assert!(output.status.success(), "{arguments:?}: {output:?}");
 }
 
+async fn restore(
+    project: &Entity<Project>,
+    path: &str,
+    entry: &HistoryEntry,
+    deleted: bool,
+    cx: &mut TestAppContext,
+) -> Result<()> {
+    let content = entry.content_id().unwrap();
+    let history = history(project, cx);
+    history
+        .update(cx, |history, cx| {
+            history.restore(
+                project,
+                Path::new("/root").into(),
+                path.into(),
+                content,
+                deleted,
+                cx,
+            )
+        })
+        .await
+}
+
+#[gpui::test]
+async fn restores_through_the_open_buffer(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({})).await;
+    fs.insert_file("/root/a.txt", b"\xEF\xBB\xBFone\r\ntwo\r\n".to_vec())
+        .await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let buffer = open(&project, "a.txt", cx).await;
+    type_text(&buffer, "three\n", cx);
+    save(&project, &buffer, cx).await;
+    // Not saved, and only undoing brings it back.
+    type_text(&buffer, "unsaved\n", cx);
+
+    let original = entries(&project, "/root", "a.txt", cx).pop().unwrap();
+    restore(&project, "a.txt", &original, false, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs.load_bytes(Path::new("/root/a.txt")).await.unwrap(),
+        b"\xEF\xBB\xBFone\r\ntwo\r\n"
+    );
+    buffer.update(cx, |buffer, cx| {
+        assert_eq!(buffer.text(), "one\ntwo\n");
+        assert!(!buffer.is_dirty());
+        buffer.undo(cx);
+        assert_eq!(buffer.text(), "one\ntwo\nthree\nunsaved\n");
+    });
+    assert_eq!(
+        listed(&project, "/root", "a.txt", cx)[0].0,
+        LABEL_SAVED,
+        "restoring is recorded like any other change"
+    );
+}
+
+#[gpui::test]
+async fn records_what_a_restore_replaces(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "1" })).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    write(&fs, "/root/a.txt", "2").await;
+    let revision = entries(&project, "/root", "a.txt", cx).remove(0);
+    // As if the file had changed while the project was closed.
+    change_settings(cx, |settings| settings.enabled = Some(false));
+    write(&fs, "/root/a.txt", "unknown").await;
+    cx.run_until_parked();
+    change_settings(cx, |settings| settings.enabled = Some(true));
+    restore(&project, "a.txt", &revision, false, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        pairs(&listed(&project, "/root", "a.txt", cx)),
+        [
+            (LABEL_SAVED, "2"),
+            (LABEL_EXTERNAL_CHANGE, "unknown"),
+            (LABEL_EXTERNAL_CHANGE, "2")
+        ]
+    );
+}
+
+#[gpui::test]
+async fn restores_a_deleted_file_but_never_over_another(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
+    let fs = FakeFs::new(cx.executor());
+    // Line endings that a buffer cannot represent.
+    let content = b"\xEF\xBB\xBFone\r\ntwo\nthree".to_vec();
+    fs.insert_tree("/root", json!({ "dir": {} })).await;
+    fs.insert_file("/root/dir/a.txt", content.clone()).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    delete(&project, "dir", false, cx).await;
+    let deleted = entries(&project, "/root", "dir/a.txt", cx).remove(0);
+    restore(&project, "dir/a.txt", &deleted, true, cx)
+        .await
+        .unwrap();
+    let path = Path::new("/root/dir/a.txt");
+    assert_eq!(fs.load_bytes(path).await.unwrap(), content);
+
+    write(&fs, "/root/dir/a.txt", "another").await;
+    restore(&project, "dir/a.txt", &deleted, true, cx)
+        .await
+        .unwrap_err();
+    assert_eq!(fs.load(path).await.unwrap(), "another");
+}
+
 /// With the real file system, watcher and Git.
 #[gpui::test]
 async fn records_stashes_and_checkouts_of_a_real_repository(cx: &mut TestAppContext) {
@@ -892,6 +999,7 @@ async fn records_stashes_and_checkouts_of_a_real_repository(cx: &mut TestAppCont
         }
         found.unwrap()
     };
+    assert!(!fixture.store_dir().exists(), "opening copies nothing");
     repository
         .update(cx, |repository, cx| repository.stash_tracked(None, cx))
         .await
