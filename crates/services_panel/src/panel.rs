@@ -372,7 +372,7 @@ impl ServicesPanel {
                 live_terminal_ids.insert(terminal_id);
                 new_terminal_handles.insert(terminal_id, terminal.downgrade());
 
-                let (full_label, task_status, title) = {
+                let (full_label, task_status, stop_requested, title) = {
                     let terminal_ref = terminal.read(cx);
                     let Some(task) = terminal_ref.task() else {
                         continue;
@@ -380,6 +380,7 @@ impl ServicesPanel {
                     (
                         task.spawned_task.full_label.clone(),
                         task.status,
+                        task.stop_requested(),
                         terminal_ref.title(true),
                     )
                 };
@@ -391,6 +392,9 @@ impl ServicesPanel {
                         }
                         ServiceStatus::Running
                     }
+                    TaskStatus::Completed { .. } | TaskStatus::Unknown if stop_requested => {
+                        ServiceStatus::Stopped
+                    }
                     TaskStatus::Completed { success: true } => ServiceStatus::Finished,
                     TaskStatus::Completed { success: false } => ServiceStatus::Failed {
                         exit_code: self
@@ -399,7 +403,9 @@ impl ServicesPanel {
                             .copied()
                             .flatten(),
                     },
-                    TaskStatus::Unknown => ServiceStatus::Stopped,
+                    // No exit code without a stop request means the process died on its own,
+                    // for example from a signal.
+                    TaskStatus::Unknown => ServiceStatus::Failed { exit_code: None },
                 };
 
                 let (config_id, config_name, config_type) =
@@ -463,10 +469,12 @@ impl ServicesPanel {
                             RunConfigurationType::Debug,
                         )
                     });
-                let status = if summary.is_terminated {
-                    ServiceStatus::Finished
-                } else {
+                let status = if !summary.is_terminated {
                     ServiceStatus::Running
+                } else if summary.stop_requested {
+                    ServiceStatus::Stopped
+                } else {
+                    ServiceStatus::Finished
                 };
                 let id = format!("debug:{}", summary.session_id);
                 let started_at_seq = self.session_seq(&id);
@@ -502,14 +510,14 @@ impl ServicesPanel {
                         .unwrap_or_else(|| (run.label.clone(), run.label.clone(), fallback_type));
                 let status = if run.running {
                     ServiceStatus::Running
+                } else if run.stop_requested() {
+                    ServiceStatus::Stopped
                 } else if run.exit_code == Some(0) {
                     ServiceStatus::Finished
-                } else if let Some(code) = run.exit_code {
-                    ServiceStatus::Failed {
-                        exit_code: Some(code),
-                    }
                 } else {
-                    ServiceStatus::Stopped
+                    ServiceStatus::Failed {
+                        exit_code: run.exit_code,
+                    }
                 };
                 let id = format!("test:{}", run.id);
                 let started_at_seq = self.session_seq(&id);
