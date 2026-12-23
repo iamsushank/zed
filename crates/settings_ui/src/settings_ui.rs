@@ -6386,6 +6386,53 @@ pub mod test {
     }
 
     #[gpui::test]
+    fn postfix_completion_is_a_section_found_by_search(cx: &mut gpui::TestAppContext) {
+        let (settings_window, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            full_settings_window(window, cx)
+        });
+        let title = "Postfix Completion";
+
+        settings_window.update_in(cx, |settings_window, window, cx| {
+            let entry = settings_window
+                .navbar_entries
+                .iter()
+                .position(|entry| entry.title == title)
+                .unwrap();
+            settings_window.open_and_scroll_to_navbar_entry(entry, None, false, window, cx);
+            assert_eq!(settings_window.current_page().title, "Editor");
+            assert_eq!(crumb_titles(settings_window), ["Editor", "General"]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        settings_window.read_with(cx, |settings_window, _| {
+            assert!(settings_window.custom_views.contains_key(title));
+        });
+
+        for query in ["postfix completion", "postfix template"] {
+            settings_window.update_in(cx, |settings_window, window, cx| {
+                settings_window.search_bar.update(cx, |search_bar, cx| {
+                    search_bar.set_text(query, window, cx);
+                });
+                settings_window.update_matches(cx);
+            });
+            cx.run_until_parked();
+            settings_window.read_with(cx, |settings_window, _| {
+                let found = settings_window
+                    .pages
+                    .iter()
+                    .zip(&settings_window.filter_table)
+                    .flat_map(|(page, matches)| page.items.iter().zip(matches))
+                    .any(|(item, is_match)| {
+                        *is_match
+                            && matches!(item, SettingsPageItem::CustomView(view) if view.title == title)
+                    });
+                assert!(found, "{query}");
+            });
+        }
+    }
+
+    #[gpui::test]
     fn navigation_tree_follows_intellij_order(cx: &mut gpui::TestAppContext) {
         let (settings_window, cx) = cx.add_window_view(|window, cx| {
             register_settings(cx);

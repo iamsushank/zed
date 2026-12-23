@@ -18,7 +18,7 @@ use crate::{
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
     all_language_names,
     pages::{
-        FileTemplatesPage, LiveTemplatesPage, open_audio_test_window,
+        FileTemplatesPage, LiveTemplatesPage, PostfixTemplatesPage, open_audio_test_window,
         render_edit_prediction_setup_page, render_external_agents_page, render_llm_providers_page,
         render_mcp_servers_page, render_sandbox_settings_page, render_skills_setup_page,
         render_tool_permissions_setup_page,
@@ -3546,6 +3546,18 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn postfix_completion_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Postfix Completion"),
+            SettingsPageItem::CustomView(CustomView {
+                title: "Postfix Completion",
+                search_aliases: &["postfix template", "expr.if", "expand", "tab"],
+                files: USER,
+                build: |_, window, cx| cx.new(|cx| PostfixTemplatesPage::new(window, cx)).into(),
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
         which_key_section(),
@@ -3558,6 +3570,7 @@ fn editor_page() -> SettingsPage {
         scrollbar_section(),
         minimap_section(),
         toolbar_section(),
+        postfix_completion_section(),
         vim_settings_section(),
         language_settings_data(),
     );

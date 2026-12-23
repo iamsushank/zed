@@ -7,6 +7,7 @@ mod file_templates_page;
 mod live_templates_page;
 mod llm_providers_page;
 mod mcp_servers_page;
+mod postfix_templates_page;
 mod sandbox_settings;
 mod skill_creator;
 mod skills_setup;
@@ -30,6 +31,7 @@ pub(crate) use llm_providers_page::{
 pub(crate) use mcp_servers_page::{
     McpServerForm, render_add_server_popover, render_mcp_servers_page,
 };
+pub(crate) use postfix_templates_page::PostfixTemplatesPage;
 pub(crate) use sandbox_settings::render_sandbox_settings_page;
 pub use skill_creator::SkillCreatorOpenMode;
 pub(crate) use skill_creator::{

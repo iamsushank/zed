@@ -1,15 +1,20 @@
-//! What the two template pages share: text fields that are written back when left, and the saving
+//! What the template pages share: text fields that are written back when left, and the saving
 //! itself.
 
 use anyhow::Result;
 use editor::{Editor, EditorEvent, actions};
 use gpui::{Context, Entity, Focusable, Subscription, Task, TextStyleRefinement, Window};
+use live_templates::TemplateVariable;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{Banner, prelude::*};
 use util::ResultExt as _;
 
-use crate::components::settings_px;
+use crate::components::{SettingsCheckbox, settings_px};
+
+pub(crate) const FUNCTIONS_HINT: &str = "Functions: className() methodName() fileName() \
+     fileNameWithoutExtension() date(\"yyyy-MM-dd\") time() user() clipboard() complete() \
+     suggestVariableName() commentStart() capitalize(…) camelCase(…) snakeCase(…)";
 
 pub(crate) struct TemplateField {
     pub(crate) editor: Entity<Editor>,
@@ -135,7 +140,164 @@ pub(crate) trait TemplatePage: Sized + 'static {
     }
 }
 
-pub(crate) fn field_box(field: &TemplateField, cx: &App) -> Div {
+/// The fields for a variable that a template body uses.
+pub(crate) struct VariableFields {
+    pub(crate) name: String,
+    pub(crate) expression: TemplateField,
+    default_value: TemplateField,
+    _subscriptions: [Subscription; 2],
+}
+
+/// Makes `fields` those for the variables called `names`, and shows how these are declared.
+pub(crate) fn load_variables<Page: TemplatePage>(
+    fields: &mut Vec<VariableFields>,
+    names: Vec<String>,
+    variables: &[TemplateVariable],
+    is_forced: bool,
+    window: &mut Window,
+    cx: &mut Context<Page>,
+) {
+    let has_same_names = names.iter().eq(fields.iter().map(|field| &field.name));
+    if !has_same_names {
+        *fields = names
+            .into_iter()
+            .map(|name| {
+                let expression = TemplateField::single_line("className()", window, cx);
+                let default_value = TemplateField::single_line("\"value\"", window, cx);
+                let subscriptions = [
+                    Page::save_when_left(&expression, window, cx),
+                    Page::save_when_left(&default_value, window, cx),
+                ];
+                VariableFields {
+                    name,
+                    expression,
+                    default_value,
+                    _subscriptions: subscriptions,
+                }
+            })
+            .collect();
+    }
+    let is_forced = is_forced || !has_same_names;
+    for field in fields {
+        let variable = variables
+            .iter()
+            .find(|variable| variable.name == field.name);
+        let expression = variable.map_or("", |variable| variable.expression.as_str());
+        let default_value = variable.map_or("", |variable| variable.default_value.as_str());
+        field.expression.load(expression, is_forced, window, cx);
+        field
+            .default_value
+            .load(default_value, is_forced, window, cx);
+    }
+}
+
+/// Writes the edited fields to `variables`. `names` are the ones the body uses.
+pub(crate) fn take_variable_changes(
+    fields: &mut [VariableFields],
+    variables: &mut Vec<TemplateVariable>,
+    names: &[String],
+    cx: &App,
+) {
+    for field in fields {
+        if let Some(expression) = field.expression.take_change(cx) {
+            variable_mut(variables, names, &field.name).expression = expression;
+        }
+        if let Some(default_value) = field.default_value.take_change(cx) {
+            variable_mut(variables, names, &field.name).default_value = default_value;
+        }
+    }
+}
+
+/// The variable called `name`. Declaring a variable must not change the order the variables are
+/// visited in, so all `names` that the body uses are declared, in that order.
+pub(crate) fn variable_mut<'a>(
+    variables: &'a mut Vec<TemplateVariable>,
+    names: &[String],
+    name: &str,
+) -> &'a mut TemplateVariable {
+    for used in names {
+        if !variables.iter().any(|variable| variable.name == *used) {
+            variables.push(TemplateVariable {
+                name: used.clone(),
+                ..TemplateVariable::default()
+            });
+        }
+    }
+    let index = variables
+        .iter()
+        .position(|variable| variable.name == name)
+        .unwrap_or_else(|| {
+            variables.push(TemplateVariable {
+                name: name.to_string(),
+                ..TemplateVariable::default()
+            });
+            variables.len() - 1
+        });
+    &mut variables[index]
+}
+
+pub(crate) fn render_variables<Page: TemplatePage>(
+    fields: &[VariableFields],
+    variables: &[TemplateVariable],
+    set_skipped: fn(&mut Page, &str, bool, &mut Window, &mut Context<Page>),
+    cx: &mut Context<Page>,
+) -> Option<Div> {
+    if fields.is_empty() {
+        return None;
+    }
+    let header = |title: &'static str| div().flex_1().child(hint(title));
+    let mut table = v_flex().gap_1().child(
+        h_flex()
+            .gap_2()
+            .child(div().w(settings_px(120.)).child(hint("Variable")))
+            .child(header("Expression"))
+            .child(header("Default value"))
+            .child(div().w(settings_px(96.)).child(hint("Skip if defined"))),
+    );
+    for field in fields {
+        let is_skipped = variables
+            .iter()
+            .any(|variable| variable.name == field.name && variable.skip_if_defined);
+        let name = field.name.clone();
+        let page = cx.weak_entity();
+        let checkbox =
+            SettingsCheckbox::new(SharedString::from(format!("skip-{name}")), is_skipped)
+                .aria_label(format!("Skip {name} if defined"))
+                .on_change(move |is_checked, window, cx| {
+                    page.update(cx, |page, cx| {
+                        set_skipped(page, &name, is_checked, window, cx)
+                    })
+                    .log_err();
+                });
+        table = table.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(settings_px(120.))
+                        .child(Label::new(field.name.clone()).truncate()),
+                )
+                .child(div().flex_1().child(field_box(&field.expression, cx)))
+                .child(div().flex_1().child(field_box(&field.default_value, cx)))
+                .child(div().w(settings_px(96.)).child(checkbox)),
+        );
+    }
+    Some(table)
+}
+
+pub(crate) fn option_row(
+    id: &'static str,
+    label: &'static str,
+    checkbox: SettingsCheckbox,
+) -> gpui::Stateful<Div> {
+    h_flex()
+        .id(id)
+        .gap_2()
+        .child(checkbox.aria_label(label))
+        .child(Label::new(label))
+}
+
+fn field_box(field: &TemplateField, cx: &App) -> Div {
     let colors = cx.theme().colors();
     div()
         .w_full()

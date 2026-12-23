@@ -5,25 +5,19 @@ use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use gpui::{ClickEvent, Context, Entity, Stateful, Subscription, Task, Window};
 use live_templates::{
-    ExpansionKey, LiveTemplate, LiveTemplateStore, TemplateScope, TemplateVariable, body_variables,
+    ExpansionKey, LiveTemplate, LiveTemplateStore, TemplateScope, body_variables,
 };
 use ui::{ListItem, ListItemSpacing, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::template_fields::{
-    Saves, TemplateField, TemplatePage, error_banners, field_box, hint, labeled_field,
-    template_text, toolbar_list,
+    FUNCTIONS_HINT, Saves, TemplateField, TemplatePage, VariableFields, error_banners, hint,
+    labeled_field, load_variables, option_row, render_variables, take_variable_changes,
+    template_text, toolbar_list, variable_mut,
 };
 use crate::components::{SettingsCheckbox, settings_px};
 
 const USER_GROUP: &str = "User";
-
-struct VariableFields {
-    name: String,
-    expression: TemplateField,
-    default_value: TemplateField,
-    _subscriptions: [Subscription; 2],
-}
 
 pub(crate) struct LiveTemplatesPage {
     store: Option<Entity<LiveTemplateStore>>,
@@ -108,43 +102,14 @@ impl LiveTemplatesPage {
         self.contexts
             .load(&draft.contexts.join(", "), is_forced, window, cx);
 
-        let names = body_variables(&draft.body);
-        let has_same_names = names
-            .iter()
-            .eq(self.variables.iter().map(|variable| &variable.name));
-        if !has_same_names {
-            self.variables = names
-                .into_iter()
-                .map(|name| {
-                    let expression = TemplateField::single_line("className()", window, cx);
-                    let default_value = TemplateField::single_line("\"value\"", window, cx);
-                    let subscriptions = [
-                        Self::save_when_left(&expression, window, cx),
-                        Self::save_when_left(&default_value, window, cx),
-                    ];
-                    VariableFields {
-                        name,
-                        expression,
-                        default_value,
-                        _subscriptions: subscriptions,
-                    }
-                })
-                .collect();
-        }
-        for fields in &mut self.variables {
-            let variable = draft
-                .variables
-                .iter()
-                .find(|variable| variable.name == fields.name);
-            let expression = variable.map_or("", |variable| variable.expression.as_str());
-            let default_value = variable.map_or("", |variable| variable.default_value.as_str());
-            fields
-                .expression
-                .load(expression, is_forced || !has_same_names, window, cx);
-            fields
-                .default_value
-                .load(default_value, is_forced || !has_same_names, window, cx);
-        }
+        load_variables(
+            &mut self.variables,
+            body_variables(&draft.body),
+            &draft.variables,
+            is_forced,
+            window,
+            cx,
+        );
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,16 +286,9 @@ impl LiveTemplatesPage {
     fn render_options(&self, store: &Entity<LiveTemplateStore>, cx: &mut Context<Self>) -> Div {
         let expands_with_tab = store.read(cx).expansion_key() == ExpansionKey::Tab;
         let shows_in_completion = store.read(cx).show_in_completion();
-        let option = |id: &'static str, label: &'static str, checkbox: SettingsCheckbox| {
-            h_flex()
-                .id(id)
-                .gap_2()
-                .child(checkbox.aria_label(label))
-                .child(Label::new(label))
-        };
         v_flex()
             .gap_1()
-            .child(option(
+            .child(option_row(
                 "expand-with-tab-option",
                 "Expand abbreviations with Tab",
                 SettingsCheckbox::new("expand-with-tab", expands_with_tab).on_change({
@@ -353,7 +311,7 @@ impl LiveTemplatesPage {
                     }
                 }),
             ))
-            .child(option(
+            .child(option_row(
                 "show-in-completion-option",
                 "Show live templates in code completion",
                 SettingsCheckbox::new("show-in-completion", shows_in_completion).on_change({
@@ -535,54 +493,19 @@ impl LiveTemplatesPage {
             }))
     }
 
-    fn render_variables(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let draft = self.draft.as_ref()?;
-        if self.variables.is_empty() {
-            return None;
+    fn set_variable_skipped(
+        &mut self,
+        name: &str,
+        is_skipped: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_changes(window, cx);
+        if let Some(mut template) = self.draft.clone() {
+            let names = body_variables(&template.body);
+            variable_mut(&mut template.variables, &names, name).skip_if_defined = is_skipped;
+            self.save(template, window, cx);
         }
-        let header = |title: &'static str| div().flex_1().child(hint(title));
-        let mut table = v_flex().gap_1().child(
-            h_flex()
-                .gap_2()
-                .child(div().w(settings_px(120.)).child(hint("Variable")))
-                .child(header("Expression"))
-                .child(header("Default value"))
-                .child(div().w(settings_px(96.)).child(hint("Skip if defined"))),
-        );
-        for fields in &self.variables {
-            let is_skipped = draft
-                .variables
-                .iter()
-                .any(|variable| variable.name == fields.name && variable.skip_if_defined);
-            let name = fields.name.clone();
-            let page = cx.weak_entity();
-            let checkbox =
-                SettingsCheckbox::new(SharedString::from(format!("skip-{name}")), is_skipped)
-                    .aria_label(format!("Skip {name} if defined"))
-                    .on_change(move |is_checked, window, cx| {
-                        page.update(cx, |this, cx| {
-                            this.save_changes(window, cx);
-                            if let Some(mut template) = this.draft.clone() {
-                                variable_mut(&mut template, &name).skip_if_defined = is_checked;
-                                this.save(template, window, cx);
-                            }
-                        })
-                        .log_err();
-                    });
-            table = table.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(settings_px(120.))
-                            .child(Label::new(fields.name.clone()).truncate()),
-                    )
-                    .child(div().flex_1().child(field_box(&fields.expression, cx)))
-                    .child(div().flex_1().child(field_box(&fields.default_value, cx)))
-                    .child(div().w(settings_px(96.)).child(checkbox)),
-            );
-        }
-        Some(table)
     }
 
     fn render_editor(&self, cx: &mut Context<Self>) -> Div {
@@ -608,7 +531,12 @@ impl LiveTemplatesPage {
                 })
                 .log_err();
             });
-        let variables = self.render_variables(cx);
+        let variables = render_variables(
+            &self.variables,
+            &draft.variables,
+            Self::set_variable_skipped,
+            cx,
+        );
         v_flex()
             .gap_2()
             .child(
@@ -640,11 +568,7 @@ impl LiveTemplatesPage {
                     .child(Label::new("Also expand in comments and strings")),
             )
             .children(variables)
-            .child(hint(
-                "Functions: className() methodName() fileName() fileNameWithoutExtension() \
-                 date(\"yyyy-MM-dd\") time() user() clipboard() complete() suggestVariableName() \
-                 commentStart() capitalize(…) camelCase(…) snakeCase(…)",
-            ))
+            .child(hint(FUNCTIONS_HINT))
             .when(is_modified, |this| {
                 this.child(
                     h_flex().child(
@@ -657,35 +581,6 @@ impl LiveTemplatesPage {
                 )
             })
     }
-}
-
-/// The variable of `template` called `name`. Declaring a variable must not change the order the
-/// variables are visited in, so all of them are declared, in that order.
-fn variable_mut<'a>(template: &'a mut LiveTemplate, name: &str) -> &'a mut TemplateVariable {
-    for used in body_variables(&template.body) {
-        if !template
-            .variables
-            .iter()
-            .any(|variable| variable.name == used)
-        {
-            template.variables.push(TemplateVariable {
-                name: used,
-                ..TemplateVariable::default()
-            });
-        }
-    }
-    let index = template
-        .variables
-        .iter()
-        .position(|variable| variable.name == name)
-        .unwrap_or_else(|| {
-            template.variables.push(TemplateVariable {
-                name: name.to_string(),
-                ..TemplateVariable::default()
-            });
-            template.variables.len() - 1
-        });
-    &mut template.variables[index]
 }
 
 impl TemplatePage for LiveTemplatesPage {
@@ -722,14 +617,8 @@ impl TemplatePage for LiveTemplatesPage {
                 .map(str::to_string)
                 .collect();
         }
-        for fields in &mut self.variables {
-            if let Some(expression) = fields.expression.take_change(cx) {
-                variable_mut(&mut template, &fields.name).expression = expression;
-            }
-            if let Some(default_value) = fields.default_value.take_change(cx) {
-                variable_mut(&mut template, &fields.name).default_value = default_value;
-            }
-        }
+        let names = body_variables(&template.body);
+        take_variable_changes(&mut self.variables, &mut template.variables, &names, cx);
         if template == original {
             return None;
         }
