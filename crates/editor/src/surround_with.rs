@@ -236,7 +236,7 @@ impl Editor {
             text: &target.text,
             indentation: &target.indentation,
         };
-        self.expand_live_template(template, vec![range], Some(surrounded), window, cx)
+        self.expand_live_template(template, vec![range], Some(surrounded), None, window, cx)
     }
 }
 

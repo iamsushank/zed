@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
 use ::live_templates::{
-    ExpansionContext, ExpansionKey, LiveTemplate, LiveTemplateStore, SurroundedText,
-    TemplateFunctions, TemplateScope, expand_each, language_id, retain_applicable_at,
+    EXPRESSION_VARIABLE, ExpansionContext, ExpansionKey, LiveTemplate, LiveTemplateStore,
+    SurroundedText, TemplateFunctions, TemplateScope, expand_each, language_id,
+    retain_applicable_at, suggest_variable_name,
 };
 use project::{CompletionDisplayOptions, CompletionSource};
 use regex::Regex;
@@ -41,7 +42,7 @@ fn abbreviation_before(
 }
 
 /// Whether fuzzy matching can find the query in the text.
-fn is_subsequence(query: &str, text: &str) -> bool {
+pub(super) fn is_subsequence(query: &str, text: &str) -> bool {
     let mut characters = text.chars().flat_map(char::to_lowercase);
     query
         .chars()
@@ -80,7 +81,7 @@ pub(super) fn template_language_at(
 }
 
 /// Whether text at `start..end` is part of a comment or a string that begins before it.
-fn is_in_comment_or_string(buffer: &BufferSnapshot, start: usize, end: usize) -> bool {
+pub(super) fn is_in_comment_or_string(buffer: &BufferSnapshot, start: usize, end: usize) -> bool {
     let Some(layer) = buffer.syntax_layers_for_range(start..end, false).last() else {
         return false;
     };
@@ -253,17 +254,30 @@ fn enclosing_name(buffer: &BufferSnapshot, offset: usize, item: EnclosingItem) -
     Some(captures.get(1)?.as_str().to_string())
 }
 
+/// The expression that a postfix template replaces.
+pub(super) struct ReplacedExpression<'a> {
+    pub(super) text: &'a str,
+    /// What `$EXPR$` stands for: the text, possibly in parentheses.
+    pub(super) value: &'a str,
+}
+
 /// Where one copy of a template goes.
 struct ExpansionSite<'a> {
     snapshot: &'a MultiBufferSnapshot,
     position: MultiBufferOffset,
     line_indentation: String,
     indentation_unit: String,
+    expression: Option<&'a str>,
     cx: &'a App,
 }
 
 impl<'a> ExpansionSite<'a> {
-    fn new(snapshot: &'a MultiBufferSnapshot, position: MultiBufferOffset, cx: &'a App) -> Self {
+    fn new(
+        snapshot: &'a MultiBufferSnapshot,
+        position: MultiBufferOffset,
+        expression: Option<&'a str>,
+        cx: &'a App,
+    ) -> Self {
         let line_start = Point::new(position.to_point(snapshot).row, 0);
         let line_indentation = snapshot
             .text_for_range(line_start..position.to_point(snapshot))
@@ -281,6 +295,7 @@ impl<'a> ExpansionSite<'a> {
             position,
             line_indentation,
             indentation_unit,
+            expression,
             cx,
         }
     }
@@ -347,6 +362,11 @@ impl TemplateFunctions for ExpansionSite<'_> {
                 .snapshot
                 .language_scope_at(self.position)
                 .and_then(|scope| Some(scope.line_comment_prefixes().first()?.trim_end().into())),
+            "expressionText" => Some(self.expression?.to_string()),
+            "suggestVariableName" => suggest_variable_name(
+                self.expression?,
+                &template_language_at(self.snapshot, self.position)?,
+            ),
             _ => None,
         }
     }
@@ -490,7 +510,7 @@ impl Editor {
         match applicable.as_slice() {
             [] => false,
             [template] => {
-                self.expand_live_template(template, ranges, None, window, cx)
+                self.expand_live_template(template, ranges, None, None, window, cx)
                     .log_err();
                 true
             }
@@ -551,21 +571,32 @@ impl Editor {
         template: &LiveTemplate,
         ranges: Vec<Range<MultiBufferOffset>>,
         surrounded: Option<SurroundedText>,
+        expression: Option<ReplacedExpression>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let expansions = {
+            let predefined = expression
+                .as_ref()
+                .map(|expression| (EXPRESSION_VARIABLE, expression.value));
             let sites = ranges
                 .iter()
-                .map(|range| ExpansionSite::new(&snapshot, range.start, cx))
+                .map(|range| {
+                    ExpansionSite::new(
+                        &snapshot,
+                        range.start,
+                        expression.as_ref().map(|expression| expression.text),
+                        cx,
+                    )
+                })
                 .collect::<Vec<_>>();
             let contexts = sites
                 .iter()
                 .map(|site| ExpansionContext {
                     functions: site,
                     selection: surrounded,
-                    predefined: &[],
+                    predefined: predefined.as_slice(),
                     line_indentation: &site.line_indentation,
                     indentation_unit: &site.indentation_unit,
                 })
@@ -829,7 +860,7 @@ impl Editor {
                 }
             })
             .collect();
-        self.expand_live_template(&template, ranges, None, window, cx)
+        self.expand_live_template(&template, ranges, None, None, window, cx)
     }
 }
 
