@@ -271,12 +271,28 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         assert_eq!(
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
         );
+    }
+
+    #[gpui::test]
+    async fn test_no_language_suggestion_for_html(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let (workspace, cx) = open_test_workspace(&app_state, cx).await;
+
+        open_file(&workspace, "page.html", cx).await;
+
+        let language_name = workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx)?;
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).language()?.name())
+        });
+        assert_eq!(language_name, Some("HTML".into()));
+        assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
 
     #[gpui::test]
@@ -294,14 +310,14 @@ mod tests {
             let buffer = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
             (workspace.project().clone(), buffer)
         });
-        let html = project
+        let php = project
             .read_with(cx, |project, _| {
-                project.languages().language_for_name("HTML")
+                project.languages().language_for_name("PHP")
             })
             .await
             .unwrap();
         project.update(cx, |project, cx| {
-            project.set_language_for_buffer(&buffer, html, cx);
+            project.set_language_for_buffer(&buffer, php, cx);
         });
         cx.run_until_parked();
 
@@ -321,7 +337,7 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         project
             .update(cx, |project, cx| {
-                project.open_buffer((worktree_id, rel_path("index.html")), cx)
+                project.open_buffer((worktree_id, rel_path("index.php")), cx)
             })
             .await
             .unwrap();
@@ -352,7 +368,7 @@ mod tests {
         });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         open_file(&workspace, "main.gleam", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
@@ -362,7 +378,7 @@ mod tests {
     async fn test_disabling_extension_suggestions_stops_suggestions(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         assert_eq!(
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
@@ -384,7 +400,7 @@ mod tests {
             assert!(!suggestion_dismissed(EMMET_EXTENSION_ID, cx));
         });
 
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
 
@@ -395,7 +411,7 @@ mod tests {
         cx.run_until_parked();
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
@@ -405,7 +421,7 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         assert_eq!(
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
@@ -417,7 +433,7 @@ mod tests {
             workspace.dismiss_notification(&notification_id(EMMET_EXTENSION_ID), cx)
         });
 
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
@@ -428,7 +444,7 @@ mod tests {
         install_emmet_on_disk(&app_state, cx).await;
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
@@ -438,8 +454,8 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
         let (other_workspace, cx) = open_test_workspace(&app_state, cx).await;
-        open_file(&workspace, "index.html", cx).await;
-        open_file(&other_workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
+        open_file(&other_workspace, "index.php", cx).await;
         assert_eq!(
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
@@ -461,7 +477,7 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         let shown = notification_views(&workspace, cx);
         assert_eq!(shown.len(), 1);
 
@@ -479,7 +495,7 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         assert_eq!(
             notification_ids(&workspace, cx),
             vec![notification_id(EMMET_EXTENSION_ID)]
@@ -496,7 +512,7 @@ mod tests {
         install_emmet_on_disk(&app_state, cx).await;
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
 
         app_state
@@ -524,7 +540,7 @@ mod tests {
                 Vec::<&Arc<str>>::new()
             );
         });
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
 
         assert_eq!(
             notification_ids(&workspace, cx),
@@ -558,7 +574,7 @@ mod tests {
         });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
     }
@@ -587,7 +603,7 @@ mod tests {
         });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         assert_eq!(
             notification_ids(&workspace, cx),
@@ -601,7 +617,7 @@ mod tests {
         install_emmet_on_disk(&app_state, cx).await;
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
 
         let uninstall = cx.update(|_, cx| {
@@ -614,7 +630,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
 
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
 
         assert_eq!(
             notification_ids(&workspace, cx),
@@ -643,11 +659,11 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         let shown = notification_views(&workspace, cx);
         assert_eq!(shown.len(), 1);
 
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
 
         let still_shown = notification_views(&workspace, cx);
         assert_eq!(still_shown.len(), 1);
@@ -659,7 +675,7 @@ mod tests {
         let app_state = init_test(cx);
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
         let notification = notification_views(&workspace, cx)
             .pop()
             .unwrap()
@@ -671,7 +687,7 @@ mod tests {
         assert_eq!(notification_ids(&workspace, cx), Vec::new());
         assert!(!cx.update(|_, cx| suggestion_dismissed(EMMET_EXTENSION_ID, cx)));
 
-        open_file(&workspace, "other.html", cx).await;
+        open_file(&workspace, "other.php", cx).await;
 
         assert_eq!(
             notification_ids(&workspace, cx),
@@ -701,7 +717,7 @@ mod tests {
         let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
         let buffer = project
             .update(cx, |project, cx| {
-                project.open_buffer((worktree_id, rel_path("index.html")), cx)
+                project.open_buffer((worktree_id, rel_path("index.php")), cx)
             })
             .await
             .unwrap();
@@ -865,8 +881,9 @@ mod tests {
         fs.insert_tree(
             path!("/root"),
             json!({
-                "index.html": "<div></div>",
-                "other.html": "<span></span>",
+                "index.php": "<div></div>",
+                "other.php": "<span></span>",
+                "page.html": "<div></div>",
                 "main.rs": "fn main() {}",
                 "main.gleam": "pub fn main() {}",
             }),
@@ -877,6 +894,9 @@ mod tests {
             project
                 .languages()
                 .add(Arc::new(test_language("HTML", "html")));
+            project
+                .languages()
+                .add(Arc::new(test_language("PHP", "php")));
             project
                 .languages()
                 .add(Arc::new(test_language("Rust", "rs")));
@@ -927,7 +947,7 @@ mod tests {
         });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
 
-        open_file(&workspace, "index.html", cx).await;
+        open_file(&workspace, "index.php", cx).await;
 
         notification_ids(&workspace, cx)
     }

@@ -238,27 +238,17 @@ pub struct LanguageAdditionSuggestion {
 
 const SUGGESTIONS_BY_LANGUAGE: &[LanguageAdditionSuggestion] = &[LanguageAdditionSuggestion {
     extension_id: "emmet",
+    // Not HTML, CSS, JSX and the like, where the editor expands abbreviations itself.
     languages: &[
         "Angular",
         "Blade",
-        "CSS",
-        "Django",
-        "ERB",
         "Elixir",
         "HEEx",
-        "HTML",
-        "HTML+ERB",
-        "JavaScript",
-        "Jinja2",
-        "LESS",
         "Liquid",
         "Nunjucks",
         "PHP",
-        "SCSS",
         "Statamic Antlers",
-        "TSX",
         "Twig",
-        "Vue.js",
     ],
     title: "Emmet is available for this file",
     description: "Emmet expands abbreviations such as `ul>li*3` into HTML and `m10` into CSS.",
