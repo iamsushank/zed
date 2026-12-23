@@ -15,7 +15,7 @@ use editor::{
     },
 };
 use file_icons::FileIcons;
-use file_templates::NewFileDialog;
+use file_templates::{NewFileDialog, NewMenu};
 use fs::TrashId;
 use git::status::GitSummary;
 use git_ui_core::file_diff_view::FileDiffView;
@@ -58,6 +58,7 @@ use std::{
     collections::HashSet,
     ops::{Neg, Range},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -399,6 +400,8 @@ actions!(
         ExpandAllEntries,
         /// Creates a new directory.
         NewDirectory,
+        /// Opens the New menu.
+        NewElement,
         /// Creates a new file.
         NewFile,
         /// Copies the selected file or directory.
@@ -1231,6 +1234,7 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
+            let new_menu = Rc::new(NewMenu::new(worktree, self.focus_handle.clone(), cx));
             let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1244,167 +1248,202 @@ impl ProjectPanel {
                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
                         })
                     } else {
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
-                            .separator()
-                            .when(is_local, |menu| {
-                                menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
-                                    Box::new(RevealInFileManager),
-                                )
-                            })
-                            .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
-                            })
-                            .when(self.quick_look_entry(window, cx).is_some(), |menu| {
-                                menu.action("Quick Look", Box::new(QuickLook))
-                            })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
-                            .when(is_markdown, |menu| {
-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                            })
-                            .when(is_svg, |menu| {
-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                            })
-                            .when(is_dir, |menu| {
-                                menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
-                            })
-                            .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
-                            })
-                            .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
-                            })
-                            .when(should_show_compare, |menu| {
-                                menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
-                            })
-                            .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
-                            .when(!is_collab, |menu| {
-                                let can_undo = self.undo_manager.can_undo();
-                                let can_redo = self.undo_manager.can_redo();
-
-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
-                            })
-                            .when(is_remote, |menu| {
-                                menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
-                            })
-                            .separator()
-                            .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
-                            .action(
-                                "Copy Relative Path",
-                                Box::new(zed_actions::workspace::CopyRelativePath),
+                        menu.submenu("New", {
+                            let new_menu = new_menu.clone();
+                            move |menu, _, _| new_menu.populate(menu)
+                        })
+                        .separator()
+                        .when(is_local, |menu| {
+                            menu.action(
+                                ui::utils::reveal_in_file_manager_label(is_remote),
+                                Box::new(RevealInFileManager),
                             )
-                            .when(has_git_repo, |menu| {
-                                menu.separator()
-                                    .when(!is_dir && self.has_git_changes(entry_id), |menu| {
-                                        menu.action(
-                                            "Restore File",
-                                            Box::new(git::RestoreFile { skip_prompt: false }),
-                                        )
-                                    })
-                                    .action("Add to .gitignore", Box::new(git::AddToGitignore))
-                                    .action(
-                                        "Add to .git/info/exclude",
-                                        Box::new(git::AddToGitInfoExclude),
+                        })
+                        .when(is_local, |menu| {
+                            menu.action("Open in Default App", Box::new(OpenWithSystem))
+                        })
+                        .when(self.quick_look_entry(window, cx).is_some(), |menu| {
+                            menu.action("Quick Look", Box::new(QuickLook))
+                        })
+                        .action("Open in Terminal", Box::new(OpenInTerminal))
+                        .when(is_markdown, |menu| {
+                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                        })
+                        .when(is_svg, |menu| {
+                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+                        })
+                        .when(is_dir, |menu| {
+                            menu.separator()
+                                .action("Find in Folder…", Box::new(NewSearchInDirectory))
+                        })
+                        .when(is_unfoldable, |menu| {
+                            menu.action("Unfold Directory", Box::new(UnfoldDirectory))
+                        })
+                        .when(is_foldable, |menu| {
+                            menu.action("Fold Directory", Box::new(FoldDirectory))
+                        })
+                        .when(should_show_compare, |menu| {
+                            menu.separator()
+                                .action("Compare Marked Files", Box::new(CompareMarkedFiles))
+                        })
+                        .separator()
+                        .action("Cut", Box::new(Cut))
+                        .action("Copy", Box::new(Copy))
+                        .action("Duplicate", Box::new(Duplicate))
+                        .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                        .when(!is_collab, |menu| {
+                            let can_undo = self.undo_manager.can_undo();
+                            let can_redo = self.undo_manager.can_redo();
+
+                            menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+                                .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+                        })
+                        .when(is_remote, |menu| {
+                            menu.separator()
+                                .action("Download...", Box::new(DownloadFromRemote))
+                        })
+                        .separator()
+                        .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
+                        .action(
+                            "Copy Relative Path",
+                            Box::new(zed_actions::workspace::CopyRelativePath),
+                        )
+                        .when(has_git_repo, |menu| {
+                            menu.separator()
+                                .when(!is_dir && self.has_git_changes(entry_id), |menu| {
+                                    menu.action(
+                                        "Restore File",
+                                        Box::new(git::RestoreFile { skip_prompt: false }),
                                     )
-                                    .when(has_history, |menu| {
-                                        menu.action("View History", Box::new(git::FileHistory))
-                                    })
-                                    .when(!is_dir, |menu| {
-                                        menu.action(
-                                            "Open File Permalink",
-                                            git::OpenFilePermalink.boxed_clone(),
-                                        )
-                                        .action(
-                                            "Copy File Permalink",
-                                            git::CopyFilePermalink.boxed_clone(),
-                                        )
-                                    })
-                            })
-                            .when(!is_root, |menu| {
-                                menu.separator().submenu("Refactor", move |menu, _, _| {
-                                    menu.action("Rename…", Box::new(RenameDialog))
-                                        .action("Move…", Box::new(MoveDialog))
-                                        .action("Copy…", Box::new(CopyDialog))
-                                        .separator()
-                                        .action("Safe Delete…", Box::new(SafeDelete))
                                 })
-                            })
-                            .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
-                            })
-                            .when(!is_root && !is_collab, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
-                            })
-                            .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
-                            })
-                            .when(!is_collab && is_root, |menu| {
-                                menu.separator()
-                                    .action(
-                                        "Add Folders to Project…",
-                                        Box::new(workspace::AddFolderToProject),
+                                .action("Add to .gitignore", Box::new(git::AddToGitignore))
+                                .action(
+                                    "Add to .git/info/exclude",
+                                    Box::new(git::AddToGitInfoExclude),
+                                )
+                                .when(has_history, |menu| {
+                                    menu.action("View History", Box::new(git::FileHistory))
+                                })
+                                .when(!is_dir, |menu| {
+                                    menu.action(
+                                        "Open File Permalink",
+                                        git::OpenFilePermalink.boxed_clone(),
                                     )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
-                            })
-                            .when(is_dir && !is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
                                     .action(
-                                        "Collapse All",
-                                        Box::new(CollapseSelectedEntryAndChildren),
+                                        "Copy File Permalink",
+                                        git::CopyFilePermalink.boxed_clone(),
                                     )
+                                })
+                        })
+                        .when(!is_root, |menu| {
+                            menu.separator().submenu("Refactor", move |menu, _, _| {
+                                menu.action("Rename…", Box::new(RenameDialog))
+                                    .action("Move…", Box::new(MoveDialog))
+                                    .action("Copy…", Box::new(CopyDialog))
+                                    .separator()
+                                    .action("Safe Delete…", Box::new(SafeDelete))
                             })
-                            .when(is_dir && is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandAllEntries))
-                                    .action("Collapse All", Box::new(CollapseAllEntries))
-                            })
+                        })
+                        .when(!should_hide_rename, |menu| {
+                            menu.separator().action("Rename", Box::new(Rename))
+                        })
+                        .when(!is_root && !is_collab, |menu| {
+                            menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+                        })
+                        .when(!is_root, |menu| {
+                            menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                        })
+                        .when(!is_collab && is_root, |menu| {
+                            menu.separator()
+                                .action(
+                                    "Add Folders to Project…",
+                                    Box::new(workspace::AddFolderToProject),
+                                )
+                                .action("Remove from Project", Box::new(RemoveFromProject))
+                        })
+                        .when(is_dir && !is_root, |menu| {
+                            menu.separator()
+                                .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
+                                .action("Collapse All", Box::new(CollapseSelectedEntryAndChildren))
+                        })
+                        .when(is_dir && is_root, |menu| {
+                            menu.separator()
+                                .action("Expand All", Box::new(ExpandAllEntries))
+                                .action("Collapse All", Box::new(CollapseAllEntries))
+                        })
                     }
                 })
             });
 
-            let (position, anchor) = match placement {
-                ContextMenuPlacement::AtMouse(mouse_position) => (mouse_position, None),
-                ContextMenuPlacement::AtEntry => match self.scroll_selection_into_view() {
-                    Some(entry_bounds) => {
-                        let (position, anchor) =
-                            Self::context_menu_placement_for_entry(entry_bounds, window, cx);
-
-                        let shifted_position = position
-                            + if anchor.is_bottom() {
-                                -CONTEXT_MENU_KEYBOARD_OFFSET
-                            } else {
-                                CONTEXT_MENU_KEYBOARD_OFFSET
-                            };
-
-                        (shifted_position, Some(anchor))
-                    }
-                    None => (window.mouse_position(), None),
-                },
-            };
-
-            window.focus(&context_menu.focus_handle(cx), cx);
-            let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
-                this.context_menu.take();
-                cx.notify();
-            });
-            self.context_menu = Some(DeployedContextMenu {
-                menu: context_menu,
-                position,
-                anchor,
-                _subscription: subscription,
-            });
+            self.show_context_menu(context_menu, placement, window, cx);
         }
 
+        cx.notify();
+    }
+
+    fn show_context_menu(
+        &mut self,
+        context_menu: Entity<ContextMenu>,
+        placement: ContextMenuPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (position, anchor) = match placement {
+            ContextMenuPlacement::AtMouse(mouse_position) => (mouse_position, None),
+            ContextMenuPlacement::AtEntry => match self.scroll_selection_into_view() {
+                Some(entry_bounds) => {
+                    let (position, anchor) =
+                        Self::context_menu_placement_for_entry(entry_bounds, window, cx);
+
+                    let shifted_position = position
+                        + if anchor.is_bottom() {
+                            -CONTEXT_MENU_KEYBOARD_OFFSET
+                        } else {
+                            CONTEXT_MENU_KEYBOARD_OFFSET
+                        };
+
+                    (shifted_position, Some(anchor))
+                }
+                None => (window.mouse_position(), None),
+            },
+        };
+
+        window.focus(&context_menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu.take();
+            cx.notify();
+        });
+        self.context_menu = Some(DeployedContextMenu {
+            menu: context_menu,
+            position,
+            anchor,
+            _subscription: subscription,
+        });
+    }
+
+    /// The New menu on its own, at the selected entry.
+    fn new_element(&mut self, _: &NewElement, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry_id) = self
+            .selection
+            .map(|selection| selection.entry_id)
+            .or(self.state.last_worktree_root_id)
+        else {
+            return;
+        };
+        let project = self.project.read(cx);
+        let Some(worktree) = project.worktree_for_entry(entry_id, cx) else {
+            return;
+        };
+        let worktree = worktree.read(cx);
+        let new_menu = NewMenu::new(worktree, self.focus_handle.clone(), cx);
+        self.selection = Some(SelectedEntry {
+            worktree_id: worktree.id(),
+            entry_id,
+        });
+        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
+            new_menu.populate(menu.header("New"))
+        });
+        self.show_context_menu(context_menu, ContextMenuPlacement::AtEntry, window, cx);
         cx.notify();
     }
 
@@ -8087,6 +8126,7 @@ impl Render for ProjectPanel {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))
                         .on_action(cx.listener(Self::new_from_template))
+                        .on_action(cx.listener(Self::new_element))
                         .on_action(cx.listener(Self::rename))
                         .on_action(cx.listener(Self::rename_dialog))
                         .on_action(cx.listener(Self::move_dialog))

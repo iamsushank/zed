@@ -1,10 +1,12 @@
-//! Creating a file from a file template: the name dialog and the creation itself. Everything goes
-//! through the project, so that it works in remote projects too.
+//! File templates in the project panel: the New menu, the name dialog and the creation itself.
+//! Everything goes through the project, so that it works in remote projects too.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, bail};
+use collections::HashSet;
 use editor::{Editor, EditorEvent, MultiBufferOffset};
+use file_icons::FileIcons;
 use gpui::{
     App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Render, Subscription, WeakEntity, Window, prelude::*,
@@ -14,16 +16,99 @@ use live_templates::{
     TemplateFragment,
 };
 use project::{Project, ProjectPath, Worktree, WorktreeId};
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, ListItem, ListItemSpacing, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
-use workspace::{ModalView, OpenOptions, OpenVisible, Workspace, notifications::NotifyTaskExt as _};
+use workspace::{
+    ModalView, OpenOptions, OpenVisible, Workspace, notifications::NotifyTaskExt as _,
+};
 use worktree::CreatedEntry;
 
-use crate::{ProjectPanel, undo::Change};
+use crate::{NewDirectory, NewFile, NewFromTemplate, ProjectPanel, undo::Change};
 
 /// What the file template store keys a project's own templates by.
 pub(crate) fn template_root(worktree: &Worktree) -> String {
     worktree.abs_path().to_string_lossy().into_owned()
+}
+
+/// The entries of the New menu. Building them must not touch the disk, so the kind of project is
+/// told from the root entries the worktree already lists.
+pub(crate) struct NewMenu {
+    focus_handle: FocusHandle,
+    templates: Vec<NewMenuTemplate>,
+}
+
+struct NewMenuTemplate {
+    id: String,
+    name: SharedString,
+    icon: Option<SharedString>,
+}
+
+impl NewMenu {
+    pub(crate) fn new(worktree: &Worktree, focus_handle: FocusHandle, cx: &App) -> Self {
+        let root_entries = worktree
+            .child_entries(RelPath::empty())
+            .filter_map(|entry| {
+                let name = entry.path.file_name()?;
+                Some(if entry.is_dir() {
+                    format!("{name}/")
+                } else {
+                    name.to_string()
+                })
+            })
+            .collect::<HashSet<_>>();
+        let project_type = live_templates::detect_project_type(&root_entries);
+        let root = template_root(worktree);
+        let templates = FileTemplateStore::try_global(cx)
+            .map(|store| store.read(cx).templates(Some(&root)))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|template| live_templates::offered_in_new_menu(template, project_type))
+            .map(|template| {
+                let sample = template.sample_file_name(template.kinds.first());
+                NewMenuTemplate {
+                    icon: FileIcons::get_icon(Path::new(&sample), cx),
+                    name: template.name.into(),
+                    id: template.id,
+                }
+            })
+            .collect();
+        Self {
+            focus_handle,
+            templates,
+        }
+    }
+
+    pub(crate) fn populate(&self, menu: ContextMenu) -> ContextMenu {
+        let mut menu = menu
+            .context(self.focus_handle.clone())
+            .action("File", Box::new(NewFile))
+            .action("Directory", Box::new(NewDirectory));
+        if !self.templates.is_empty() {
+            menu = menu.separator();
+        }
+        for template in &self.templates {
+            let focus_handle = self.focus_handle.clone();
+            let action = NewFromTemplate {
+                template: template.id.clone(),
+            };
+            let mut entry =
+                ContextMenuEntry::new(template.name.clone()).handler(move |window, cx| {
+                    window.focus(&focus_handle, cx);
+                    window.dispatch_action(Box::new(action.clone()), cx);
+                });
+            if let Some(icon) = &template.icon {
+                entry = entry.custom_icon_path(icon.clone());
+            }
+            menu = menu.item(entry);
+        }
+        menu.separator().action(
+            "Edit File Templates…",
+            Box::new(zed_actions::OpenSettingsPage {
+                page: "File and Code Templates".into(),
+                target: None,
+            }),
+        )
+    }
 }
 
 /// Where the files of a new-file dialog go, and what it needs to fill them.
@@ -293,9 +378,7 @@ async fn create_file(
                 sibling_go_package(project, &worktree, &target_directory, cx).await;
             live_templates::infer_go_package(&root_name, &segments, sibling_package.as_deref())
         }
-        Some(PackageStyle::Php) => {
-            php_namespace(project, &worktree, &target_directory, cx).await
-        }
+        Some(PackageStyle::Php) => php_namespace(project, &worktree, &target_directory, cx).await,
         Some(PackageStyle::Csharp) => {
             let (namespace, is_file_scoped) =
                 csharp_namespace(project, &worktree, &target_directory, cx).await;
@@ -320,9 +403,7 @@ async fn create_file(
             user: &user,
             now: chrono::Local::now().fixed_offset(),
         },
-        &|name| {
-            live_templates::find_fragment(&request.includes, &request.code_templates, name)
-        },
+        &|name| live_templates::find_fragment(&request.includes, &request.code_templates, name),
     );
 
     if dialog.upgrade().is_none() {
@@ -463,9 +544,9 @@ fn nearest_file<'a>(
     matches: impl Fn(&str) -> bool,
 ) -> Option<(&'a RelPath, Arc<RelPath>)> {
     directory.ancestors().find_map(|ancestor| {
-        let entry = worktree.child_entries(ancestor).find(|entry| {
-            entry.is_file() && entry.path.file_name().is_some_and(&matches)
-        })?;
+        let entry = worktree
+            .child_entries(ancestor)
+            .find(|entry| entry.is_file() && entry.path.file_name().is_some_and(&matches))?;
         Some((ancestor, entry.path.clone()))
     })
 }
@@ -534,10 +615,7 @@ async fn csharp_namespace(
         .unwrap_or_default();
     let root_namespace = live_templates::csproj_root_namespace(&text, &file_name);
     (
-        live_templates::infer_csharp_namespace(
-            &segments_below(directory, folder),
-            &root_namespace,
-        ),
+        live_templates::infer_csharp_namespace(&segments_below(directory, folder), &root_namespace),
         live_templates::csproj_file_scoped(&text),
     )
 }
@@ -594,15 +672,17 @@ impl Render for NewFileDialog {
             .capture_action(cx.listener(|this, _: &zed_actions::editor::MoveUp, _, cx| {
                 this.move_selection(false, cx)
             }))
-            .capture_action(cx.listener(|this, _: &zed_actions::editor::MoveDown, _, cx| {
-                this.move_selection(true, cx)
-            }))
-            .capture_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
-                this.move_selection(false, cx)
-            }))
-            .capture_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {
-                this.move_selection(true, cx)
-            }))
+            .capture_action(
+                cx.listener(|this, _: &zed_actions::editor::MoveDown, _, cx| {
+                    this.move_selection(true, cx)
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.move_selection(false, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &menu::SelectNext, _, cx| this.move_selection(true, cx)),
+            )
             .elevation_2(cx)
             .w(rems(24.))
             .p_2()
@@ -631,7 +711,7 @@ impl Render for NewFileDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NewFromTemplate, project_panel_tests::select_path};
+    use crate::{NewElement, project_panel_tests::select_path};
     use fs::{FakeFs, Fs as _};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
@@ -678,7 +758,9 @@ mod tests {
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
     ) -> Option<Entity<NewFileDialog>> {
-        workspace.read_with(cx, |workspace, cx| workspace.active_modal::<NewFileDialog>(cx))
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<NewFileDialog>(cx)
+        })
     }
 
     fn start(template: &str, cx: &mut VisualTestContext) {
@@ -723,7 +805,10 @@ mod tests {
         assert_eq!(fs.load(path).await.unwrap(), expected);
         let (text, caret) = active_text_and_caret(&workspace, cx);
         assert_eq!(text, expected);
-        assert_eq!(&text[..caret], "package com.acme;\n\npublic class Foo {\n    ");
+        assert_eq!(
+            &text[..caret],
+            "package com.acme;\n\npublic class Foo {\n    "
+        );
         workspace.read_with(cx, |workspace, cx| {
             let project = workspace.project().read(cx);
             let selection = panel.read(cx).selection.unwrap();
@@ -748,9 +833,48 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_the_new_popup_creates_from_the_chosen_template(cx: &mut TestAppContext) {
+        let (fs, workspace, panel, cx) = set_up(json!({ "src": {} }), cx).await;
+        select_path(&panel, "root/src", cx);
+        cx.dispatch_action(NewElement);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| assert!(panel.context_menu.is_some()));
+
+        // File, Directory, then the templates.
+        cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(menu::SelectNext);
+        cx.dispatch_action(menu::SelectNext);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert!(dialog(&workspace, cx).is_some());
+
+        enter("Shape", cx);
+        // The first kind of a Rust file is an empty module.
+        assert_eq!(
+            fs.load(Path::new("/root/src/shape.rs")).await.unwrap(),
+            "\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_new_menu_follows_the_kind_of_project(cx: &mut TestAppContext) {
+        let (_fs, _workspace, panel, cx) = set_up(json!({ "Cargo.toml": "" }), cx).await;
+        let templates = panel.update(cx, |panel, cx| {
+            let worktree = panel.project.read(cx).visible_worktrees(cx).next().unwrap();
+            NewMenu::new(worktree.read(cx), panel.focus_handle.clone(), cx)
+                .templates
+                .iter()
+                .map(|template| template.id.clone())
+                .collect::<Vec<_>>()
+        });
+        let offers = |id: &str| templates.iter().any(|template| template == id);
+        assert!(offers("rust") && offers("typescript"), "{templates:?}");
+        assert!(!offers("java") && !offers("file"), "{templates:?}");
+    }
+
+    #[gpui::test]
     async fn test_arrows_switch_the_kind_and_existing_files_are_kept(cx: &mut TestAppContext) {
-        let (fs, workspace, panel, cx) =
-            set_up(json!({ "src": { "shape.rs": "kept" } }), cx).await;
+        let (fs, workspace, panel, cx) = set_up(json!({ "src": { "shape.rs": "kept" } }), cx).await;
         select_path(&panel, "root/src/shape.rs", cx);
         start("rust", cx);
         enter("Shape", cx);

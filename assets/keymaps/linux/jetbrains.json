@@ -214,6 +214,7 @@
       "shift-f6": "project_panel::Rename",
       "f6": "project_panel::MoveDialog",
       "f5": "project_panel::CopyDialog",
+      "alt-insert": "project_panel::NewElement",
     },
   },
   {
