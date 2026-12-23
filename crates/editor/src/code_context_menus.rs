@@ -2779,7 +2779,15 @@ impl CodeActionsMenu {
 
     fn first_selectable_in(rows: &[CodeActionsMenuRow]) -> Option<usize> {
         rows.iter()
-            .position(|row| matches!(row, CodeActionsMenuRow::Item { disabled_reason: None, .. }))
+            .position(|row| {
+                matches!(
+                    row,
+                    CodeActionsMenuRow::Item {
+                        disabled_reason: None,
+                        ..
+                    }
+                )
+            })
             .or_else(|| {
                 rows.iter()
                     .position(|row| matches!(row, CodeActionsMenuRow::Item { .. }))
@@ -3758,7 +3766,12 @@ mod tests {
                     false,
                     None,
                 ),
-                test_code_action("Inline variable", Some(lsp::CodeActionKind::REFACTOR_INLINE), false, None),
+                test_code_action(
+                    "Inline variable",
+                    Some(lsp::CodeActionKind::REFACTOR_INLINE),
+                    false,
+                    None,
+                ),
             ])),
             Vec::new(),
             TaskContext::default(),

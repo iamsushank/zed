@@ -6841,12 +6841,7 @@ impl LspStore {
                     continue;
                 }
                 let capable = applicable_lsp_command_capabilities_for_buffer(
-                    local,
-                    &request,
-                    buffer,
-                    adapter,
-                    server,
-                    cx,
+                    local, &request, buffer, adapter, server, cx,
                 )
                 .next()
                 .is_some();
@@ -6865,17 +6860,16 @@ impl LspStore {
         let Some(file) = File::from_dyn(buffer.read(cx).file()).and_then(File::as_local) else {
             return Task::ready(Ok(None));
         };
-        let lsp_params = match crate::lsp_command::make_lsp_text_document_position(
-            &file.abs_path(cx),
-            position,
-        ) {
-            Ok(text_document_position) => lsp::RenameParams {
-                text_document_position,
-                new_name,
-                work_done_progress_params: Default::default(),
-            },
-            Err(err) => return Task::ready(Err(err)),
-        };
+        let lsp_params =
+            match crate::lsp_command::make_lsp_text_document_position(&file.abs_path(cx), position)
+            {
+                Ok(text_document_position) => lsp::RenameParams {
+                    text_document_position,
+                    new_name,
+                    work_done_progress_params: Default::default(),
+                },
+                Err(err) => return Task::ready(Err(err)),
+            };
         let server_id = language_server.server_id();
         let request_timeout = ProjectSettings::get_global(cx)
             .global_lsp_settings
