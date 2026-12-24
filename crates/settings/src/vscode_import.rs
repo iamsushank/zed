@@ -216,6 +216,7 @@ impl VsCodeSettings {
             journal: None,
             local_history: None,
             shelf: None,
+            docker: None,
             language_models: None,
             line_indicator_format: None,
             log: None,

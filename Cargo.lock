@@ -5102,6 +5102,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "docker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "libc",
+ "log",
+ "menu",
+ "multi_buffer",
+ "parking_lot",
+ "paths",
+ "project",
+ "regex",
+ "serde",
+ "serde_json",
+ "settings",
+ "shellexpand",
+ "shlex 2.0.1",
+ "task",
+ "tempfile",
+ "terminal",
+ "terminal_view",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "util",
+ "which",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "docs_preprocessor"
 version = "0.1.0"
 dependencies = [
@@ -17340,6 +17377,7 @@ dependencies = [
  "dap",
  "db",
  "debugger_ui",
+ "docker",
  "fs",
  "gpui",
  "icons",

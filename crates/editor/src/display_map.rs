@@ -178,6 +178,7 @@ pub enum HighlightKey {
     PickerPreview,
     ProjectSearchView,
     Rename,
+    RequestFile(usize),
     SearchWithinRange,
     SelectedTextHighlight,
     SyntaxTreeView(usize),

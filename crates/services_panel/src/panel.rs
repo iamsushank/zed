@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Context as _;
 use db::kvp::KeyValueStore;
 use debugger_ui::debugger_panel::DebugPanel;
+use docker::{DockerTree, DockerTreeEvent};
 use gpui::{
     Action, AnyWindowHandle, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollHandle,
@@ -63,6 +64,7 @@ const TREE_PANEL_WIDTH: f32 = 280.;
 const TREE_INDENT_STEP: f32 = 12.;
 
 pub fn init(cx: &mut App) {
+    docker::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<ServicesPanel>(window, cx);
@@ -92,6 +94,7 @@ pub struct ServicesPanel {
     sessions: Vec<ServiceSession>,
     order: ServiceOrder,
     tree: ServiceTree,
+    docker_tree: Entity<DockerTree>,
     tree_scroll_handle: ScrollHandle,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     next_session_seq: u64,
@@ -188,6 +191,18 @@ impl ServicesPanel {
             );
         }
 
+        let docker_tree =
+            cx.new(|cx| DockerTree::new(workspace.clone(), project.clone(), window, cx));
+        subscriptions.push(cx.subscribe(
+            &docker_tree,
+            |this, docker_tree, _: &DockerTreeEvent, cx| {
+                if docker_tree.read(cx).has_selection() {
+                    this.selected_key = None;
+                }
+                cx.notify();
+            },
+        ));
+
         let mut panel = Self {
             focus_handle,
             workspace,
@@ -202,6 +217,7 @@ impl ServicesPanel {
             sessions: Vec::new(),
             order,
             tree,
+            docker_tree,
             tree_scroll_handle: ScrollHandle::new(),
             context_menu: None,
             next_session_seq: 1,
@@ -801,6 +817,8 @@ impl ServicesPanel {
 
     pub fn select_key(&mut self, key: Option<ServiceNodeKey>, cx: &mut Context<Self>) {
         self.selected_key = key;
+        self.docker_tree
+            .update(cx, |docker_tree, cx| docker_tree.clear_selection(cx));
         cx.notify();
     }
 
@@ -1109,7 +1127,7 @@ impl ServicesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_key = Some(key.clone());
+        self.select_key(Some(key.clone()), cx);
         let (can_run, is_running, can_debug, can_edit, open_target) = match &key {
             ServiceNodeKey::Type(_) => return,
             ServiceNodeKey::Config { id } => {
@@ -1676,6 +1694,10 @@ impl ServicesPanel {
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let docker_tree = self.docker_tree.read(cx);
+        if docker_tree.has_selection() {
+            return docker_tree.detail().clone().into_any_element();
+        }
         let Some(selected_key) = self.selected_key.as_ref() else {
             return v_flex()
                 .flex_1()
@@ -1847,19 +1869,7 @@ impl Render for ServicesPanel {
                 }
             }))
             .child(self.render_toolbar(cx))
-            .child(if self.tree.is_empty() {
-                v_flex()
-                    .flex_1()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Label::new("No services configured.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .into_any_element()
-            } else {
+            .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -1875,7 +1885,17 @@ impl Render for ServicesPanel {
                             .track_scroll(&self.tree_scroll_handle)
                             .border_r_1()
                             .border_color(cx.theme().colors().border)
-                            .children(tree_rows),
+                            .when(tree_rows.is_empty(), |this| {
+                                this.child(
+                                    div().px_2().py_1().child(
+                                        Label::new("No services configured.")
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                                )
+                            })
+                            .children(tree_rows)
+                            .child(self.docker_tree.clone()),
                     )
                     .child(
                         v_flex()
@@ -1885,9 +1905,8 @@ impl Render for ServicesPanel {
                             .h_full()
                             .on_action(cx.listener(Self::deploy_output_search))
                             .child(self.render_detail(cx)),
-                    )
-                    .into_any_element()
-            })
+                    ),
+            )
             .children(self.context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(
                     anchored()
@@ -1925,6 +1944,12 @@ impl Panel for ServicesPanel {
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_visible = active;
+        // The workspace may be borrowed by the caller.
+        cx.defer_in(window, move |this, window, cx| {
+            this.docker_tree.update(cx, |docker_tree, cx| {
+                docker_tree.set_visible(active, window, cx)
+            });
+        });
         if active {
             self.schedule_full_refresh(window, cx);
         } else if self.output_view.is_some() {
@@ -2069,6 +2094,63 @@ mod tests {
         let long = cx.debug_bounds("services-row-status-2").unwrap();
         assert!(long.right() <= tree.right(), "{long:?} leaves {tree:?}");
         assert_eq!(long.size.width, short.size.width);
+    }
+
+    #[gpui::test]
+    async fn test_docker_shares_the_panel(cx: &mut TestAppContext) {
+        let fake_docker = docker::test_support::FakeDocker::new();
+        let (workspace, _project, panel, window_handle) = create_panel_with_workspace(cx).await;
+        let executable = fake_docker.executable().to_string_lossy().into_owned();
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.docker.get_or_insert_default().path = Some(executable);
+                });
+            });
+        });
+        let cx = &mut VisualTestContext::from_window(window_handle, cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<ServicesPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("docker-tree").is_some());
+
+        panel.update(cx, |panel, cx| {
+            let configuration = ServiceConfig {
+                id: "service".to_string(),
+                name: "service".to_string(),
+                config_type: RunConfigurationType::Generic,
+                command: Some("echo".to_string()),
+                debuggable: false,
+            };
+            panel.set_snapshot(vec![configuration], Vec::new(), cx);
+            panel.select_key(
+                Some(ServiceNodeKey::Config {
+                    id: "service".to_string(),
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        let row = cx.debug_bounds("docker-row-Docker").expect("a Docker row");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("docker-connection-status").is_some());
+        assert!(panel.read_with(cx, |panel, _| panel.selected_key.is_none()));
+
+        panel.update(cx, |panel, cx| {
+            panel.select_key(
+                Some(ServiceNodeKey::Config {
+                    id: "service".to_string(),
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("docker-connection-status").is_none());
+        // Selecting and showing it runs nothing.
+        assert_eq!(fake_docker.calls(), Vec::<String>::new());
     }
 
     #[gpui::test]

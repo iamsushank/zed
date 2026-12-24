@@ -6506,6 +6506,7 @@ mod tests {
                 "debugger",
                 "dev",
                 "diagnostics",
+                "docker",
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
