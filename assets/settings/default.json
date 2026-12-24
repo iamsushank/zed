@@ -2128,6 +2128,11 @@
     // The most space the history of all projects together may take, in megabytes (16-1048576).
     "max_total_size_mb": 1024,
   },
+  // The shelf, where uncommitted changes can be put aside.
+  "shelf": {
+    // Whether unshelving removes the files that were applied without conflicts from the shelf.
+    "remove_applied_files": false,
+  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.

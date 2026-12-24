@@ -9070,6 +9070,35 @@ fn version_control_page() -> SettingsPage {
         ]
     }
 
+    fn shelf_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Shelf"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Remove successfully applied files from the shelf",
+                description: "What the Unshelve Changes dialog proposes, and what Unshelve Silently does. Files with conflicts always stay on the shelf.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("shelf.remove_applied_files"),
+                    pick: |settings_content| {
+                        settings_content
+                            .shelf
+                            .as_ref()?
+                            .remove_applied_files
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .shelf
+                            .get_or_insert_default()
+                            .remove_applied_files = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn stash_picker_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Stash Picker"),
@@ -9290,6 +9319,7 @@ fn version_control_page() -> SettingsPage {
             git_blame_view_section(),
             branch_picker_section(),
             stash_picker_section(),
+            shelf_section(),
             commit_view_section(),
             git_graph_section(),
             git_hunks_section(),

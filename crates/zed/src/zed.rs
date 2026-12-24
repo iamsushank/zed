@@ -6558,6 +6558,7 @@ mod tests {
                 "services_panel",
                 "settings_editor",
                 "settings_profile_selector",
+                "shelf",
                 "skill_creator",
                 "snippets",
                 "stash_picker",

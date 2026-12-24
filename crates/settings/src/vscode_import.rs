@@ -215,6 +215,7 @@ impl VsCodeSettings {
             markdown_preview: None,
             journal: None,
             local_history: None,
+            shelf: None,
             language_models: None,
             line_indicator_format: None,
             log: None,

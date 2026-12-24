@@ -378,6 +378,42 @@ pub mod git {
     );
 }
 
+pub mod shelf {
+    use gpui::actions;
+
+    actions!(
+        shelf,
+        [
+            /// Puts uncommitted changes on the shelf, after choosing the files and a name.
+            ShelveChanges,
+            /// Puts the selected uncommitted changes on the shelf, or all of them.
+            ShelveSilently,
+            /// Shows the Shelf tab of the Commit tool window.
+            ShowShelf,
+            /// Applies shelved changes after choosing the files.
+            Unshelve,
+            /// Applies the selected shelved changes.
+            UnshelveSilently,
+            /// Shows what the selected shelved changes did.
+            ShowDiff,
+            /// Shows what the selected shelved changes did in another tab.
+            ShowDiffInNewTab,
+            /// Compares the selected shelved files with the ones in the project.
+            CompareWithLocal,
+            /// Saves the selected shelved changes as a patch file.
+            CreatePatch,
+            /// Copies the selected shelved changes as a patch.
+            CopyAsPatch,
+            /// Puts patch files on the shelf.
+            ImportPatches,
+            /// Renames the selected shelf.
+            Rename,
+            /// Deletes the selected shelves or files from the shelf.
+            Delete
+        ]
+    );
+}
+
 pub mod local_history {
     use gpui::actions;
 
