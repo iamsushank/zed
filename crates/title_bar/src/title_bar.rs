@@ -281,6 +281,8 @@ pub struct TitleBar {
         collections::HashMap<SharedString, run_configurations::RunConfigurationType>,
     run_configuration_commands: collections::HashMap<SharedString, SharedString>,
     run_configuration_debuggable: collections::HashMap<SharedString, bool>,
+    run_configuration_executors:
+        collections::HashMap<SharedString, Vec<workspace::tasks::RunExecutor>>,
     current_run_configuration: Option<SharedString>,
     pinned_run_configurations: Vec<SharedString>,
     recent_run_configurations: Vec<SharedString>,
@@ -672,6 +674,7 @@ impl TitleBar {
             run_configuration_types: collections::HashMap::default(),
             run_configuration_commands: collections::HashMap::default(),
             run_configuration_debuggable: collections::HashMap::default(),
+            run_configuration_executors: collections::HashMap::default(),
             current_run_configuration: None,
             pinned_run_configurations: Vec::new(),
             recent_run_configurations: Vec::new(),
