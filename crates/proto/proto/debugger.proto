@@ -17,6 +17,7 @@ message Breakpoint {
   optional string condition = 5;
   optional string hit_condition = 6;
   map<uint64, BreakpointSessionState> session_state = 7;
+  bool remove_once_hit = 8;
 }
 
 message BreakpointSessionState {

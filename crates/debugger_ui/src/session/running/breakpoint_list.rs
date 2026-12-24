@@ -705,6 +705,8 @@ impl Render for BreakpointsModal {
                         let is_enabled = bp.state.is_enabled();
                         let go_path = path.clone();
                         let remove_path = path.clone();
+                        let once_path = path.clone();
+                        let removed_once_hit = bp.remove_once_hit;
                         let toggle_path = path;
                         let bp_icon = if !is_enabled {
                             IconName::DebugDisabledBreakpoint
@@ -815,6 +817,25 @@ impl Render for BreakpointsModal {
                             is_enabled,
                             cx,
                         ))
+                        .child(
+                            Checkbox::new(
+                                "bp-modal-remove-once-hit",
+                                ToggleState::from(removed_once_hit),
+                            )
+                            .label("Remove once hit")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.commit_inputs(cx);
+                                    BreakpointList::edit_line_breakpoint_inner(
+                                        &this.breakpoint_store,
+                                        once_path.clone(),
+                                        row,
+                                        BreakpointEditAction::ToggleRemoveOnceHit,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
                         .into_any_element()
                     } else {
                         div().into_any_element()

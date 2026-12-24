@@ -439,6 +439,7 @@ pub(crate) fn run_to_cursor(
         message: None,
         condition: None,
         hit_condition: None,
+        remove_once_hit: false,
         state: debugger::breakpoint_store::BreakpointState::Enabled,
     };
 

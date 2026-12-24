@@ -10,7 +10,7 @@ use dap::{
     adapters::DebugTaskDefinition,
     client::SessionId,
     requests::{
-        Continue, Disconnect, Launch, Next, RunInTerminal, SetBreakpoints, StackTrace,
+        Continue, Disconnect, Launch, Next, RunInTerminal, Scopes, SetBreakpoints, StackTrace,
         StartDebugging, StepBack, StepIn, StepOut, Threads,
     },
 };
@@ -21,7 +21,10 @@ use editor::{
 use gpui::{AppContext, BackgroundExecutor, TestAppContext, UpdateGlobal, VisualTestContext, px};
 use project::{
     FakeFs, Project,
-    debugger::session::{ThreadId, ThreadStatus},
+    debugger::{
+        breakpoint_store::{Breakpoint, BreakpointEditAction, BreakpointWithPosition},
+        session::{ThreadId, ThreadStatus},
+    },
 };
 use serde_json::json;
 use std::{
@@ -3170,4 +3173,136 @@ async fn test_debug_tabs_follow_the_toolbar(executor: BackgroundExecutor, cx: &m
         tabs.left(),
         actions.right()
     );
+}
+
+#[gpui::test]
+async fn test_breakpoints_are_removed_once_they_stopped_the_program(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ "main.rs": "one\ntwo\nthree\nfour\nfive" }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
+    let client = session.update(cx, |session, _| session.adapter_client().unwrap());
+
+    // The id of a breakpoint is ten times its line.
+    client.on_request::<SetBreakpoints, _>(move |_, args| {
+        let breakpoints = args
+            .breakpoints
+            .unwrap()
+            .iter()
+            .map(|breakpoint| {
+                serde_json::from_value(json!({ "id": breakpoint.line * 10, "verified": true }))
+                    .unwrap()
+            })
+            .collect();
+        Ok(dap::SetBreakpointsResponse { breakpoints })
+    });
+    client.on_request::<Threads, _>(move |_, _| {
+        Ok(dap::ThreadsResponse {
+            threads: vec![dap::Thread {
+                id: 1,
+                name: "Thread 1".into(),
+            }],
+        })
+    });
+    client.on_request::<Scopes, _>(move |_, _| Ok(dap::ScopesResponse { scopes: vec![] }));
+    let stopped_line = Arc::new(AtomicUsize::new(1));
+    client.on_request::<StackTrace, _>({
+        let stopped_line = stopped_line.clone();
+        move |_, _| {
+            let frame = json!({
+                "id": 1,
+                "name": "main",
+                "source": { "path": path!("/project/main.rs") },
+                "line": stopped_line.load(Ordering::SeqCst),
+                "column": 1,
+            });
+            Ok(dap::StackTraceResponse {
+                stack_frames: vec![serde_json::from_value(frame).unwrap()],
+                total_frames: None,
+            })
+        }
+    });
+
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/project/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let store = project.read_with(cx, |project, _| project.breakpoint_store());
+    let toggle = |line: u32, action: BreakpointEditAction, cx: &mut VisualTestContext| {
+        store.update(cx, |store, cx| {
+            let position = buffer
+                .read(cx)
+                .snapshot()
+                .anchor_after(text::Point::new(line - 1, 0));
+            store.toggle_breakpoint(
+                buffer.clone(),
+                BreakpointWithPosition {
+                    position,
+                    bp: Breakpoint::new_standard(),
+                },
+                action,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+    let lines = |cx: &mut VisualTestContext| {
+        let path: Arc<Path> = Path::new(path!("/project/main.rs")).into();
+        store.read_with(cx, |store, cx| {
+            store
+                .source_breakpoints_from_path(&path, cx)
+                .iter()
+                .map(|breakpoint| breakpoint.row + 1)
+                .collect::<Vec<_>>()
+        })
+    };
+    let stop = async |reason, line: usize, ids: Option<Vec<_>>, cx: &mut VisualTestContext| {
+        stopped_line.store(line, Ordering::SeqCst);
+        client
+            .fake_event(dap::messages::Events::Stopped(dap::StoppedEvent {
+                reason,
+                description: None,
+                thread_id: Some(1),
+                preserve_focus_hint: None,
+                text: None,
+                all_threads_stopped: None,
+                hit_breakpoint_ids: ids,
+            }))
+            .await;
+        cx.run_until_parked();
+    };
+
+    toggle(1, BreakpointEditAction::Toggle, cx);
+    for line in [2, 3, 4] {
+        toggle(line, BreakpointEditAction::ToggleRemoveOnceHit, cx);
+    }
+    // Twice is off again.
+    toggle(4, BreakpointEditAction::ToggleRemoveOnceHit, cx);
+    assert_eq!(lines(cx), [1, 2, 3, 4]);
+
+    use dap::StoppedEventReason::{Breakpoint as Hit, Pause, Step};
+    stop(Step, 2, None, cx).await;
+    stop(Pause, 2, None, cx).await;
+    stop(Hit, 2, Some(vec![10]), cx).await;
+    stop(Hit, 1, None, cx).await;
+    stop(Hit, 4, Some(vec![40]), cx).await;
+    assert_eq!(lines(cx), [1, 2, 3, 4]);
+
+    stop(Hit, 2, Some(vec![20]), cx).await;
+    assert_eq!(lines(cx), [1, 3, 4]);
+    stop(Hit, 3, None, cx).await;
+    assert_eq!(lines(cx), [1, 4]);
 }

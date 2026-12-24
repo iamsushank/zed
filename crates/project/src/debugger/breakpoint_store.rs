@@ -468,6 +468,20 @@ impl BreakpointStore {
                         .push(StatefulBreakpoint::new(breakpoint.clone()));
                 }
             }
+            BreakpointEditAction::ToggleRemoveOnceHit => {
+                if let Some(found) = breakpoint_set
+                    .breakpoints
+                    .iter_mut()
+                    .find(|other| breakpoint.position == *other.position())
+                {
+                    found.bp.bp.remove_once_hit = !found.bp.bp.remove_once_hit;
+                } else {
+                    breakpoint.bp.remove_once_hit = true;
+                    breakpoint_set
+                        .breakpoints
+                        .push(StatefulBreakpoint::new(breakpoint.clone()));
+                }
+            }
             BreakpointEditAction::EditLogMessage(log_message) => {
                 if !log_message.is_empty() {
                     let found_bp = breakpoint_set.breakpoints.iter_mut().find_map(|bp| {
@@ -690,6 +704,51 @@ impl BreakpointStore {
         cx.notify();
     }
 
+    pub(crate) fn has_breakpoints_to_remove_once_hit(&self) -> bool {
+        self.breakpoints
+            .values()
+            .flat_map(|in_file| &in_file.breakpoints)
+            .any(|breakpoint| breakpoint.bp.bp.is_removed_by_stop())
+    }
+
+    /// Removes the breakpoints with these ids if they are for a single stop.
+    pub(crate) fn remove_once_hit(
+        &mut self,
+        session_id: SessionId,
+        ids: &[u64],
+        cx: &mut Context<Self>,
+    ) {
+        let hit = self
+            .breakpoints
+            .values()
+            .flat_map(|in_file| {
+                in_file
+                    .breakpoints
+                    .iter()
+                    .filter(|breakpoint| {
+                        breakpoint.bp.bp.is_removed_by_stop()
+                            && breakpoint
+                                .session_state
+                                .get(&session_id)
+                                .is_some_and(|state| ids.contains(&state.id))
+                    })
+                    .map(|breakpoint| (in_file.buffer.clone(), breakpoint.bp.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (buffer, breakpoint) in hit {
+            self.toggle_breakpoint(buffer, breakpoint, BreakpointEditAction::Toggle, cx);
+        }
+    }
+
+    /// For debug adapters that do not say which breakpoint stopped the program.
+    pub(crate) fn remove_once_hit_at_row(&mut self, path: &Path, row: u32, cx: &mut Context<Self>) {
+        if let Some((buffer, breakpoint)) = self.breakpoint_at_row(path, row, cx)
+            && breakpoint.bp.is_removed_by_stop()
+        {
+            self.toggle_breakpoint(buffer, breakpoint, BreakpointEditAction::Toggle, cx);
+        }
+    }
+
     pub fn clear_breakpoints(&mut self, cx: &mut Context<Self>) {
         let breakpoint_paths = self.breakpoints.keys().cloned().collect();
         self.breakpoints.clear();
@@ -834,6 +893,7 @@ impl BreakpointStore {
                             message: bp.bp.message.clone(),
                             condition: bp.bp.condition.clone(),
                             hit_condition: bp.bp.hit_condition.clone(),
+                            remove_once_hit: bp.bp.remove_once_hit,
                         }
                     })
                     .collect()
@@ -877,6 +937,7 @@ impl BreakpointStore {
                                 message: breakpoint.bp.message.clone(),
                                 state: breakpoint.bp.state,
                                 hit_condition: breakpoint.bp.hit_condition.clone(),
+                                remove_once_hit: breakpoint.bp.remove_once_hit,
                                 condition: breakpoint.bp.condition.clone(),
                             }
                         })
@@ -940,6 +1001,7 @@ impl BreakpointStore {
                                     state: bp.state,
                                     condition: bp.condition,
                                     hit_condition: bp.hit_condition,
+                                    remove_once_hit: bp.remove_once_hit,
                                 },
                             }))
                     }
@@ -996,6 +1058,7 @@ type BreakpointMessage = Arc<str>;
 pub enum BreakpointEditAction {
     Toggle,
     InvertState,
+    ToggleRemoveOnceHit,
     EditLogMessage(BreakpointMessage),
     EditCondition(BreakpointMessage),
     EditHitCondition(BreakpointMessage),
@@ -1034,6 +1097,8 @@ pub struct Breakpoint {
     pub hit_condition: Option<Arc<str>>,
     pub condition: Option<BreakpointMessage>,
     pub state: BreakpointState,
+    /// Whether to remove the breakpoint after it stopped the program.
+    pub remove_once_hit: bool,
 }
 
 impl Breakpoint {
@@ -1041,6 +1106,7 @@ impl Breakpoint {
         Self {
             state: BreakpointState::Enabled,
             hit_condition: None,
+            remove_once_hit: false,
             condition: None,
             message: None,
         }
@@ -1050,6 +1116,7 @@ impl Breakpoint {
         Self {
             state: BreakpointState::Enabled,
             hit_condition: None,
+            remove_once_hit: false,
             condition: None,
             message: Some(log_message.into()),
         }
@@ -1073,6 +1140,7 @@ impl Breakpoint {
                 .hit_condition
                 .as_ref()
                 .map(|s| String::from(s.as_ref())),
+            remove_once_hit: self.remove_once_hit,
             session_state: session_states
                 .iter()
                 .map(|(session_id, state)| {
@@ -1097,7 +1165,13 @@ impl Breakpoint {
             message: breakpoint.message.map(Into::into),
             condition: breakpoint.condition.map(Into::into),
             hit_condition: breakpoint.hit_condition.map(Into::into),
+            remove_once_hit: breakpoint.remove_once_hit,
         })
+    }
+
+    /// A log breakpoint does not stop the program.
+    fn is_removed_by_stop(&self) -> bool {
+        self.remove_once_hit && self.is_enabled() && self.message.is_none()
     }
 
     #[inline]
@@ -1120,6 +1194,7 @@ pub struct SourceBreakpoint {
     pub condition: Option<Arc<str>>,
     pub hit_condition: Option<Arc<str>>,
     pub state: BreakpointState,
+    pub remove_once_hit: bool,
 }
 
 impl From<SourceBreakpoint> for dap::SourceBreakpoint {

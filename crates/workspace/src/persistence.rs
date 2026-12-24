@@ -435,6 +435,7 @@ pub struct Breakpoint {
     pub condition: Option<Arc<str>>,
     pub hit_condition: Option<Arc<str>>,
     pub state: BreakpointState,
+    pub remove_once_hit: bool,
 }
 
 /// Wrapper for DB type of a breakpoint
@@ -472,8 +473,8 @@ impl Column for BreakpointStateWrapper<'_> {
 
 impl sqlez::bindable::StaticColumnCount for Breakpoint {
     fn column_count() -> usize {
-        // Position, log message, condition message, and hit condition message
-        4 + BreakpointStateWrapper::column_count()
+        // Position, log message, condition message, hit condition message and whether to remove it
+        5 + BreakpointStateWrapper::column_count()
     }
 }
 
@@ -487,10 +488,11 @@ impl sqlez::bindable::Bind for Breakpoint {
         let next_index = statement.bind(&self.message, next_index)?;
         let next_index = statement.bind(&self.condition, next_index)?;
         let next_index = statement.bind(&self.hit_condition, next_index)?;
-        statement.bind(
+        let next_index = statement.bind(
             &BreakpointStateWrapper(Cow::Borrowed(&self.state)),
             next_index,
-        )
+        )?;
+        statement.bind(&self.remove_once_hit, next_index)
     }
 }
 
@@ -504,6 +506,7 @@ impl Column for Breakpoint {
         let (condition, next_index) = Option::<String>::column(statement, next_index)?;
         let (hit_condition, next_index) = Option::<String>::column(statement, next_index)?;
         let (state, next_index) = BreakpointStateWrapper::column(statement, next_index)?;
+        let (remove_once_hit, next_index) = bool::column(statement, next_index)?;
 
         Ok((
             Breakpoint {
@@ -512,6 +515,7 @@ impl Column for Breakpoint {
                 condition: condition.map(Arc::from),
                 hit_condition: hit_condition.map(Arc::from),
                 state: state.0.into_owned(),
+                remove_once_hit,
             },
             next_index,
         ))
@@ -1134,6 +1138,9 @@ impl Domain for WorkspaceDb {
             DROP TABLE trusted_worktrees;
             ALTER TABLE trusted_worktrees_2 RENAME TO trusted_worktrees;
         ),
+        sql!(
+            ALTER TABLE breakpoints ADD COLUMN remove_once_hit INTEGER DEFAULT(0) NOT NULL
+        ),
     ];
 
     // Allow recovering from bad migration that was initially shipped to nightly
@@ -1441,7 +1448,7 @@ impl WorkspaceDb {
     fn breakpoints(&self, workspace_id: WorkspaceId) -> BTreeMap<Arc<Path>, Vec<SourceBreakpoint>> {
         let breakpoints: Result<Vec<(PathBuf, Breakpoint)>> = self
             .select_bound(sql! {
-                SELECT path, breakpoint_location, log_message, condition, hit_condition, state
+                SELECT path, breakpoint_location, log_message, condition, hit_condition, state, remove_once_hit
                 FROM breakpoints
                 WHERE workspace_id = ?
             })
@@ -1463,6 +1470,7 @@ impl WorkspaceDb {
                         message: breakpoint.message,
                         condition: breakpoint.condition,
                         hit_condition: breakpoint.hit_condition,
+                        remove_once_hit: breakpoint.remove_once_hit,
                         state: breakpoint.state,
                     });
                 }
@@ -1605,8 +1613,8 @@ impl WorkspaceDb {
                     for bp in breakpoints {
                         let state = BreakpointStateWrapper::from(bp.state);
                         match conn.exec_bound(sql!(
-                            INSERT INTO breakpoints (workspace_id, path, breakpoint_location,  log_message, condition, hit_condition, state)
-                            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);))?
+                            INSERT INTO breakpoints (workspace_id, path, breakpoint_location,  log_message, condition, hit_condition, state, remove_once_hit)
+                            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);))?
 
                         ((
                             workspace.id,
@@ -1616,6 +1624,7 @@ impl WorkspaceDb {
                             bp.condition,
                             bp.hit_condition,
                             state,
+                            bp.remove_once_hit,
                         )) {
                             Ok(_) => {
                                 log::debug!("Stored breakpoint at row: {} in path: {}", bp.row, path.to_string_lossy())
@@ -3164,6 +3173,7 @@ mod tests {
             state: BreakpointState::Enabled,
             condition: None,
             hit_condition: None,
+            remove_once_hit: false,
         };
 
         let log_breakpoint = Breakpoint {
@@ -3172,6 +3182,7 @@ mod tests {
             state: BreakpointState::Enabled,
             condition: None,
             hit_condition: None,
+            remove_once_hit: false,
         };
 
         let disable_breakpoint = Breakpoint {
@@ -3180,6 +3191,7 @@ mod tests {
             state: BreakpointState::Disabled,
             condition: None,
             hit_condition: None,
+            remove_once_hit: false,
         };
 
         let condition_breakpoint = Breakpoint {
@@ -3188,6 +3200,7 @@ mod tests {
             state: BreakpointState::Enabled,
             condition: Some("x > 5".into()),
             hit_condition: None,
+            remove_once_hit: false,
         };
 
         let hit_condition_breakpoint = Breakpoint {
@@ -3196,6 +3209,7 @@ mod tests {
             state: BreakpointState::Enabled,
             condition: None,
             hit_condition: Some(">= 3".into()),
+            remove_once_hit: true,
         };
 
         let workspace = SerializedWorkspace {
@@ -3221,6 +3235,7 @@ mod tests {
                             state: breakpoint.state,
                             condition: breakpoint.condition.clone(),
                             hit_condition: breakpoint.hit_condition.clone(),
+                            remove_once_hit: breakpoint.remove_once_hit,
                         },
                         SourceBreakpoint {
                             row: log_breakpoint.position,
@@ -3229,6 +3244,7 @@ mod tests {
                             state: log_breakpoint.state,
                             condition: log_breakpoint.condition.clone(),
                             hit_condition: log_breakpoint.hit_condition.clone(),
+                            remove_once_hit: log_breakpoint.remove_once_hit,
                         },
                         SourceBreakpoint {
                             row: disable_breakpoint.position,
@@ -3237,6 +3253,7 @@ mod tests {
                             state: disable_breakpoint.state,
                             condition: disable_breakpoint.condition.clone(),
                             hit_condition: disable_breakpoint.hit_condition.clone(),
+                            remove_once_hit: disable_breakpoint.remove_once_hit,
                         },
                         SourceBreakpoint {
                             row: condition_breakpoint.position,
@@ -3245,6 +3262,7 @@ mod tests {
                             state: condition_breakpoint.state,
                             condition: condition_breakpoint.condition.clone(),
                             hit_condition: condition_breakpoint.hit_condition.clone(),
+                            remove_once_hit: condition_breakpoint.remove_once_hit,
                         },
                         SourceBreakpoint {
                             row: hit_condition_breakpoint.position,
@@ -3253,6 +3271,7 @@ mod tests {
                             state: hit_condition_breakpoint.state,
                             condition: hit_condition_breakpoint.condition.clone(),
                             hit_condition: hit_condition_breakpoint.hit_condition.clone(),
+                            remove_once_hit: hit_condition_breakpoint.remove_once_hit,
                         },
                     ],
                 );
@@ -3337,6 +3356,8 @@ mod tests {
             hit_condition_breakpoint.hit_condition
         );
         assert_eq!(loaded_breakpoints[4].state, hit_condition_breakpoint.state);
+        assert!(loaded_breakpoints[4].remove_once_hit);
+        assert!(!loaded_breakpoints[0].remove_once_hit);
         assert_eq!(loaded_breakpoints[4].path, Arc::from(path));
     }
 
@@ -3353,6 +3374,7 @@ mod tests {
             state: BreakpointState::Enabled,
             condition: None,
             hit_condition: None,
+            remove_once_hit: false,
         };
 
         let workspace = SerializedWorkspace {
@@ -3377,6 +3399,7 @@ mod tests {
                         state: BreakpointState::Enabled,
                         condition: None,
                         hit_condition: None,
+                        remove_once_hit: false,
                     }],
                 );
                 map
@@ -5730,6 +5753,7 @@ mod tests {
             message: None,
             condition: None,
             hit_condition: None,
+            remove_once_hit: false,
             state: BreakpointState::Enabled,
         };
         let saved_docks = DockStructure {
@@ -5897,6 +5921,7 @@ mod tests {
                 message: None,
                 condition: None,
                 hit_condition: None,
+                remove_once_hit: false,
                 state: BreakpointState::Enabled,
             }],
         )]);
