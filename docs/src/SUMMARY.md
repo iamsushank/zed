@@ -28,6 +28,7 @@
   - [REPL](./repl.md)
 - [Git](./git.md)
 - [Local History](./local-history.md)
+- [Shelf](./shelf.md)
 - [Modelines](./modelines.md)
 
 # Collaboration

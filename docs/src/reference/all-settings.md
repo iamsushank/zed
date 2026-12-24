@@ -5274,6 +5274,24 @@ Examples:
 - Searching for "function" would match "function", "Function", "FUNCTION", etc.
 - Searching for "Function" would only match "Function", not "function" or "FUNCTION"
 
+## Shelf
+
+- Description: Uncommitted changes that are put aside. See [Shelf](../shelf.md).
+- Setting: `shelf`
+- Default:
+
+```json [settings]
+{
+  "shelf": {
+    "remove_applied_files": false
+  }
+}
+```
+
+**Options**
+
+- `remove_applied_files`: Whether unshelving removes the files that were applied without conflicts from the shelf. The Unshelve dialog starts with this choice, and Unshelve Silently uses it.
+
 ## Show Call Status Icon
 
 - Description: Whether or not to show the call status icon in the status bar.
