@@ -2834,6 +2834,11 @@ impl EditorElement {
                     gutter.layout_item(
                         *display_row,
                         |cx, _| {
+                            if let Some(action) =
+                                editor.render_gutter_action(*display_row, gutter.snapshot, cx)
+                            {
+                                return action.into_any_element();
+                            }
                             editor
                                 .render_run_indicator(
                                     &self.style,
@@ -9270,13 +9275,19 @@ impl Element for EditorElement {
                     let offset_range_end =
                         snapshot.display_point_to_point(DisplayPoint::new(end_row, 0), Bias::Right);
 
-                    let run_indicator_rows = self.editor.read_with(cx, |editor, cx| {
-                        editor.active_run_indicators(
-                            offset_range_start..offset_range_end,
-                            &snapshot,
-                            cx,
-                        )
-                    });
+                    let run_indicator_rows =
+                        self.editor.read_with(cx, |editor, cx| {
+                            let mut rows = editor.active_run_indicators(
+                                offset_range_start..offset_range_end,
+                                &snapshot,
+                                cx,
+                            );
+                            rows.extend(editor.gutter_action_rows(
+                                offset_range_start..offset_range_end,
+                                &snapshot,
+                            ));
+                            rows
+                        });
 
                     let mut breakpoint_rows = self.editor.read_with(cx, |editor, cx| {
                         editor.active_breakpoints(
