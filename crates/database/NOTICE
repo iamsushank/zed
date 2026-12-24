@@ -1,0 +1,8 @@
+This crate contains code from OpenIDEA, used under the
+Apache License, Version 2.0 (see LICENSE-APACHE). The files were changed: only
+PostgreSQL, MySQL/MariaDB and SQLite are supported, connections are not pooled,
+edited values are sent beside their statements, and the error type and the
+storage are the ones of this application.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
