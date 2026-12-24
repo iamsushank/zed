@@ -178,6 +178,7 @@ pub fn process_alive(_: i32) -> bool {
 }
 
 /// Runs the executor and the real child processes until `condition` holds.
+#[track_caller]
 pub fn wait_until(
     cx: &mut TestAppContext,
     what: &str,

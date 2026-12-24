@@ -12,7 +12,7 @@ use crate::{
     AddConnection, BuildImage, ComposeDown, ComposeLogs, ComposeStop, ComposeUp, PullImage,
     RunDockerfile, preferred_connection, unsupported_reason,
 };
-use editor::{Addon, Editor, EditorEvent, GutterAction};
+use editor::{Addon, Editor, EditorEvent, GutterRunButton};
 use gpui::{Entity, Subscription, Task, WeakEntity};
 use language::Point;
 use project::trusted_worktrees::TrustedWorktrees;
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
+use util::ResultExt as _;
 use workspace::{
     Workspace,
     notifications::{NotificationId, simple_message_notification::MessageNotification},
@@ -204,8 +205,8 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
         if let Some(addon) = editor.addon_mut::<ContainerFileAddon>() {
             addon.update = None;
         }
-        if !editor.gutter_actions().is_empty() {
-            editor.set_gutter_actions(Vec::new(), cx);
+        if !editor.gutter_run_buttons().is_empty() {
+            editor.set_gutter_run_buttons(Vec::new(), cx);
         }
         return;
     }
@@ -224,7 +225,7 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
         let Some((path, snapshot)) = input else {
             return;
         };
-        let actions = cx
+        let targets = cx
             .background_spawn(async move {
                 file_targets(&path, &snapshot.text())
                     .into_iter()
@@ -234,20 +235,29 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
             .await;
         editor
             .update(cx, |editor, cx| {
-                if actions.is_empty() && editor.gutter_actions().is_empty() {
+                if targets.is_empty() && editor.gutter_run_buttons().is_empty() {
                     return;
                 }
-                let actions = actions
+                let weak_editor = cx.weak_entity();
+                let buttons = targets
                     .into_iter()
-                    .map(|(position, target)| GutterAction {
+                    .map(|(position, target)| GutterRunButton {
                         position,
+                        status: None,
                         tooltip: tooltip(&target).into(),
-                        on_click: Rc::new(move |editor, position, window, cx| {
-                            deploy_menu(editor, &target, position, window, cx)
-                        }),
+                        on_click: {
+                            let editor = weak_editor.clone();
+                            Rc::new(move |window, cx| {
+                                editor
+                                    .update(cx, |editor, cx| {
+                                        deploy_menu(editor, &target, window, cx)
+                                    })
+                                    .log_err();
+                            })
+                        },
                     })
                     .collect();
-                editor.set_gutter_actions(actions, cx);
+                editor.set_gutter_run_buttons(buttons, cx);
             })
             .ok();
     });
@@ -271,7 +281,6 @@ fn tooltip(target: &FileTarget) -> String {
 fn deploy_menu(
     editor: &mut Editor,
     target: &FileTarget,
-    position: gpui::Point<gpui::Pixels>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -282,7 +291,7 @@ fn deploy_menu(
         return;
     };
     let menu = target_menu(target.clone(), path, workspace.downgrade(), window, cx);
-    editor.deploy_mouse_context_menu(position, menu, window, cx);
+    editor.deploy_mouse_context_menu(window.mouse_position(), menu, window, cx);
 }
 
 fn target_menu(

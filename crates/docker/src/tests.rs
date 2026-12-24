@@ -10,6 +10,8 @@ use crate::test_support::{FakeDocker, wait_until};
 use crate::tree::{Group, NodeKey};
 use editor::Editor;
 use gpui::{Entity, Focusable, Task, TestAppContext, VisualTestContext, prelude::*};
+use language::Point;
+use multi_buffer::ToPoint as _;
 use parking_lot::Mutex;
 use project::{FakeFs, Project};
 use serde_json::json;
@@ -31,9 +33,11 @@ struct Harness {
 }
 
 impl Render for Harness {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let detail = self.tree.read(cx).detail().clone();
-        v_flex()
+        // The root view of a real window adds the actions of the workspace too.
+        self.workspace
+            .update(cx, |workspace, cx| workspace.actions(v_flex(), window, cx))
             .size_full()
             .child(
                 h_flex()
@@ -43,7 +47,7 @@ impl Render for Harness {
                     .child(div().w(px(500.)).h_full().child(self.tree.clone()))
                     .child(div().flex_1().h_full().child(detail)),
             )
-            .child(div().flex_1().w_full().child(self.workspace.clone()))
+            .child(div().h(px(500.)).w_full().child(self.workspace.clone()))
     }
 }
 
@@ -109,7 +113,7 @@ async fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         let tree = cx.new(|cx| DockerTree::new(workspace.downgrade(), project.clone(), window, cx));
         Harness { workspace, tree }
     });
-    cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+    cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
     let (workspace, tree) = harness.read_with(cx, |harness, _| {
         (harness.workspace.clone(), harness.tree.clone())
     });
@@ -703,7 +707,7 @@ async fn open_editor(fixture: &Fixture, name: &str, cx: &mut VisualTestContext) 
 fn gutter(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
     editor.read_with(cx, |editor, _| {
         editor
-            .gutter_actions()
+            .gutter_run_buttons()
             .iter()
             .map(|action| action.tooltip.to_string())
             .collect()
@@ -740,6 +744,37 @@ async fn container_files_have_run_buttons(cx: &mut TestAppContext) {
         arguments[1].starts_with("build ") && arguments[1].contains("my-app:latest"),
         "{arguments:?}"
     );
+
+    // A button follows its line at once, before the file is read again.
+    let button_lines = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .gutter_run_buttons()
+                .iter()
+                .map(|button| button.position.to_point(&snapshot).row)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(button_lines(cx), [0, 2]);
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(1, 0)..Point::new(1, 0)])
+        });
+        editor.insert("WORKDIR /src\n", window, cx);
+    });
+    assert_eq!(button_lines(cx), [0, 3]);
+
+    // The menu of a button.
+    let on_click = editor.read_with(cx, |editor, _| {
+        editor.gutter_run_buttons()[0].on_click.clone()
+    });
+    cx.update(|window, cx| on_click(window, cx));
+    cx.run_until_parked();
+    click("MENU_ITEM-Build Stage “build”", cx);
+    wait_until(cx, "the terminal", |_| fixture.terminals.lock().len() == 3);
+    let arguments = fixture.terminal_arguments();
+    assert!(arguments[2].contains("--target build"), "{arguments:?}");
 
     editor.update_in(cx, |editor, window, cx| {
         editor.set_text("FROM debian\n", window, cx)

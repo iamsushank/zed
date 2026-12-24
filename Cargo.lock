@@ -5114,6 +5114,7 @@ dependencies = [
  "libc",
  "log",
  "menu",
+ "multi_buffer",
  "parking_lot",
  "paths",
  "project",
