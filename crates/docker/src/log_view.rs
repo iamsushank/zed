@@ -3,7 +3,7 @@ use crate::process::StreamEvent;
 use gpui::{Entity, Task, WeakEntity};
 use project::Project;
 use settings::Settings as _;
-use terminal::{Terminal, TerminalBuilder, terminal_settings::TerminalSettings};
+use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
 use terminal_view::TerminalView;
 use ui::prelude::*;
 use workspace::Workspace;
@@ -12,7 +12,8 @@ const LOG_TAIL: usize = 1000;
 
 /// Follows the log of a container. Dropping it ends the docker process.
 pub(crate) struct LogView {
-    pub terminal: Entity<Terminal>,
+    #[cfg(test)]
+    pub terminal: Entity<terminal::Terminal>,
     view: Entity<TerminalView>,
     _follow: Task<()>,
 }
@@ -78,6 +79,7 @@ impl LogView {
             }
         });
         Self {
+            #[cfg(test)]
             terminal,
             view,
             _follow: follow,
