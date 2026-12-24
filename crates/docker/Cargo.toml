@@ -1,0 +1,58 @@
+[package]
+name = "docker"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/docker.rs"
+doctest = false
+
+[features]
+test-support = ["dep:libc", "dep:tempfile"]
+
+[dependencies]
+anyhow.workspace = true
+collections.workspace = true
+editor.workspace = true
+futures.workspace = true
+gpui.workspace = true
+language.workspace = true
+libc = { workspace = true, optional = true }
+log.workspace = true
+menu.workspace = true
+parking_lot.workspace = true
+project.workspace = true
+regex.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+settings.workspace = true
+shellexpand.workspace = true
+shlex.workspace = true
+task.workspace = true
+tempfile = { workspace = true, optional = true }
+terminal.workspace = true
+terminal_view.workspace = true
+theme.workspace = true
+ui.workspace = true
+ui_input.workspace = true
+util.workspace = true
+which.workspace = true
+workspace.workspace = true
+zed_actions.workspace = true
+
+[dev-dependencies]
+editor = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+libc.workspace = true
+multi_buffer.workspace = true
+paths.workspace = true
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

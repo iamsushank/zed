@@ -388,6 +388,11 @@ fi
 
 cp target/${target_triple}/${target_dir}/oneide "${app_path}/Contents/MacOS/oneide"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
+if [[ "$target_dir" == "release" && "$local_install" == true ]]; then
+    # The symbols are half of the app's size. The build folder keeps them for reading crash logs.
+    strip -x "${app_path}/Contents/MacOS/oneide"
+    strip -x "${app_path}/Contents/MacOS/cli"
+fi
 sign_app_binaries
 
 sign_binary "target/$target_triple/release/remote-server"

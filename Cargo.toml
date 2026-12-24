@@ -44,6 +44,7 @@ members = [
     "crates/context_server",
     "crates/copilot",
     "crates/copilot_chat",
+    "crates/coverage",
     "crates/crashes",
     "crates/credentials_provider",
     "crates/dap",
@@ -55,6 +56,7 @@ members = [
     "crates/deepseek",
     "crates/dev_container",
     "crates/diagnostics",
+    "crates/docker",
     "crates/docs_preprocessor",
     "crates/edit_prediction",
     "crates/edit_prediction_cli",
@@ -164,6 +166,7 @@ members = [
     "crates/picker_preview",
     "crates/platform_title_bar",
     "crates/prettier",
+    "crates/profiler",
     "crates/project",
     "crates/project_benchmarks",
     "crates/project_panel",
@@ -184,6 +187,7 @@ members = [
     "crates/rpc",
     "crates/run_anything",
     "crates/run_configurations",
+    "crates/run_tool",
     "crates/sandbox",
     "crates/sandbox_linux",
     "crates/sandbox_linux_test",
@@ -330,6 +334,7 @@ context_server = { path = "crates/context_server" }
 copilot = { path = "crates/copilot" }
 copilot_chat = { path = "crates/copilot_chat" }
 copilot_ui = { path = "crates/copilot_ui" }
+coverage = { path = "crates/coverage" }
 crashes = { path = "crates/crashes" }
 crates_io_client = { path = "tooling/crates_io_client" }
 credentials_provider = { path = "crates/credentials_provider" }
@@ -342,6 +347,7 @@ debugger_ui = { path = "crates/debugger_ui" }
 deepseek = { path = "crates/deepseek" }
 dev_container = { path = "crates/dev_container" }
 diagnostics = { path = "crates/diagnostics" }
+docker = { path = "crates/docker" }
 edit_prediction = { path = "crates/edit_prediction" }
 edit_prediction_context = { path = "crates/edit_prediction_context" }
 edit_prediction_metrics = { path = "crates/edit_prediction_metrics", features = ["tree-sitter"] }
@@ -444,6 +450,7 @@ picker = { path = "crates/picker" }
 picker_preview = { path = "crates/picker_preview" }
 platform_title_bar = { path = "crates/platform_title_bar" }
 prettier = { path = "crates/prettier" }
+profiler = { path = "crates/profiler" }
 project = { path = "crates/project" }
 project_panel = { path = "crates/project_panel" }
 project_symbols = { path = "crates/project_symbols" }
@@ -464,6 +471,7 @@ rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 run_anything = { path = "crates/run_anything" }
 run_configurations = { path = "crates/run_configurations" }
+run_tool = { path = "crates/run_tool" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
 screen_capture = { path = "crates/screen_capture" }

@@ -916,14 +916,13 @@ impl Render for ShelveDialog {
                     .child(Button::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
-                    .child(
-                        Button::new("shelve", "Shelve Changes")
-                            .style(ButtonStyle::Filled)
-                            .disabled(!self.can_confirm(cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm(&menu::Confirm, window, cx)
-                            })),
-                    ),
+                    .child(confirm_button(
+                        "shelve",
+                        "Shelve Changes",
+                        self.can_confirm(cx),
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                        cx,
+                    )),
             )
     }
 }
@@ -1086,14 +1085,13 @@ impl Render for UnshelveDialog {
                     .child(Button::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
-                    .child(
-                        Button::new("unshelve", "Unshelve")
-                            .style(ButtonStyle::Filled)
-                            .disabled(!can_confirm)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm(&menu::Confirm, window, cx)
-                            })),
-                    ),
+                    .child(confirm_button(
+                        "unshelve",
+                        "Unshelve",
+                        can_confirm,
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                        cx,
+                    )),
             )
     }
 }
@@ -1178,13 +1176,44 @@ impl Render for RenameShelfDialog {
                     .child(Button::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
-                    .child(
-                        Button::new("rename", "Rename")
-                            .style(ButtonStyle::Filled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm(&menu::Confirm, window, cx)
-                            })),
-                    ),
+                    .child(confirm_button(
+                        "rename",
+                        "Rename",
+                        true,
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                        cx,
+                    )),
             )
     }
+}
+
+/// The default button of a dialog, in the accent color of the Commit button.
+fn confirm_button(
+    id: &'static str,
+    label: &'static str,
+    is_enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let accent_fill = cx.theme().colors().border_focused;
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_ui(cx)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .map(|this| {
+            if is_enabled {
+                this.bg(accent_fill)
+                    .text_color(gpui::white())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(accent_fill.opacity(0.9)))
+                    .on_click(on_click)
+            } else {
+                this.bg(accent_fill.opacity(0.45))
+                    .text_color(gpui::white().opacity(0.7))
+            }
+        })
+        .child(label)
 }

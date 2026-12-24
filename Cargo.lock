@@ -3916,6 +3916,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "coverage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "file_icons",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "pretty_assertions",
+ "project",
+ "quick-xml 0.42.0",
+ "run_tool",
+ "serde_json",
+ "task",
+ "tempfile",
+ "text",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "cpal"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5101,6 +5125,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "docker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "libc",
+ "log",
+ "menu",
+ "multi_buffer",
+ "parking_lot",
+ "paths",
+ "project",
+ "regex",
+ "serde",
+ "serde_json",
+ "settings",
+ "shellexpand",
+ "shlex 2.0.1",
+ "task",
+ "tempfile",
+ "terminal",
+ "terminal_view",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "util",
+ "which",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -14789,6 +14850,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "profiler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "run_tool",
+ "serde_json",
+ "task",
+ "tempfile",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16516,6 +16597,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "run_tool"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "gpui",
+ "log",
+ "paths",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "task",
+ "tempfile",
+ "ui",
+ "util",
+ "which",
+ "workspace",
+]
+
+[[package]]
 name = "rust-embed"
 version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17402,6 +17503,7 @@ dependencies = [
  "dap",
  "db",
  "debugger_ui",
+ "docker",
  "fs",
  "gpui",
  "icons",
@@ -19215,11 +19317,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "buffer_diff",
  "collections",
  "editor",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "language",
  "log",
  "multi_buffer",
  "parking_lot",
@@ -23711,6 +23815,7 @@ dependencies = [
  "copilot",
  "copilot_chat",
  "copilot_ui",
+ "coverage",
  "crashes",
  "dap_adapters",
  "db",
@@ -23787,6 +23892,7 @@ dependencies = [
  "picker",
  "pkg-config",
  "pretty_assertions",
+ "profiler",
  "profiling",
  "project",
  "project_bookmarks",

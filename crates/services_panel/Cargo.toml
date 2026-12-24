@@ -17,6 +17,7 @@ anyhow.workspace = true
 collections.workspace = true
 db.workspace = true
 debugger_ui.workspace = true
+docker.workspace = true
 gpui.workspace = true
 icons.workspace = true
 project.workspace = true
@@ -35,6 +36,7 @@ workspace.workspace = true
 [dev-dependencies]
 dap = { workspace = true, features = ["test-support"] }
 debugger_ui = { workspace = true, features = ["test-support"] }
+docker = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 parking_lot.workspace = true

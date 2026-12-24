@@ -30,6 +30,7 @@
 - [Git](./git.md)
 - [Local History](./local-history.md)
 - [Shelf](./shelf.md)
+- [Containers and Images](./docker.md)
 - [Modelines](./modelines.md)
 
 # Collaboration

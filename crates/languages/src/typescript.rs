@@ -12,7 +12,7 @@ use language::{
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use managed_resources::ManagedResourceStore;
 use node_runtime::VersionStrategy;
-use project::{Fs, lsp_store::language_server_settings};
+use project::{Fs, Worktree, lsp_store::language_server_settings};
 use semver::{Version, VersionReq};
 use serde_json::{Value, json};
 use smol::lock::RwLock;
@@ -76,88 +76,166 @@ const TYPESCRIPT_NODE_PACKAGE_PATH_VARIABLE: VariableName =
 #[derive(Clone, Debug, Default)]
 struct PackageJsonContents(Arc<RwLock<HashMap<PathBuf, PackageJson>>>);
 
+fn quoted_file_argument() -> String {
+    format!("\"{}\"", VariableName::File.template_value())
+}
+
+fn javascript_test_tags() -> Vec<String> {
+    vec![
+        "ts-test".to_owned(),
+        "js-test".to_owned(),
+        "tsx-test".to_owned(),
+    ]
+}
+
+/// The test runners and the package manager that files next to `file_path` name: the worktree
+/// knows its entries already, so nothing is read from the disk.
+fn package_hints(
+    worktree: &Worktree,
+    worktree_root: &Path,
+    file_path: &RelPath,
+) -> PackageJsonData {
+    const SCRIPT_EXTENSIONS: &[&str] = &["js", "ts", "mjs", "mts", "cjs", "cts"];
+    const LOCK_FILES: &[(&str, &str)] = &[
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+        ("package-lock.json", "npm"),
+    ];
+
+    let mut hints = PackageJsonData::default();
+    for directory in file_path.ancestors().skip(1) {
+        let has_file = |name: &str| {
+            RelPath::from_unix_str(name).is_ok_and(|name| {
+                worktree
+                    .entry_for_path(&directory.join(name))
+                    .is_some_and(|entry| entry.is_file())
+            })
+        };
+        let has_config = |stem: &str| {
+            SCRIPT_EXTENSIONS
+                .iter()
+                .any(|extension| has_file(&format!("{stem}.config.{extension}")))
+        };
+        let package_json = || -> Arc<Path> {
+            worktree_root
+                .join(directory.as_std_path())
+                .join("package.json")
+                .into()
+        };
+        if hints.jest_package_path.is_none() && (has_config("jest") || has_file("jest.config.json"))
+        {
+            hints.jest_package_path = Some(package_json());
+        }
+        if hints.vitest_package_path.is_none() && has_config("vitest") {
+            hints.vitest_package_path = Some(package_json());
+        }
+        if hints.package_manager.is_none() {
+            hints.package_manager = LOCK_FILES
+                .iter()
+                .find(|(name, _)| has_file(name))
+                .map(|(_, package_manager)| *package_manager);
+        }
+    }
+    hints
+}
+
 impl PackageJsonData {
+    /// Runs a binary of the package's dependencies with the package manager.
+    fn package_binary_args(&self, binary_and_args: &[&str]) -> Vec<String> {
+        let exec: &[&str] = match self.package_manager {
+            // Otherwise it downloads a missing binary without asking.
+            Some("bun") => &["x", "--no-install"],
+            _ => &["exec", "--"],
+        };
+        exec.iter()
+            .chain(binary_and_args)
+            .map(|argument| argument.to_string())
+            .collect()
+    }
+
     fn fill_task_templates(&self, task_templates: &mut TaskTemplates) {
         if self.jest_package_path.is_some() {
-            task_templates.0.push(TaskTemplate {
-                label: "jest file test".to_owned(),
-                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
-                args: vec![
-                    "exec".to_owned(),
-                    "--".to_owned(),
-                    "jest".to_owned(),
-                    "--runInBand".to_owned(),
-                    VariableName::File.template_value(),
-                ],
-                cwd: Some(TYPESCRIPT_JEST_PACKAGE_PATH_VARIABLE.template_value()),
-                ..TaskTemplate::default()
-            });
+            let package_path = TYPESCRIPT_JEST_PACKAGE_PATH_VARIABLE.template_value();
             task_templates.0.push(TaskTemplate {
                 label: format!("jest test {}", VariableName::Symbol.template_value()),
                 command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
-                args: vec![
-                    "exec".to_owned(),
-                    "--".to_owned(),
-                    "jest".to_owned(),
-                    "--runInBand".to_owned(),
-                    "--testNamePattern".to_owned(),
-                    format!(
+                args: self.package_binary_args(&[
+                    "jest",
+                    "--runInBand",
+                    "--testNamePattern",
+                    &format!(
                         "\"{}\"",
                         TYPESCRIPT_JEST_TEST_NAME_VARIABLE.template_value()
                     ),
-                    VariableName::File.template_value(),
-                ],
-                tags: vec![
-                    "ts-test".to_owned(),
-                    "js-test".to_owned(),
-                    "tsx-test".to_owned(),
-                ],
-                cwd: Some(TYPESCRIPT_JEST_PACKAGE_PATH_VARIABLE.template_value()),
+                    "--runTestsByPath",
+                    &quoted_file_argument(),
+                ]),
+                tags: javascript_test_tags(),
+                cwd: Some(package_path.clone()),
+                ..TaskTemplate::default()
+            });
+            task_templates.0.push(TaskTemplate {
+                label: "jest file test".to_owned(),
+                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
+                args: self.package_binary_args(&[
+                    "jest",
+                    "--runInBand",
+                    "--runTestsByPath",
+                    &quoted_file_argument(),
+                ]),
+                tags: javascript_test_tags(),
+                cwd: Some(package_path.clone()),
+                ..TaskTemplate::default()
+            });
+            task_templates.0.push(TaskTemplate {
+                label: "jest all tests".to_owned(),
+                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
+                args: self.package_binary_args(&["jest"]),
+                cwd: Some(package_path),
                 ..TaskTemplate::default()
             });
         }
 
         if self.vitest_package_path.is_some() {
+            let package_path = TYPESCRIPT_VITEST_PACKAGE_PATH_VARIABLE.template_value();
             task_templates.0.push(TaskTemplate {
-                label: format!("{} file test", "vitest".to_owned()),
+                label: format!("vitest test {}", VariableName::Symbol.template_value()),
                 command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
-                args: vec![
-                    "exec".to_owned(),
-                    "--".to_owned(),
-                    "vitest".to_owned(),
-                    "run".to_owned(),
-                    "--no-file-parallelism".to_owned(),
-                    VariableName::File.template_value(),
-                ],
-                cwd: Some(TYPESCRIPT_VITEST_PACKAGE_PATH_VARIABLE.template_value()),
-                ..TaskTemplate::default()
-            });
-            task_templates.0.push(TaskTemplate {
-                label: format!(
-                    "{} test {}",
-                    "vitest".to_owned(),
-                    VariableName::Symbol.template_value(),
-                ),
-                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
-                args: vec![
-                    "exec".to_owned(),
-                    "--".to_owned(),
-                    "vitest".to_owned(),
-                    "run".to_owned(),
-                    "--no-file-parallelism".to_owned(),
-                    "--testNamePattern".to_owned(),
-                    format!(
+                args: self.package_binary_args(&[
+                    "vitest",
+                    "run",
+                    "--no-file-parallelism",
+                    "--testNamePattern",
+                    &format!(
                         "\"{}\"",
                         TYPESCRIPT_VITEST_TEST_NAME_VARIABLE.template_value()
                     ),
-                    VariableName::File.template_value(),
-                ],
-                tags: vec![
-                    "ts-test".to_owned(),
-                    "js-test".to_owned(),
-                    "tsx-test".to_owned(),
-                ],
-                cwd: Some(TYPESCRIPT_VITEST_PACKAGE_PATH_VARIABLE.template_value()),
+                    &quoted_file_argument(),
+                ]),
+                tags: javascript_test_tags(),
+                cwd: Some(package_path.clone()),
+                ..TaskTemplate::default()
+            });
+            task_templates.0.push(TaskTemplate {
+                label: "vitest file test".to_owned(),
+                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
+                args: self.package_binary_args(&[
+                    "vitest",
+                    "run",
+                    "--no-file-parallelism",
+                    &quoted_file_argument(),
+                ]),
+                tags: javascript_test_tags(),
+                cwd: Some(package_path.clone()),
+                ..TaskTemplate::default()
+            });
+            task_templates.0.push(TaskTemplate {
+                label: "vitest all tests".to_owned(),
+                command: TYPESCRIPT_RUNNER_VARIABLE.template_value(),
+                args: self.package_binary_args(&["vitest", "run"]),
+                cwd: Some(package_path),
                 ..TaskTemplate::default()
             });
         }
@@ -447,6 +525,7 @@ impl ContextProvider for TypeScriptContextProvider {
             return Task::ready(None);
         };
         let file_relative_path = file.path().clone();
+        let hints = package_hints(file.worktree.read(cx), &worktree_root, &file_relative_path);
         let package_json_data = self.combined_package_json_data(
             self.fs.clone(),
             &worktree_root,
@@ -470,7 +549,8 @@ impl ContextProvider for TypeScriptContextProvider {
             });
 
             match package_json_data.await {
-                Ok(package_json) => {
+                Ok(mut package_json) => {
+                    package_json.apply_hints(hints);
                     package_json.fill_task_templates(&mut task_templates);
                 }
                 Err(e) => {
@@ -515,6 +595,12 @@ impl ContextProvider for TypeScriptContextProvider {
             .file()
             .map(|file| file.path());
 
+        let hints = project::File::from_dyn(location.file_location.buffer.read(cx).file())
+            .zip(location.worktree_root.as_deref())
+            .map(|(file, worktree_root)| {
+                package_hints(file.worktree.read(cx), worktree_root, file.path())
+            });
+
         let args = location.worktree_root.zip(location.fs).zip(file_path).map(
             |((worktree_root, fs), file_path)| {
                 (
@@ -526,7 +612,10 @@ impl ContextProvider for TypeScriptContextProvider {
         );
         cx.background_spawn(async move {
             if let Some((task, worktree_root, fs)) = args {
-                let package_json_data = task.await.log_err();
+                let mut package_json_data = task.await.log_err();
+                if let Some((package_json_data, hints)) = package_json_data.as_mut().zip(hints) {
+                    package_json_data.apply_hints(hints);
+                }
                 vars.insert(
                     TYPESCRIPT_RUNNER_VARIABLE,
                     detect_package_manager(worktree_root, fs, package_json_data.clone())
@@ -1850,11 +1939,15 @@ mod tests {
             task_templates,
             [
                 (
+                    "vitest test $ZED_SYMBOL".into(),
+                    Some("$ZED_CUSTOM_TYPESCRIPT_VITEST_PACKAGE_PATH".into()),
+                ),
+                (
                     "vitest file test".into(),
                     Some("$ZED_CUSTOM_TYPESCRIPT_VITEST_PACKAGE_PATH".into()),
                 ),
                 (
-                    "vitest test $ZED_SYMBOL".into(),
+                    "vitest all tests".into(),
                     Some("$ZED_CUSTOM_TYPESCRIPT_VITEST_PACKAGE_PATH".into()),
                 ),
                 (
@@ -1875,6 +1968,86 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[gpui::test]
+    async fn test_package_hints_of_a_monorepo(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        for (lock_file, package_manager, binary_args) in [
+            ("package-lock.json", "npm", vec!["exec", "--", "vitest"]),
+            ("pnpm-lock.yaml", "pnpm", vec!["exec", "--", "vitest"]),
+            ("yarn.lock", "yarn", vec!["exec", "--", "vitest"]),
+            ("bun.lock", "bun", vec!["x", "--no-install", "vitest"]),
+        ] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(
+                path!("/root"),
+                json!({
+                    "package.json": r#"{"workspaces":["packages/*"],"devDependencies":{"jest":"30"}}"#,
+                    "packages": {
+                        "shop": {
+                            "package.json": "{}",
+                            "vitest.config.ts": "",
+                            "src": { "cart.test.ts": "" }
+                        },
+                        "api": {
+                            "package.json": r#"{"scripts":{"test":"NODE_ENV=test jest --ci"}}"#,
+                            "src": { "user.test.ts": "" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            fs.insert_file(Path::new(path!("/root")).join(lock_file), Vec::new())
+                .await;
+            let project = project::Project::test(fs.clone(), [Path::new(path!("/root"))], cx).await;
+            let worktree = project.read_with(cx, |project, cx| {
+                project
+                    .worktrees(cx)
+                    .next()
+                    .expect("project has a worktree")
+            });
+            let provider = TypeScriptContextProvider::new(fs.clone());
+            let mut detected = Vec::new();
+            for file in [
+                "packages/shop/src/cart.test.ts",
+                "packages/api/src/user.test.ts",
+            ] {
+                let hints = worktree.read_with(cx, |worktree, _| {
+                    super::package_hints(worktree, path!("/root").as_ref(), rel_path(file))
+                });
+                let mut data = cx
+                    .update(|cx| {
+                        provider.combined_package_json_data(
+                            fs.clone(),
+                            path!("/root").as_ref(),
+                            rel_path(file),
+                            cx,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                data.apply_hints(hints);
+                detected.push(data);
+            }
+            let [shop, api] = detected.as_slice() else {
+                panic!("two files were looked at");
+            };
+            assert_eq!(shop.package_manager, Some(package_manager));
+            assert_eq!(
+                shop.vitest_package_path.as_deref(),
+                Some(Path::new(path!("/root/packages/shop/package.json")))
+            );
+            assert_eq!(shop.package_binary_args(&["vitest"]), binary_args);
+            assert_eq!(api.vitest_package_path, None);
+            assert_eq!(
+                api.jest_package_path.as_deref(),
+                Some(Path::new(path!("/root/packages/api/package.json")))
+            );
+        }
     }
 
     #[test]

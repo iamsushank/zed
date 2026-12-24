@@ -2139,6 +2139,21 @@
     // the project. When off, only the most recent ones are kept, until One IDE quits.
     "save_history": true,
   },
+  // Docker in the Services tool window.
+  "docker": {
+    // The docker executable, when it is not found on its own.
+    "path": null,
+    // The Docker daemons in the Services tool window. When there are none, it shows the one that
+    // the docker command line tool is configured for.
+    //
+    // Each has a name and at most one of "socket", "host" and "context":
+    //   { "name": "Build server", "host": "tcp://build:2376", "tls_certificates": "~/.docker/build" }
+    "connections": [],
+    // Whether to show containers that are not running.
+    "show_stopped_containers": true,
+    // Whether to show images without a name.
+    "show_untagged_images": true,
+  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.

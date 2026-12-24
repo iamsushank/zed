@@ -2,15 +2,17 @@ use std::process::ExitStatus;
 
 use anyhow::Result;
 use collections::HashSet;
-use gpui::{App, AppContext, AsyncWindowContext, Context, Entity, Task, TaskExt, WeakEntity};
+use gpui::{
+    App, AppContext, AsyncWindowContext, Context, Entity, Global, Task, TaskExt, WeakEntity,
+};
 use language::Buffer;
-use project::{TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
+use project::{Project, TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
 use task::{
     DebugScenario, ResolvedTask, SaveStrategy, SharedTaskContext, SpawnInTerminal, TaskContext,
     TaskHook, TaskTemplate, TaskVariables, VariableName,
 };
-use ui::Window;
+use ui::{IconName, Window};
 use util::TryFutureExt;
 
 use crate::{SaveIntent, Toast, Workspace, notifications::NotificationId};
@@ -24,6 +26,53 @@ pub enum ScheduledTaskResult {
 }
 
 type TaskCompletionHandler = Box<dyn FnOnce(ScheduledTaskResult, &mut AsyncWindowContext)>;
+
+/// Another way to run a task, such as under a coverage tool or a profiler. Menus that run tasks
+/// offer it next to Run and Debug.
+#[derive(Clone, Copy)]
+pub struct RunExecutor {
+    pub id: &'static str,
+    pub icon: IconName,
+    /// The menu entry for a task with the given label.
+    pub label: fn(&str) -> String,
+    /// Called while menus are built, so it must not touch the file system.
+    pub supports: fn(&SpawnInTerminal) -> bool,
+    pub run: fn(&mut Workspace, TaskSourceKind, ResolvedTask, &mut Window, &mut Context<Workspace>),
+}
+
+#[derive(Default)]
+struct RunExecutors(Vec<RunExecutor>);
+
+impl Global for RunExecutors {}
+
+pub fn register_run_executor(executor: RunExecutor, cx: &mut App) {
+    let executors = &mut cx.default_global::<RunExecutors>().0;
+    executors.retain(|existing| existing.id != executor.id);
+    executors.push(executor);
+}
+
+/// The executors that can run `task`.
+pub fn run_executors_for(task: &SpawnInTerminal, cx: &App) -> Vec<RunExecutor> {
+    cx.try_global::<RunExecutors>()
+        .into_iter()
+        .flat_map(|executors| executors.0.iter().copied())
+        .filter(|executor| (executor.supports)(task))
+        .collect()
+}
+
+/// Why no executor can run tasks of `project`: they start processes on this machine.
+pub fn run_executor_unavailable(project: &Project, cx: &App) -> Option<String> {
+    let reason = if project.is_via_collab() {
+        "Not available in shared projects."
+    } else if project.is_via_remote_server() {
+        "Not available in remote projects."
+    } else if TrustedWorktrees::has_restricted_worktrees(&project.worktree_store(), cx) {
+        "Not available until you trust this project."
+    } else {
+        return None;
+    };
+    Some(reason.to_string())
+}
 
 impl Workspace {
     pub fn can_schedule_tasks(&self, cx: &App) -> bool {
@@ -390,6 +439,29 @@ mod tests {
         item: Entity<TestItem>,
         task: ResolvedTask,
         dirty_before_spawn: Arc<Mutex<Option<bool>>>,
+    }
+
+    #[gpui::test]
+    fn test_run_executors_are_offered_for_supported_tasks(cx: &mut App) {
+        let executor = |id, supports| RunExecutor {
+            id,
+            icon: IconName::PlayFilled,
+            label: |label| label.to_string(),
+            supports,
+            run: |_, _, _, _, _| {},
+        };
+        let ids = |cx: &App| {
+            run_executors_for(&SpawnInTerminal::default(), cx)
+                .iter()
+                .map(|executor| executor.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(ids(cx).is_empty());
+        register_run_executor(executor("coverage", |_| true), cx);
+        register_run_executor(executor("profiler", |_| false), cx);
+        assert_eq!(ids(cx), ["coverage"]);
+        register_run_executor(executor("coverage", |_| false), cx);
+        assert!(ids(cx).is_empty());
     }
 
     #[gpui::test]

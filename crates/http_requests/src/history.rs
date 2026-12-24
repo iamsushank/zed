@@ -423,7 +423,7 @@ mod tests {
             "https://x.test/?key=p%40ss+w%2Frd%2B1",
             "https://x.test/?key=p%40ss%20w%2Frd%2B1",
         ]
-        .map(|location| crate::RedirectHop {
+        .map(|location| crate::exec::RedirectHop {
             status: 302,
             status_text: "Found".into(),
             location: location.into(),

@@ -217,6 +217,7 @@ impl VsCodeSettings {
             local_history: None,
             shelf: None,
             http_client: None,
+            docker: None,
             language_models: None,
             line_indicator_format: None,
             log: None,

@@ -14,11 +14,17 @@ use settings::Settings as _;
 use task::SharedTaskContext;
 use terminal_view::terminal_panel::TerminalPanel;
 use theme::ActiveTheme;
-use ui::{ButtonLike, ContextMenu, IconButtonShape, PopoverMenu, TintColor, Tooltip, prelude::*};
+use ui::{
+    ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, IconButtonShape, PopoverMenu,
+    TintColor, Tooltip, prelude::*,
+};
 use util::ResultExt;
 
 use crate::TitleBar;
-use workspace::Workspace;
+use workspace::{
+    Workspace,
+    tasks::{RunExecutor, run_executor_unavailable, run_executors_for},
+};
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const MAX_RECENT_RUN_CONFIGURATIONS: usize = 5;
@@ -212,6 +218,7 @@ impl TitleBar {
                 let mut config_types = collections::HashMap::default();
                 let mut commands = collections::HashMap::default();
                 let mut debuggable = collections::HashMap::default();
+                let mut executors = collections::HashMap::default();
                 let is_file_based = |source: &TaskSourceKind| {
                     matches!(
                         source,
@@ -248,6 +255,7 @@ impl TitleBar {
                         commands
                             .insert(label.clone(), SharedString::from(template.command.clone()));
                         debuggable.insert(label.clone(), debug_adapter_for_task(&kind).is_some());
+                        executors.insert(label.clone(), run_executors_for(&task.resolved, cx));
                         labels.push(label);
                     }
                 }
@@ -301,6 +309,7 @@ impl TitleBar {
                 this.run_configuration_types = config_types;
                 this.run_configuration_commands = commands;
                 this.run_configuration_debuggable = debuggable;
+                this.run_configuration_executors = executors;
                 cx.notify();
             })
         });
@@ -454,12 +463,20 @@ impl TitleBar {
         });
         let has_running_task = self.has_running_task(cx);
         let hover_bg = cx.theme().colors().ghost_element_hover;
+        let executors = current
+            .as_ref()
+            .and_then(|label| self.run_configuration_executors.get(label))
+            .cloned()
+            .unwrap_or_default();
+        let executors_unavailable = run_executor_unavailable(self.project.read(cx), cx);
 
         PopoverMenu::new("main-toolbar-more-menu")
             .menu(move |window, cx| {
                 let title_bar = title_bar.clone();
                 let current = current.clone();
                 let current_display = current_display.clone();
+                let executors = executors.clone();
+                let executors_unavailable = executors_unavailable.clone();
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     if let (Some(label), Some(display)) = (current.clone(), current_display.clone())
                     {
@@ -474,7 +491,7 @@ impl TitleBar {
                         });
                         if current_debuggable {
                             let debug_tb = title_bar.clone();
-                            let debug_label = label;
+                            let debug_label = label.clone();
                             menu = menu.entry(
                                 format!("Debug '{display}'"),
                                 None,
@@ -490,6 +507,31 @@ impl TitleBar {
                                         .log_err();
                                 },
                             );
+                        }
+                        for executor in executors {
+                            let title_bar = title_bar.clone();
+                            let label = label.clone();
+                            let mut entry = ContextMenuEntry::new((executor.label)(&display))
+                                .handler(move |window, cx| {
+                                    title_bar
+                                        .update(cx, |title_bar, cx| {
+                                            title_bar.run_configuration_with_executor(
+                                                label.clone(),
+                                                executor,
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .log_err();
+                                });
+                            if let Some(reason) = executors_unavailable.clone() {
+                                entry = entry
+                                    .disabled(true)
+                                    .documentation_aside(DocumentationSide::Left, move |_| {
+                                        Label::new(reason.clone()).into_any_element()
+                                    });
+                            }
+                            menu = menu.item(entry);
                         }
                         menu = menu.separator();
                     }
@@ -560,6 +602,27 @@ impl TitleBar {
         };
         self.record_recent_configuration(&label, cx);
         debug_labeled_configuration(workspace, self.project.clone(), label, window, cx);
+    }
+
+    fn run_configuration_with_executor(
+        &mut self,
+        label: SharedString,
+        executor: RunExecutor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        self.record_recent_configuration(&label, cx);
+        run_labeled_configuration_with_executor(
+            &workspace,
+            &self.project,
+            label,
+            executor,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn debug_current_configuration(
@@ -1106,6 +1169,50 @@ pub fn run_labeled_configuration(
             window,
             cx,
         )
+        .detach_and_log_err(cx);
+    });
+}
+
+/// Runs the named run configuration with an executor, such as a coverage tool.
+fn run_labeled_configuration_with_executor(
+    workspace: &Entity<Workspace>,
+    project: &Entity<Project>,
+    label: SharedString,
+    executor: RunExecutor,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(inventory) = project
+        .read(cx)
+        .task_store()
+        .read(cx)
+        .task_inventory()
+        .cloned()
+    else {
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        let task_contexts = tasks_ui::task_contexts(workspace, window, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            let task_contexts = Arc::new(task_contexts.await);
+            let resolved = workspace.update(cx, |_, cx| {
+                inventory.update(cx, |inventory, cx| {
+                    inventory.used_and_current_resolved_tasks(task_contexts, cx)
+                })
+            })?;
+            let (used, current) = resolved.await;
+            // The current resolution comes first: one used earlier may have another file in it.
+            let Some((source_kind, task)) = current
+                .into_iter()
+                .chain(used)
+                .find(|(_, task)| task.original_task().label.as_str() == label.as_ref())
+            else {
+                return anyhow::Ok(());
+            };
+            workspace.update_in(cx, |workspace, window, cx| {
+                (executor.run)(workspace, source_kind, task, window, cx);
+            })
+        })
         .detach_and_log_err(cx);
     });
 }

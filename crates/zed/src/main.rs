@@ -745,6 +745,8 @@ fn main() {
         todo_panel::init(cx);
         services_panel::init(cx);
         http_requests_ui::init(&app_state.languages, cx);
+        coverage::init(cx);
+        profiler::init(cx);
         test_runner::init(cx);
         tasks_ui::init(cx);
         snippets_ui::init(cx);
