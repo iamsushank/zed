@@ -532,7 +532,8 @@ pub fn save(path: &Path, sources: &[DataSource]) -> Result<()> {
     write_file(path, &text)
 }
 
-pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<()> {
+/// Writes a whole file at once, so that a crash leaves the old one. Only the user can read it.
+pub fn write_file(path: &Path, contents: &[u8]) -> Result<()> {
     let write = || -> std::io::Result<()> {
         let folder = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(folder)?;
