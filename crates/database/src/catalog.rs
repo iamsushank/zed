@@ -44,6 +44,18 @@ pub enum DbObjectKind {
     Sequence,
 }
 
+impl DbObjectKind {
+    /// The word for it in SQL statements.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Function => "FUNCTION",
+            Self::Procedure => "PROCEDURE",
+            Self::Trigger => "TRIGGER",
+            Self::Sequence => "SEQUENCE",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerInfo {
     pub name: String,
@@ -224,16 +236,6 @@ impl Session {
             .rows(sql::schemas(self.driver(), with_system), MAX_ROWS)
             .await?;
         Ok(column_texts(rows, 0))
-    }
-
-    /// The other databases of a PostgreSQL server; each needs a connection of its own.
-    pub async fn databases(&mut self) -> Result<Vec<String>> {
-        if self.driver() != DbDriver::Postgres {
-            return Ok(Vec::new());
-        }
-        let mut names = column_texts(self.rows(sql::databases(false), MAX_ROWS).await?, 0);
-        names.retain(|name| !sql::INTERNAL_DATABASES.contains(&name.as_str()));
-        Ok(names)
     }
 
     /// The schema that names without one resolve to.

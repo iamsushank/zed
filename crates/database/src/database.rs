@@ -26,5 +26,5 @@ pub use session::{
     Limits, QueryResult, ResultColumn, ServerInfo, Session, TransactionMode, Truncation,
 };
 pub use source::{DataSource, DbDriver, DbProperty, DbSslMode};
-pub use sql::{CellValue, DbRowEdit, SortKey};
+pub use sql::{CellValue, DbObject, DbRowEdit, SortKey};
 pub use tokio_util::sync::CancellationToken;

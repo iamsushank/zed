@@ -1,7 +1,7 @@
 //! SQL text generation per dialect: quoting, introspection queries, table
 //! pages and row edits. Pure functions, so they are unit-tested without a server.
 
-use crate::{DbDriver, Error, Result};
+use crate::{DbDriver, DbObjectKind, DbTableKind, Error, Result};
 
 pub fn quote_ident(driver: DbDriver, name: &str) -> String {
     match driver {
@@ -34,23 +34,6 @@ pub fn qualified(driver: DbDriver, schema: &str, table: &str) -> String {
         )
     }
 }
-
-/// PostgreSQL databases one can connect to; template databases only with `templates`.
-pub fn databases(templates: bool) -> &'static str {
-    if templates {
-        "SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname"
-    } else {
-        "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"
-    }
-}
-
-/// Databases of managed services that their users cannot use (hidden unless connected to).
-pub const INTERNAL_DATABASES: &[&str] = &[
-    "rdsadmin",
-    "azure_maintenance",
-    "azure_sys",
-    "cloudsqladmin",
-];
 
 pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     match driver {
@@ -202,6 +185,119 @@ pub fn use_schema(driver: DbDriver, schema: &str) -> Option<String> {
             quote_ident(driver, schema)
         )),
         DbDriver::Mysql => Some(format!("USE {}", quote_ident(driver, schema))),
+    }
+}
+
+/// Something of a schema that the menus rename or drop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbObject {
+    Table {
+        name: String,
+        kind: DbTableKind,
+    },
+    /// `arguments` tells the overloads of a routine apart in PostgreSQL.
+    Other {
+        name: String,
+        kind: DbObjectKind,
+        arguments: String,
+    },
+    Index {
+        table: String,
+        name: String,
+    },
+    Trigger {
+        table: String,
+        name: String,
+    },
+}
+
+impl DbObject {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Table { name, .. }
+            | Self::Other { name, .. }
+            | Self::Index { name, .. }
+            | Self::Trigger { name, .. } => name,
+        }
+    }
+
+    /// `table`, `materialized view`, …
+    pub fn kind(&self) -> String {
+        match self {
+            Self::Table { kind, .. } => kind.keyword().to_lowercase(),
+            Self::Other { kind, .. } => kind.keyword().to_lowercase(),
+            Self::Index { .. } => "index".into(),
+            Self::Trigger { .. } => "trigger".into(),
+        }
+    }
+}
+
+/// `None` when the database has no statement for it.
+pub fn rename_statement(
+    driver: DbDriver,
+    schema: &str,
+    object: &DbObject,
+    to: &str,
+) -> Option<String> {
+    let DbObject::Table { name, kind } = object else {
+        return None;
+    };
+    let from = qualified(driver, schema, name);
+    match driver {
+        DbDriver::Mysql => Some(format!(
+            "RENAME TABLE {from} TO {}",
+            qualified(driver, schema, to)
+        )),
+        DbDriver::Sqlite if *kind != DbTableKind::Table => None,
+        DbDriver::Postgres | DbDriver::Sqlite => Some(format!(
+            "ALTER {} {from} RENAME TO {}",
+            kind.keyword(),
+            quote_ident(driver, to)
+        )),
+    }
+}
+
+/// Without CASCADE: what depends on the object makes the server refuse.
+pub fn drop_statement(driver: DbDriver, schema: &str, object: &DbObject) -> String {
+    let target = qualified(driver, schema, object.name());
+    match object {
+        DbObject::Table { kind, .. } => format!("DROP {} {target}", kind.keyword()),
+        DbObject::Other {
+            kind, arguments, ..
+        } => {
+            let is_routine = matches!(kind, DbObjectKind::Function | DbObjectKind::Procedure);
+            let arguments = if driver == DbDriver::Postgres && is_routine {
+                format!("({arguments})")
+            } else {
+                String::new()
+            };
+            format!("DROP {} {target}{arguments}", kind.keyword())
+        }
+        DbObject::Index { table, name } if driver == DbDriver::Mysql => {
+            format!(
+                "DROP INDEX {} ON {}",
+                quote_ident(driver, name),
+                qualified(driver, schema, table)
+            )
+        }
+        DbObject::Index { .. } => format!("DROP INDEX {target}"),
+        DbObject::Trigger { table, name } if driver == DbDriver::Postgres => {
+            format!(
+                "DROP TRIGGER {} ON {}",
+                quote_ident(driver, name),
+                qualified(driver, schema, table)
+            )
+        }
+        DbObject::Trigger { .. } => format!("DROP TRIGGER {target}"),
+    }
+}
+
+/// Deletes all rows. SQLite has no TRUNCATE.
+pub fn truncate_statement(driver: DbDriver, schema: &str, table: &str) -> String {
+    let target = qualified(driver, schema, table);
+    match driver {
+        DbDriver::Sqlite => format!("DELETE FROM {target}"),
+        DbDriver::Postgres | DbDriver::Mysql => format!("TRUNCATE TABLE {target}"),
     }
 }
 
@@ -1294,6 +1390,86 @@ mod tests {
                 .0
                 .contains("sequencename = 'q'")
         );
+    }
+
+    #[test]
+    fn objects_are_renamed_and_dropped_with_their_dialect() {
+        let table = DbObject::Table {
+            name: "a\"b".into(),
+            kind: DbTableKind::Table,
+        };
+        let view = DbObject::Table {
+            name: "v".into(),
+            kind: DbTableKind::MaterializedView,
+        };
+        let function = DbObject::Other {
+            name: "f".into(),
+            kind: DbObjectKind::Function,
+            arguments: "a integer".into(),
+        };
+        let index = DbObject::Index {
+            table: "t".into(),
+            name: "i".into(),
+        };
+        let trigger = DbObject::Trigger {
+            table: "t".into(),
+            name: "g".into(),
+        };
+        let (postgres, mysql, sqlite) = (DbDriver::Postgres, DbDriver::Mysql, DbDriver::Sqlite);
+        for (statement, expected) in [
+            (
+                rename_statement(postgres, "s", &table, "c d"),
+                r#"ALTER TABLE "s"."a""b" RENAME TO "c d""#,
+            ),
+            (
+                rename_statement(postgres, "s", &view, "w"),
+                r#"ALTER MATERIALIZED VIEW "s"."v" RENAME TO "w""#,
+            ),
+            (
+                rename_statement(mysql, "s", &view, "w"),
+                "RENAME TABLE `s`.`v` TO `s`.`w`",
+            ),
+            (
+                Some(drop_statement(sqlite, "main", &table)),
+                r#"DROP TABLE "main"."a""b""#,
+            ),
+            (
+                Some(drop_statement(postgres, "s", &function)),
+                r#"DROP FUNCTION "s"."f"(a integer)"#,
+            ),
+            (
+                Some(drop_statement(mysql, "s", &function)),
+                "DROP FUNCTION `s`.`f`",
+            ),
+            (
+                Some(drop_statement(mysql, "s", &index)),
+                "DROP INDEX `i` ON `s`.`t`",
+            ),
+            (
+                Some(drop_statement(postgres, "s", &index)),
+                r#"DROP INDEX "s"."i""#,
+            ),
+            (
+                Some(drop_statement(postgres, "s", &trigger)),
+                r#"DROP TRIGGER "g" ON "s"."t""#,
+            ),
+            (
+                Some(drop_statement(sqlite, "main", &trigger)),
+                r#"DROP TRIGGER "main"."g""#,
+            ),
+            (
+                Some(truncate_statement(sqlite, "main", "t")),
+                r#"DELETE FROM "main"."t""#,
+            ),
+            (
+                Some(truncate_statement(mysql, "s", "t")),
+                "TRUNCATE TABLE `s`.`t`",
+            ),
+        ] {
+            assert_eq!(statement.as_deref(), Some(expected));
+        }
+        assert_eq!(rename_statement(sqlite, "main", &view, "w"), None);
+        assert_eq!(rename_statement(postgres, "s", &index, "w"), None);
     }
 
     #[test]
