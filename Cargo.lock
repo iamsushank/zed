@@ -3545,6 +3545,8 @@ dependencies = [
  "deflate64",
  "flate2",
  "memchr",
+ "zstd",
+ "zstd-safe",
 ]
 
 [[package]]
@@ -8506,6 +8508,26 @@ dependencies = [
  "proxyvars",
  "thiserror 2.0.21",
  "url",
+]
+
+[[package]]
+name = "http_requests"
+version = "0.1.0"
+dependencies = [
+ "async-compression",
+ "base64 0.22.1",
+ "encoding_rs",
+ "file_content",
+ "futures 0.3.34",
+ "http_client_tls",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "zed-reqwest",
 ]
 
 [[package]]

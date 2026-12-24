@@ -101,6 +101,7 @@ members = [
     "crates/html_to_markdown",
     "crates/http_client_tls",
     "crates/http_proxy",
+    "crates/http_requests",
     "crates/icons",
     "crates/image_viewer",
     "crates/input_latency_ui",
@@ -378,6 +379,7 @@ hang_telemetry = { path = "crates/hang_telemetry" }
 html_to_markdown = { path = "crates/html_to_markdown" }
 http_client_tls = { path = "crates/http_client_tls" }
 http_proxy = { path = "crates/http_proxy" }
+http_requests = { path = "crates/http_requests" }
 icons = { path = "crates/icons" }
 image_viewer = { path = "crates/image_viewer" }
 input_latency_ui = { path = "crates/input_latency_ui" }
@@ -836,6 +838,7 @@ time = { version = "0.3", features = [
 tiny_http = "0.12"
 tokio = "1"
 tokio-rustls = { version = "0.26", default-features = false }
+tokio-util = "0.7"
 toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
 tower-http = "0.4.4"
