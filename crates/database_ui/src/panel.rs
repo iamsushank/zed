@@ -1,13 +1,16 @@
 //! The Database tool window: the tree of the data sources.
 
 use crate::{
-    Disconnect, NewDataSource, Refresh, ToggleFocus, confirm, show_error, show_not_trusted,
+    Disconnect, NewDataSource, OpenConsole, Refresh, ToggleFocus, confirm,
+    operations::Operations,
+    show_error, show_not_trusted,
     source_dialog::SourceDialog,
-    store::{DatabaseStore, DatabaseStoreEvent, Load, SourceEntry, SourceKey},
+    store::{DatabaseStore, DatabaseStoreEvent, Load, SourceEntry, SourceKey, can_rename},
 };
 use collections::HashSet;
 use database::{
-    ColumnInfo, DbKeyKind, DbObject, DbObjectKind, DbTableKind, ForeignKey, IndexInfo, TableDetails,
+    ColumnInfo, DbDriver, DbKeyKind, DbObject, DbObjectKind, DbTableKind, ForeignKey, IndexInfo,
+    TableDetails,
 };
 use gpui::{
     Action, AnyElement, App, AsyncWindowContext, ClipboardItem, DismissEvent, Entity, EventEmitter,
@@ -507,6 +510,82 @@ fn foreign_key_texts(key: &ForeignKey) -> (String, String) {
     )
 }
 
+struct ObjectMenuState {
+    driver: DbDriver,
+    is_read_only: bool,
+}
+
+fn object_menu(
+    mut menu: ContextMenu,
+    operations: Operations,
+    schema: String,
+    object: DbObject,
+    state: ObjectMenuState,
+) -> ContextMenu {
+    let entry =
+        |label: &'static str,
+         is_enabled: bool,
+         handler: fn(&Operations, String, DbObject, &mut Window, &mut App)| {
+            let operations = operations.clone();
+            let schema = schema.clone();
+            let object = object.clone();
+            ContextMenuEntry::new(label)
+                .disabled(!is_enabled)
+                .handler(move |window, cx| {
+                    handler(&operations, schema.clone(), object.clone(), window, cx)
+                })
+        };
+    let can_change = !state.is_read_only;
+    let table_kind = match &object {
+        DbObject::Table { kind, .. } => Some(*kind),
+        _ => None,
+    };
+    if table_kind.is_some() {
+        menu = menu.item(entry(
+            "Open Data",
+            true,
+            |operations, schema, object, window, cx| {
+                if let DbObject::Table { name, kind } = object {
+                    operations.open_table(&schema, &name, kind, window, cx);
+                }
+            },
+        ));
+    }
+    menu = menu
+        .item(entry(
+            "Show DDL",
+            true,
+            |operations, schema, object, window, cx| {
+                operations.show_ddl(schema, object, window, cx)
+            },
+        ))
+        .separator();
+    if table_kind.is_some() {
+        menu = menu.item(entry(
+            "Rename…",
+            can_change && can_rename(state.driver, &object),
+            |operations, schema, object, window, cx| {
+                operations.rename_dialog(schema, object, window, cx)
+            },
+        ));
+    }
+    if table_kind == Some(DbTableKind::Table) {
+        menu = menu.item(entry(
+            "Truncate…",
+            can_change,
+            |operations, schema, object, window, cx| {
+                operations.truncate(schema, object.name().to_owned(), window, cx)
+            },
+        ));
+    }
+    menu.item(entry(
+        "Drop…",
+        can_change,
+        |operations, schema, object, window, cx| operations.drop_object(schema, object, window, cx),
+    ))
+    .separator()
+}
+
 impl DatabasePanel {
     pub async fn load(
         workspace: WeakEntity<Workspace>,
@@ -696,9 +775,30 @@ impl DatabasePanel {
         }
     }
 
-    fn open(&mut self, row: Row, _: &mut Window, cx: &mut Context<Self>) {
-        if row.is_expanded.is_some() {
-            self.toggle(row.id, cx);
+    fn operations(&self, source: SourceKey) -> Operations {
+        Operations {
+            workspace: self.workspace.clone(),
+            store: self.store.clone(),
+            source,
+        }
+    }
+
+    /// Opens the rows of a table or view, the definition of another object, or the row itself.
+    fn open(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        let operations = self.operations(row.id.source.clone());
+        match row.object {
+            Some((schema, DbObject::Table { name, kind })) => {
+                operations.open_table(&schema, &name, kind, window, cx)
+            }
+            Some((schema, object)) => operations.show_ddl(schema, object, window, cx),
+            None if row.is_expanded.is_some() => self.toggle(row.id, cx),
+            None => {}
+        }
+    }
+
+    fn open_console(&mut self, _: &OpenConsole, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(source) = self.selected_source() {
+            self.operations(source).open_console(window, cx);
         }
     }
 
@@ -808,6 +908,14 @@ impl DatabasePanel {
             self.store.read(cx).entry(&source).is_some_and(|entry| {
                 entry.schemas.is_some() || entry.connection.read(cx).is_open()
             });
+        let operations = self.operations(source.clone());
+        let known = self
+            .store
+            .read(cx)
+            .entry(&source)
+            .map(|entry| &entry.source);
+        let driver = known.map(|source| source.driver);
+        let is_read_only = known.is_none_or(|source| source.read_only);
         let entry = move |label: &'static str,
                           is_enabled: bool,
                           handler: Box<
@@ -828,6 +936,14 @@ impl DatabasePanel {
             match &row.id.node {
                 Node::Source => {
                     menu = menu
+                        .item(entry(
+                            "Open Console",
+                            true,
+                            Box::new(|this, window, cx| {
+                                this.open_console(&OpenConsole, window, cx)
+                            }),
+                        ))
+                        .separator()
                         .item(entry(
                             "Refresh",
                             is_open,
@@ -875,8 +991,23 @@ impl DatabasePanel {
                         }),
                     ));
                 }
-                Node::Folder(..) | Node::Part(..) | Node::Message(_) => {}
-                Node::Table(..) | Node::Leaf(..) => {}
+                Node::Folder(..)
+                | Node::Table(..)
+                | Node::Part(..)
+                | Node::Leaf(..)
+                | Node::Message(_) => {}
+            }
+            if let (Some((schema, object)), Some(driver)) = (row.object.clone(), driver) {
+                menu = object_menu(
+                    menu,
+                    operations,
+                    schema,
+                    object,
+                    ObjectMenuState {
+                        driver,
+                        is_read_only,
+                    },
+                );
             }
             let label = row.label.to_string();
             menu.entry("Copy Name", None, move |_, cx| {
@@ -1001,6 +1132,16 @@ impl DatabasePanel {
                             })),
                     )
                     .child(
+                        IconButton::new("database-console", IconName::Terminal)
+                            .icon_size(IconSize::Small)
+                            .aria_label("Open Console")
+                            .disabled(!has_source)
+                            .tooltip(Tooltip::text("Open Console"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_console(&OpenConsole, window, cx)
+                            })),
+                    )
+                    .child(
                         IconButton::new("database-refresh", IconName::RotateCw)
                             .icon_size(IconSize::Small)
                             .aria_label("Refresh")
@@ -1099,6 +1240,7 @@ impl Render for DatabasePanel {
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::disconnect))
             .on_action(cx.listener(Self::new_source))
+            .on_action(cx.listener(Self::open_console))
             .child(self.render_header(cx))
             .children(error.map(|error| {
                 div()

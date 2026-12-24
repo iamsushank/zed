@@ -3,15 +3,23 @@
 
 use crate::{
     DatabasePanel,
+    console::Console,
+    grid::{Cell, Grid},
+    history::HistoryPicker,
+    operations::{Operations, RenameDialog},
     panel::{Node, NodeId},
     source_dialog::SourceDialog,
     store::{DatabaseStore, SourceKey},
+    table_view::TableView,
 };
 use credentials_provider::test_support::FakeCredentialsProvider;
-use database::{CancellationToken, DataSource, DbDriver, DbSslMode, Limits, Session};
+use database::{
+    CancellationToken, DataSource, DbDriver, DbObject, DbSslMode, DbTableKind, Limits, Session,
+    TransactionMode, export::ExportFormat,
+};
+use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    AppContext as _, Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext,
-    WindowHandle,
+    Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext, WindowHandle,
 };
 use project::{
     Project,
@@ -27,7 +35,7 @@ use std::{
     },
     time::Duration,
 };
-use workspace::{MultiWorkspace, Workspace, dock::Panel as _};
+use workspace::{Item as _, MultiWorkspace, Workspace, dock::Panel as _};
 use zed_credentials_provider::ZedCredentialsProvider;
 
 const SCHEMA: &[&str] = &[
@@ -142,10 +150,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new<'a>(
-        is_trusted: bool,
-        cx: &'a mut TestAppContext,
-    ) -> (Self, &'a mut VisualTestContext) {
+    async fn new(is_trusted: bool, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         cx.executor().allow_parking();
         let temporary = tempfile::tempdir().unwrap();
         let folder = temporary.path().canonicalize().unwrap();
@@ -198,7 +203,7 @@ impl Fixture {
     }
 
     /// With an example database whose source is called `library`.
-    async fn with_library<'a>(cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
+    async fn with_library(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let (this, cx) = Self::new(true, cx).await;
         run_script(&this.library(), SCHEMA);
         this.write_sources(&[sqlite_source("library", &this.library())]);
@@ -617,4 +622,729 @@ async fn test_panel_describes_itself(cx: &mut TestAppContext) {
         .panel
         .update(cx, |panel, cx| panel.set_expanded(id, true, cx));
     assert!(fixture.rows(cx).is_empty());
+}
+
+fn text(value: &str) -> Option<String> {
+    Some(value.to_owned())
+}
+
+fn values(rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
+    rows.iter()
+        .map(|row| row.iter().map(|cell| cell.map(str::to_owned)).collect())
+        .collect()
+}
+
+impl Fixture {
+    fn console(&self, cx: &mut VisualTestContext) -> Entity<Console> {
+        let source = self
+            .store
+            .read_with(cx, |store, _| store.entries()[0].key.clone());
+        let console = self.workspace.update_in(cx, |workspace, window, cx| {
+            Console::open(workspace, source, window, cx).unwrap()
+        });
+        settle(cx);
+        console
+    }
+
+    fn write(&self, console: &Entity<Console>, text: &str, cx: &mut VisualTestContext) {
+        let editor = console.read_with(cx, |console, _| console.editor().clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn put_caret(
+        &self,
+        console: &Entity<Console>,
+        range: std::ops::Range<usize>,
+        cx: &mut VisualTestContext,
+    ) {
+        let editor = console.read_with(cx, |console, _| console.editor().clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections
+                    .select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)]);
+            });
+        });
+    }
+
+    fn wait_for_console(&self, console: &Entity<Console>, cx: &mut VisualTestContext) {
+        self.wait_until("the statements ended", cx, |_, cx| {
+            console.read_with(cx, |console, cx| {
+                !console.is_running() && !console.connection().read(cx).is_busy()
+            })
+        });
+    }
+
+    /// Replaces the text of the console with `text` and runs all of it.
+    fn run(&self, console: &Entity<Console>, text: &str, cx: &mut VisualTestContext) {
+        self.write(console, text, cx);
+        self.put_caret(console, 0..text.len(), cx);
+        cx.dispatch_action(crate::RunStatement);
+        self.wait_for_console(console, cx);
+    }
+
+    fn table(&self, table: &str, cx: &mut VisualTestContext) -> Entity<TableView> {
+        let source = self
+            .store
+            .read_with(cx, |store, _| store.entries()[0].key.clone());
+        let kind = if table.starts_with("cheap") {
+            DbTableKind::View
+        } else {
+            DbTableKind::Table
+        };
+        let view = self.workspace.update_in(cx, |workspace, window, cx| {
+            let table = table.to_owned();
+            TableView::open(workspace, source, "main".into(), table, kind, window, cx).unwrap()
+        });
+        self.wait_for_table(&view, cx);
+        view
+    }
+
+    fn wait_for_table(&self, view: &Entity<TableView>, cx: &mut VisualTestContext) {
+        self.wait_until("the rows are read", cx, |_, cx| {
+            view.read_with(cx, |view, _| !view.is_busy())
+        });
+    }
+
+    fn change(&self, statement: DbObject, cx: &mut VisualTestContext) {
+        let operations = self.operations(cx);
+        cx.update(|window, cx| operations.drop_object("main".into(), statement, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn operations(&self, cx: &mut VisualTestContext) -> Operations {
+        Operations {
+            workspace: self.workspace.downgrade(),
+            store: self.store.clone(),
+            source: self
+                .store
+                .read_with(cx, |store, _| store.entries()[0].key.clone()),
+        }
+    }
+
+    fn tables(&self) -> Vec<String> {
+        read_rows(
+            &self.library(),
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        )
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect()
+    }
+}
+
+fn grid_rows(grid: &Entity<Grid>, cx: &mut VisualTestContext) -> Vec<Vec<Option<String>>> {
+    grid.read_with(cx, |grid, _| grid.result().rows.clone())
+}
+
+fn last_message(console: &Entity<Console>, cx: &mut VisualTestContext) -> String {
+    console.read_with(cx, |console, _| {
+        console.messages().last().unwrap().text.clone()
+    })
+}
+
+#[gpui::test]
+async fn test_console_runs_the_statement_at_the_caret_or_the_selection(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    let connection = console.read_with(cx, |console, _| console.connection().clone());
+    assert!(
+        !connection.read_with(cx, |connection, _| connection.is_open()),
+        "opening a console does not connect"
+    );
+
+    let script = "select name from authors order by id;\nselect 1 as one, null as two;\n";
+    fixture.write(&console, script, cx);
+    fixture.put_caret(&console, 45..45, cx);
+    cx.dispatch_action(crate::RunStatement);
+    fixture.wait_for_console(&console, cx);
+    let grids = console.read_with(cx, |console, _| console.grids());
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grid_rows(&grids[0], cx), values(&[&[Some("1"), None]]));
+    assert!(cx.debug_bounds("database-cell-0-1").is_some());
+
+    fixture.put_caret(&console, 0..script.len(), cx);
+    cx.dispatch_action(crate::RunStatement);
+    fixture.wait_for_console(&console, cx);
+    let grids = console.read_with(cx, |console, _| console.grids());
+    assert_eq!(grids.len(), 2, "both results are kept");
+    assert_eq!(
+        grid_rows(&grids[0], cx),
+        values(&[&[Some("Ada")], &[Some("Grace")]])
+    );
+    assert!(last_message(&console, cx).contains("1 row · "));
+
+    // The rest of a script is not run after an error.
+    fixture.run(
+        &console,
+        "select * from nowhere; insert into authors values (9, 'Never');",
+        cx,
+    );
+    console.read_with(cx, |console, _| {
+        let message = console.messages().last().unwrap();
+        assert!(message.is_error && message.text.contains("nowhere"));
+        assert!(console.grids().is_empty());
+    });
+    assert!(cx.debug_bounds("database-messages").is_some());
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT count(*) FROM authors"),
+        values(&[&[Some("2")]])
+    );
+
+    // There is one console for a source.
+    assert_eq!(fixture.console(cx), console);
+}
+
+#[gpui::test]
+async fn test_console_stops_a_statement_and_goes_on(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    let slow = "with recursive n(i) as (select 1 union all select i + 1 from n) \
+                select count(*) from n";
+    fixture.write(&console, slow, cx);
+    cx.dispatch_action(crate::RunStatement);
+    fixture.wait_until("it connected", cx, |_, cx| {
+        console.read_with(cx, |console, cx| console.connection().read(cx).is_busy())
+    });
+    assert!(console.read_with(cx, |console, _| console.is_running()));
+    cx.dispatch_action(crate::StopStatement);
+    fixture.wait_for_console(&console, cx);
+    assert!(last_message(&console, cx).ends_with("Cancelled"));
+
+    fixture.run(&console, "select 7", cx);
+    let grids = console.read_with(cx, |console, _| console.grids());
+    assert_eq!(grid_rows(&grids[0], cx), values(&[&[Some("7")]]));
+}
+
+#[gpui::test]
+async fn test_console_asks_before_dangerous_statements(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    let run = |text: &str, answer: &str, cx: &mut VisualTestContext| {
+        fixture.write(&console, text, cx);
+        fixture.put_caret(&console, 0..text.len(), cx);
+        cx.dispatch_action(crate::RunStatement);
+        cx.run_until_parked();
+        let (title, detail) = cx.pending_prompt().expect("a question");
+        cx.simulate_prompt_answer(answer);
+        fixture.wait_for_console(&console, cx);
+        format!("{title}\n{detail}")
+    };
+    for text in ["delete from books", "update books set price = 0"] {
+        let question = run(text, "Cancel", cx);
+        for part in ["library", "Schema: main", "Object: books", text] {
+            assert!(question.contains(part), "{part}: {question}");
+        }
+    }
+    let question = run("drop table books", "Cancel", cx);
+    assert!(question.contains("Object: books"), "{question}");
+    assert_eq!(fixture.tables(), ["authors", "books"]);
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT sum(price) FROM books"),
+        values(&[&[Some("39.5")]])
+    );
+
+    run("delete from books", "Run", cx);
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT count(*) FROM books"),
+        values(&[&[Some("0")]])
+    );
+    // A condition makes a question needless.
+    fixture.run(&console, "delete from authors where id = 1", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(last_message(&console, cx).contains("1 row changed"));
+}
+
+#[gpui::test]
+async fn test_console_transactions_are_finished_by_the_user(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    console.update(cx, |console, cx| {
+        console.set_mode_for_test(TransactionMode::Manual, cx)
+    });
+    let count = "SELECT count(*) FROM authors";
+    fixture.run(&console, "insert into authors values (3, 'Edsger')", cx);
+    assert_eq!(
+        read_rows(&fixture.library(), count),
+        values(&[&[Some("2")]])
+    );
+    assert!(console.read_with(cx, |console, cx| console.is_dirty(cx)));
+
+    // An open transaction keeps the connection open.
+    cx.executor()
+        .advance_clock(crate::connection::IDLE_TIME * 2);
+    cx.run_until_parked();
+    cx.dispatch_action(crate::Rollback);
+    fixture.wait_for_console(&console, cx);
+    assert!(!console.read_with(cx, |console, cx| console.is_dirty(cx)));
+
+    fixture.run(&console, "insert into authors values (4, 'Barbara')", cx);
+    cx.dispatch_action(crate::Commit);
+    fixture.wait_for_console(&console, cx);
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT max(id) FROM authors"),
+        values(&[&[Some("4")]])
+    );
+}
+
+#[gpui::test]
+async fn test_read_only_sources_refuse_changes(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(true, cx).await;
+    run_script(&fixture.library(), SCHEMA);
+    fixture.write_sources(&[DataSource {
+        read_only: true,
+        ..sqlite_source("library", &fixture.library())
+    }]);
+    fixture.activate(cx);
+    let console = fixture.console(cx);
+    fixture.run(&console, "delete from books", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(last_message(&console, cx).contains("read-only"));
+
+    let view = fixture.table("books", cx);
+    let grid = view.read_with(cx, |view, _| view.grid().clone());
+    grid.update(cx, |grid, cx| {
+        grid.set_value(Cell { row: 0, column: 1 }, text("changed"), cx);
+        assert!(grid.edits().is_empty());
+    });
+    let operations = fixture.operations(cx);
+    cx.update(|window, cx| operations.truncate("main".into(), "books".into(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Truncate");
+    settle(cx);
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT count(*) FROM books"),
+        values(&[&[Some("3")]])
+    );
+}
+
+#[gpui::test]
+async fn test_console_text_and_history_keep_no_passwords(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    fixture.run(&console, "select 'kept'", cx);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let path = fixture.store.read_with(cx, |store, cx| {
+        store.console_path(&store.entries()[0].key.clone(), cx)
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 'kept'");
+
+    fixture.run(&console, "alter user ada password 's3cret'", cx);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 'kept'");
+    let history = std::fs::read_to_string(fixture.data.join("history.json")).unwrap();
+    assert!(
+        history.contains("kept") && !history.contains("s3cret"),
+        "{history}"
+    );
+
+    fixture.write(&console, "select 2", cx);
+    cx.dispatch_action(crate::ShowHistory);
+    fixture.wait_until("the history is read", cx, |this, cx| {
+        this.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<HistoryPicker>(cx)
+                .is_some_and(|picker| picker.read(cx).shown_for_test() == ["select 'kept'"])
+        })
+    });
+    cx.dispatch_action(menu::Confirm);
+    settle(cx);
+    let editor = console.read_with(cx, |console, _| console.editor().clone());
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        "select 2;\n\nselect 'kept'"
+    );
+}
+
+#[gpui::test]
+async fn test_console_completes_what_the_tree_read(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    fixture.expand("library", cx);
+    fixture.expand("main", cx);
+    fixture.expand("books", cx);
+    let console = fixture.console(cx);
+    let editor = console.read_with(cx, |console, _| console.editor().clone());
+    let complete = |text: &str, cx: &mut VisualTestContext| {
+        fixture.write(&console, text, cx);
+        fixture.put_caret(&console, text.len()..text.len(), cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.show_completions(&Default::default(), window, cx);
+        });
+        settle(cx);
+        editor.read_with(cx, |editor, _| {
+            editor
+                .current_completions()
+                .map(|completions| {
+                    completions
+                        .iter()
+                        .map(|completion| completion.new_text.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    assert!(complete("select * from bo", cx).contains(&"books".to_owned()));
+    let columns = complete("select * from books b where b.pr", cx);
+    assert!(columns.contains(&"price".to_owned()), "{columns:?}");
+}
+
+#[gpui::test]
+async fn test_table_is_paged_sorted_and_filtered(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    run_script(
+        &fixture.library(),
+        &[
+            "CREATE TABLE numbers (n INTEGER PRIMARY KEY)",
+            "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 1200) \
+             INSERT INTO numbers SELECT i FROM s",
+        ],
+    );
+    let view = fixture.table("numbers", cx);
+    let grid = view.read_with(cx, |view, _| view.grid().clone());
+    let ends = |cx: &mut VisualTestContext| {
+        let rows = grid_rows(&grid, cx);
+        let cell = |row: &Vec<Option<String>>| row[0].clone().unwrap();
+        (rows.len(), cell(&rows[0]), cell(rows.last().unwrap()))
+    };
+    let expect = |count, first: &str, last: &str| (count, first.to_owned(), last.to_owned());
+    assert_eq!(ends(cx), expect(500, "1", "500"));
+    for page in [expect(500, "501", "1000"), expect(200, "1001", "1200")] {
+        view.update(cx, |view, cx| view.next_page_for_test(cx));
+        fixture.wait_for_table(&view, cx);
+        assert_eq!(ends(cx), page);
+    }
+
+    // The heading sorts: ascending, then descending, from the first page.
+    for _ in 0..2 {
+        let heading = cx.debug_bounds("database-column-n").unwrap().center();
+        cx.simulate_click(heading, Default::default());
+        fixture.wait_for_table(&view, cx);
+    }
+    assert_eq!(ends(cx), expect(500, "1200", "701"));
+    view.update_in(cx, |view, window, cx| {
+        view.filter_for_test("n between 10 and 12", window, cx)
+    });
+    fixture.wait_for_table(&view, cx);
+    assert_eq!(ends(cx), expect(3, "12", "10"));
+
+    // A condition cannot end the statement and start another one.
+    view.update_in(cx, |view, window, cx| {
+        view.filter_for_test("1 = 1); delete from numbers; --", window, cx)
+    });
+    fixture.wait_for_table(&view, cx);
+    assert!(view.read_with(cx, |view, _| view.error().is_some()));
+    assert_eq!(
+        read_rows(&fixture.library(), "SELECT count(*) FROM numbers"),
+        values(&[&[Some("1200")]])
+    );
+}
+
+#[gpui::test]
+async fn test_table_changes_are_previewed_and_submitted_together(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let view = fixture.table("books", cx);
+    let grid = view.read_with(cx, |view, _| view.grid().clone());
+
+    // Typed into the cell.
+    let cell = cx.debug_bounds("database-cell-0-1").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: cell,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(grid.read_with(cx, |grid, _| grid.editor_for_test().is_some()));
+    cx.simulate_input("O'Notes");
+    cx.dispatch_action(menu::Confirm);
+    grid.update_in(cx, |grid, window, cx| {
+        assert!(grid.editor_for_test().is_none());
+        grid.set_value(Cell { row: 1, column: 2 }, None, cx);
+        grid.select(Cell { row: 2, column: 0 }, false, cx);
+        grid.delete_selected(cx);
+        grid.add_row(window, cx);
+        grid.set_value(Cell { row: 3, column: 1 }, text("New"), cx);
+    });
+    cx.run_until_parked();
+    let expected = [
+        r#"DELETE FROM "main"."books" WHERE "id" = '3';"#,
+        r#"UPDATE "main"."books" SET "title" = 'O''Notes' WHERE "id" = '1';"#,
+        r#"UPDATE "main"."books" SET "price" = NULL WHERE "id" = '2';"#,
+        r#"INSERT INTO "main"."books" ("title") VALUES ('New');"#,
+    ];
+    view.update_in(cx, |view, window, cx| view.toggle_preview(window, cx));
+    cx.run_until_parked();
+    let preview = view.read_with(cx, |view, cx| {
+        view.preview_for_test().unwrap().read(cx).text(cx)
+    });
+    assert_eq!(preview.lines().collect::<Vec<_>>(), expected);
+    assert!(cx.debug_bounds("database-preview").is_some());
+
+    // Nothing is sent before Submit, and other rows do not take the changes away.
+    let titles = "SELECT id, title, price FROM books ORDER BY id";
+    let before = values(&[
+        &[Some("1"), Some("Notes"), Some("9.5")],
+        &[Some("2"), Some("Compilers"), Some("30.0")],
+        &[Some("3"), None, None],
+    ]);
+    assert_eq!(read_rows(&fixture.library(), titles), before);
+    view.update(cx, |view, cx| view.sort_for_test("title", cx));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.error(), Some("Submit or revert the changes first"));
+        assert!(view.is_dirty(cx));
+    });
+
+    cx.dispatch_action(crate::SubmitChanges);
+    fixture.wait_for_table(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.error().map(str::to_owned)),
+        None
+    );
+    let after = values(&[
+        &[Some("1"), Some("O'Notes"), Some("9.5")],
+        &[Some("2"), Some("Compilers"), None],
+        &[Some("3"), Some("New"), None],
+    ]);
+    assert_eq!(read_rows(&fixture.library(), titles), after);
+    assert_eq!(grid_rows(&grid, cx).len(), 3);
+    assert!(!view.read_with(cx, |view, cx| view.is_dirty(cx)));
+
+    // The trigger refuses the second change, so the first one is not made either.
+    grid.update_in(cx, |grid, window, cx| {
+        grid.set_value(Cell { row: 0, column: 1 }, text("lost"), cx);
+        grid.add_row(window, cx);
+        grid.set_value(Cell { row: 3, column: 1 }, text(""), cx);
+    });
+    cx.dispatch_action(crate::SubmitChanges);
+    fixture.wait_for_table(&view, cx);
+    view.read_with(cx, |view, cx| {
+        let error = view.error().unwrap();
+        assert!(error.starts_with("Nothing was changed") && error.contains("empty title"));
+        assert!(view.is_dirty(cx), "the changes can be corrected");
+    });
+    assert_eq!(read_rows(&fixture.library(), titles), after);
+    cx.dispatch_action(crate::RevertChanges);
+    assert!(!view.read_with(cx, |view, cx| view.is_dirty(cx)));
+}
+
+#[gpui::test]
+async fn test_tables_without_a_key_and_views_are_not_changed(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    run_script(
+        &fixture.library(),
+        &[
+            "CREATE TABLE plain (a TEXT)",
+            "INSERT INTO plain VALUES ('x')",
+        ],
+    );
+    for (table, can_insert) in [("plain", true), ("cheap_books", false)] {
+        let view = fixture.table(table, cx);
+        let grid = view.read_with(cx, |view, _| view.grid().clone());
+        grid.update_in(cx, |grid, window, cx| {
+            grid.select(Cell { row: 0, column: 0 }, false, cx);
+            grid.set_value(Cell { row: 0, column: 0 }, text("changed"), cx);
+            grid.delete_selected(cx);
+            assert!(grid.edits().is_empty(), "{table}");
+            grid.add_row(window, cx);
+            assert_eq!(!grid.edits().is_empty(), can_insert, "{table}");
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_grid_draws_only_what_is_in_sight_and_copies(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    let columns: Vec<String> = (0..300)
+        .map(|index| format!("i * {index} as c{index}"))
+        .collect();
+    let query = format!(
+        "with recursive s(i) as (select 1 union all select i + 1 from s where i < 2000) \
+         select {} from s",
+        columns.join(", ")
+    );
+    fixture.run(&console, &query, cx);
+    let grid = console.read_with(cx, |console, _| console.grids()[0].clone());
+    assert_eq!(grid_rows(&grid, cx).len(), 2000);
+    let drawn = grid.read_with(cx, |grid, _| grid.drawn_columns_for_test());
+    assert!(drawn.start == 0 && drawn.len() < 60, "{drawn:?}");
+    assert!(cx.debug_bounds("database-cell-0-1").is_some());
+    assert!(cx.debug_bounds("database-cell-1500-1").is_none());
+
+    let far = Cell {
+        row: 1500,
+        column: 250,
+    };
+    grid.update(cx, |grid, cx| {
+        grid.select(far, false, cx);
+        grid.scroll_for_test(far, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("database-cell-1500-250").is_some());
+    assert!(cx.debug_bounds("database-cell-0-1").is_none());
+
+    grid.update_in(cx, |grid, window, cx| {
+        window.focus(&grid.focus_handle(cx), cx);
+        grid.select(Cell { row: 0, column: 1 }, false, cx);
+        grid.select(Cell { row: 1, column: 2 }, true, cx);
+    });
+    cx.dispatch_action(crate::CopyCells);
+    let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(clipboard(cx), "1\t2\n2\t4");
+    grid.update(cx, |grid, cx| grid.copy_as(ExportFormat::Json, cx));
+    let json = clipboard(cx);
+    assert!(
+        json.contains("\"c1\"") && !json.contains("\"c3\""),
+        "{json}"
+    );
+}
+
+#[gpui::test]
+async fn test_results_say_when_they_are_cut(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    fixture.run(
+        &console,
+        "with recursive s(i) as (select 1 union all select i + 1 from s where i < 20000) \
+         select i from s",
+        cx,
+    );
+    let grid = console.read_with(cx, |console, _| console.grids()[0].clone());
+    assert_eq!(grid_rows(&grid, cx).len(), 10_000);
+    assert!(last_message(&console, cx).contains("cut at 10000 rows"));
+}
+
+#[gpui::test]
+async fn test_table_is_exported_whole(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let view = fixture.table("authors", cx);
+    let path = fixture.folder.join("authors.sql");
+    view.update_in(cx, |view, window, cx| {
+        view.export(ExportFormat::SqlInserts, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    fixture.wait_until("the file is written", cx, |_, _| path.exists());
+    settle(cx);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(r#"INSERT INTO "main"."authors""#) && text.contains("'Grace'"),
+        "{text}"
+    );
+}
+
+#[gpui::test]
+async fn test_objects_are_shown_renamed_and_dropped_after_a_question(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    fixture.expand("library", cx);
+    fixture.expand("main", cx);
+    let operations = fixture.operations(cx);
+    let books = DbObject::Table {
+        name: "books".into(),
+        kind: DbTableKind::Table,
+    };
+
+    cx.update(|window, cx| {
+        operations.show_ddl("main".into(), books.clone(), window, cx);
+    });
+    fixture.wait_until("the definition is shown", cx, |this, cx| {
+        this.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .is_some_and(|item| item.tab_content_text(0, cx) == "books [DDL]")
+        })
+    });
+    let editor = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).unwrap()
+    });
+    editor.read_with(cx, |editor, cx| {
+        assert!(editor.text(cx).contains("CREATE TABLE books"));
+        assert!(editor.read_only(cx));
+    });
+
+    fixture.change(books.clone(), cx);
+    let (title, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "Drop the table “books”?");
+    for part in ["Source: library", "Schema: main", "Object: books"] {
+        assert!(detail.contains(part), "{detail}");
+    }
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert_eq!(fixture.tables(), ["authors", "books"]);
+
+    cx.update(|window, cx| operations.rename_dialog("main".into(), books, window, cx));
+    cx.run_until_parked();
+    let dialog = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<RenameDialog>(cx).unwrap()
+    });
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog
+            .field
+            .clone()
+            .update(cx, |field, cx| field.set_text("old \"books\"", window, cx));
+    });
+    cx.dispatch_action(menu::Confirm);
+    fixture.wait_until("the tree shows the new name", cx, |this, cx| {
+        this.rows(cx)
+            .iter()
+            .any(|row| row.trim() == "old \"books\"")
+    });
+
+    cx.update(|window, cx| {
+        operations.truncate("main".into(), "old \"books\"".into(), window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Truncate");
+    fixture.wait_until("it is empty", cx, |this, _| {
+        read_rows(
+            &this.library(),
+            "SELECT count(*) FROM \"old \"\"books\"\"\"",
+        ) == values(&[&[Some("0")]])
+    });
+    fixture.change(
+        DbObject::Table {
+            name: "old \"books\"".into(),
+            kind: DbTableKind::Table,
+        },
+        cx,
+    );
+    cx.simulate_prompt_answer("Drop");
+    fixture.wait_until("it is dropped", cx, |this, cx| {
+        !this.rows(cx).iter().any(|row| row.contains("books\"")) && this.tables() == ["authors"]
+    });
+}
+
+#[gpui::test]
+async fn test_views_close_their_connections(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    fixture.run(&console, "select 1", cx);
+    let connection = console.read_with(cx, |console, _| console.connection().clone());
+    let key = fixture
+        .store
+        .read_with(cx, |store, _| store.entries()[0].key.clone());
+    fixture
+        .store
+        .update(cx, |store, cx| store.disconnect(&key, cx));
+    cx.run_until_parked();
+    assert!(!connection.read_with(cx, |connection, _| connection.is_open()));
+
+    fixture.run(&console, "select 1", cx);
+    let weak = connection.downgrade();
+    drop(connection);
+    let id = console.entity_id();
+    drop(console);
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.active_pane().clone().update(cx, |pane, cx| {
+            pane.remove_item(id, false, true, window, cx);
+        });
+    });
+    fixture.wait_until("the connection is gone", cx, |_, _| {
+        weak.upgrade().is_none()
+    });
 }
