@@ -44,6 +44,7 @@ members = [
     "crates/context_server",
     "crates/copilot",
     "crates/copilot_chat",
+    "crates/coverage",
     "crates/crashes",
     "crates/credentials_provider",
     "crates/dap",
@@ -182,6 +183,7 @@ members = [
     "crates/rpc",
     "crates/run_anything",
     "crates/run_configurations",
+    "crates/run_tool",
     "crates/sandbox",
     "crates/sandbox_linux",
     "crates/sandbox_linux_test",
@@ -328,6 +330,7 @@ context_server = { path = "crates/context_server" }
 copilot = { path = "crates/copilot" }
 copilot_chat = { path = "crates/copilot_chat" }
 copilot_ui = { path = "crates/copilot_ui" }
+coverage = { path = "crates/coverage" }
 crashes = { path = "crates/crashes" }
 crates_io_client = { path = "tooling/crates_io_client" }
 credentials_provider = { path = "crates/credentials_provider" }
@@ -460,6 +463,7 @@ rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 run_anything = { path = "crates/run_anything" }
 run_configurations = { path = "crates/run_configurations" }
+run_tool = { path = "crates/run_tool" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
 screen_capture = { path = "crates/screen_capture" }

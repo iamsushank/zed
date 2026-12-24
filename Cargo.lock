@@ -3914,6 +3914,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "coverage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "file_icons",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "pretty_assertions",
+ "project",
+ "quick-xml 0.42.0",
+ "run_tool",
+ "serde_json",
+ "task",
+ "tempfile",
+ "text",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "cpal"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16454,6 +16478,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "run_tool"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "gpui",
+ "log",
+ "paths",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "task",
+ "tempfile",
+ "ui",
+ "util",
+ "which",
+ "workspace",
+]
+
+[[package]]
 name = "rust-embed"
 version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23651,6 +23695,7 @@ dependencies = [
  "copilot",
  "copilot_chat",
  "copilot_ui",
+ "coverage",
  "crashes",
  "dap_adapters",
  "db",
