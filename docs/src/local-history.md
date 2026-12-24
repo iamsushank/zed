@@ -44,7 +44,7 @@ To see how some lines changed, select them and choose **Local History > Show His
 
 ## Limits {#limits}
 
-Local History keeps the last 5 days on which files changed, up to 256 MB for each project and 1 GB for all projects. The oldest copies are removed first. You can change the limits or turn Local History off in the [settings](./reference/all-settings.md#local-history).
+Local History keeps the last 5 days on which files changed, up to 256 MB for each project and 1 GB for all projects. The oldest copies are removed first. The copies of a single file take at most an eighth of the limit for the project (32 MB by default, and never less than 4 MB), so a file that some program keeps rewriting does not push out the history of your other files. When a file reaches that limit, copies of changes made by other programs are removed before the ones you saved. You can change the limits or turn Local History off in the [settings](./reference/all-settings.md#local-history).
 
 To delete the history of the current project, run {#action local_history::ClearHistory} from the command palette.
 
