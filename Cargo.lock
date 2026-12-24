@@ -14751,6 +14751,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "profiler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "run_tool",
+ "serde_json",
+ "task",
+ "tempfile",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23771,6 +23791,7 @@ dependencies = [
  "picker",
  "pkg-config",
  "pretty_assertions",
+ "profiler",
  "profiling",
  "project",
  "project_bookmarks",
