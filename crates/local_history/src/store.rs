@@ -28,6 +28,10 @@ const BLOCK_BYTES: u64 = 4096;
 const STORE_OVERHEAD_BYTES: u64 = 256 * 1024;
 /// An index of this size is read in well under a second.
 const MAX_INDEX_BYTES: u64 = 64 * MEGABYTE;
+/// Room for two copies of the largest file, so that a new one never takes the place of the
+/// only other one.
+const MIN_PATH_BYTES: u64 = 2 * MAX_FILE_BYTES;
+const MIN_PATH_INDEX_BYTES: u64 = 128 * 1024;
 const MAX_LABEL_CHARS: usize = 200;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 /// A clock that ran ahead for longer than this is not followed.
@@ -58,6 +62,36 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// What the copies of one path may take, so that a file which some program keeps rewriting
+    /// does not push out the history of all others.
+    fn path_bytes(&self) -> u64 {
+        (self.project_bytes / 8).max(MIN_PATH_BYTES)
+    }
+
+    /// The same for entries that share their copies.
+    fn path_index_bytes(&self) -> u64 {
+        (self.index_bytes() / 8).max(MIN_PATH_INDEX_BYTES)
+    }
+
+    /// What to prune a path to that would take `needed`, or `None` if that is within the limits.
+    /// Half is freed, so that the index is not rewritten for every entry.
+    fn path_prune_target(&self, needed: PathUsage) -> Option<PathUsage> {
+        let copies_fit = needed.copies <= self.path_bytes();
+        let index_fits = needed.index <= self.path_index_bytes();
+        (!copies_fit || !index_fits).then(|| PathUsage {
+            copies: if copies_fit {
+                u64::MAX
+            } else {
+                self.path_bytes() / 2
+            },
+            index: if index_fits {
+                u64::MAX
+            } else {
+                self.path_index_bytes() / 2
+            },
+        })
+    }
+
     /// Entries that add no copy (labels, deletions) only grow the index, so it has its own bound.
     fn index_bytes(&self) -> u64 {
         (self.project_bytes.min(self.total_bytes) / 16).min(MAX_INDEX_BYTES)
@@ -242,11 +276,21 @@ fn on_disk(length: u64) -> u64 {
     length.div_ceil(BLOCK_BYTES).max(1) * BLOCK_BYTES
 }
 
-/// The last content recorded for a file.
-struct LatestContent {
-    id: ContentId,
-    size: u64,
+/// What the entries of one path add up to.
+struct PathHistory {
+    /// The last content recorded for the file.
+    latest_id: ContentId,
+    latest_size: u64,
     is_deleted: bool,
+    copies: HashSet<ContentId>,
+    usage: PathUsage,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PathUsage {
+    /// Includes copies shared with other paths.
+    copies: u64,
+    index: u64,
 }
 
 /// The part of an index file read so far.
@@ -255,7 +299,7 @@ struct ProjectIndex {
     generation: String,
     read_bytes: u64,
     entries: Vec<HistoryEntry>,
-    latest: HashMap<Arc<str>, LatestContent>,
+    paths: HashMap<Arc<str>, PathHistory>,
     labels: HashSet<Arc<str>>,
     newest_ms: i64,
     /// The day on which old days were last dropped.
@@ -264,16 +308,8 @@ struct ProjectIndex {
 }
 
 impl ProjectIndex {
-    fn with_entries(entries: Vec<HistoryEntry>) -> Self {
-        let mut index = Self::default();
-        for entry in entries {
-            index.push(entry);
-        }
-        index
-    }
-
-    fn push(&mut self, mut entry: HistoryEntry) {
-        if let Some((path, _)) = self.latest.get_key_value(&entry.path) {
+    fn push(&mut self, mut entry: HistoryEntry, line_bytes: u64) {
+        if let Some((path, _)) = self.paths.get_key_value(&entry.path) {
             entry.path = path.clone();
         }
         if let Some(label) = self.labels.get(&entry.label) {
@@ -282,14 +318,23 @@ impl ProjectIndex {
             self.labels.insert(entry.label.clone());
         }
         if let Some(id) = entry.content_id() {
-            self.latest.insert(
-                entry.path.clone(),
-                LatestContent {
-                    id,
-                    size: entry.size,
-                    is_deleted: entry.is_deletion(),
-                },
-            );
+            let history = self
+                .paths
+                .entry(entry.path.clone())
+                .or_insert_with(|| PathHistory {
+                    latest_id: id,
+                    latest_size: entry.size,
+                    is_deleted: false,
+                    copies: HashSet::default(),
+                    usage: PathUsage::default(),
+                });
+            history.latest_id = id;
+            history.latest_size = entry.size;
+            history.is_deleted = entry.is_deletion();
+            if history.copies.insert(id) {
+                history.usage.copies += on_disk(entry.size);
+            }
+            history.usage.index += line_bytes;
         }
         self.newest_ms = self.newest_ms.max(entry.timestamp_ms);
         self.entries.push(entry);
@@ -297,6 +342,7 @@ impl ProjectIndex {
 
     fn push_lines(&mut self, bytes: &[u8]) {
         for line in bytes.split(|byte| *byte == b'\n') {
+            let line_bytes = line.len() as u64 + 1;
             // A crash can leave a torn line anywhere a write was cut short.
             let Ok(line) = serde_json::from_slice::<IndexLine>(line) else {
                 continue;
@@ -308,13 +354,14 @@ impl ProjectIndex {
                 (LineKind::Label, _) => EntryKind::Label,
                 _ => continue,
             };
-            self.push(HistoryEntry {
+            let entry = HistoryEntry {
                 kind,
                 path: line.path.into(),
                 label: line.label.into(),
                 timestamp_ms: line.timestamp_ms,
                 size: line.size,
-            });
+            };
+            self.push(entry, line_bytes);
         }
     }
 
@@ -463,8 +510,11 @@ impl HistoryStore {
         }
         let _lock = self.lock()?;
         let mut writer = Writer::begin(self, &mut state)?;
-        let scope = folders.iter().map(|folder| project_key(folder)).collect();
+        let scope: BTreeSet<_> = folders.iter().map(|folder| project_key(folder)).collect();
         writer.drop_old_days(&scope)?;
+        for key in &scope {
+            writer.enforce_path_limits(key)?;
+        }
         writer.make_room(None, &scope, 0, 0)?;
         writer.finish()
     }
@@ -491,9 +541,9 @@ impl HistoryStore {
             .iter()
             .filter(|path| {
                 index
-                    .latest
+                    .paths
                     .get(*path)
-                    .is_some_and(|latest| !latest.is_deleted)
+                    .is_some_and(|history| !history.is_deleted)
             })
             .cloned()
             .collect())
@@ -748,13 +798,12 @@ impl<'a> Writer<'a> {
                     return Ok(None);
                 }
                 let id = ContentId::of(&content);
-                let latest = index.latest.get(&path);
+                let history = index.paths.get(&path);
                 let is_needed = match when {
                     RecordWhen::Always => true,
-                    RecordWhen::Changed => {
-                        !latest.is_some_and(|latest| latest.id == id && !latest.is_deleted)
-                    }
-                    RecordWhen::Unrecorded => latest.is_none(),
+                    RecordWhen::Changed => !history
+                        .is_some_and(|history| history.latest_id == id && !history.is_deleted),
+                    RecordWhen::Unrecorded => history.is_none(),
                 };
                 if !is_needed {
                     return Ok(None);
@@ -796,16 +845,16 @@ impl<'a> Writer<'a> {
                 (entry, Some((id, content)))
             }
             NewEntry::Deleted { path } => {
-                let Some(latest) = index.latest.get(&path).filter(|latest| !latest.is_deleted)
+                let Some(history) = index.paths.get(&path).filter(|history| !history.is_deleted)
                 else {
                     return Ok(None);
                 };
                 let entry = HistoryEntry {
-                    kind: EntryKind::Deleted(latest.id),
+                    kind: EntryKind::Deleted(history.latest_id),
                     path,
                     label: LABEL_DELETED.into(),
                     timestamp_ms: next_timestamp,
-                    size: latest.size,
+                    size: history.latest_size,
                 };
                 (entry, None)
             }
@@ -832,6 +881,7 @@ impl<'a> Writer<'a> {
         };
 
         let line = entry.to_line()?;
+        self.make_room_in_path(key, &entry, line.len() as u64)?;
         let new_blob_bytes = match &content {
             Some((id, content)) if !self.has_blob(key, *id, content.len()) => {
                 on_disk(content.len() as u64)
@@ -856,7 +906,7 @@ impl<'a> Writer<'a> {
                 self.usage.entry(key.to_string()).or_default().blobs += stored_bytes;
                 write_private_file(&self.store.blob_path(key, id), &content)?;
             }
-        } else if entry.is_deletion() && !self.index(key)?.latest.contains_key(&entry.path) {
+        } else if entry.is_deletion() && !self.index(key)?.paths.contains_key(&entry.path) {
             return Ok(None);
         }
         self.create_project(project, key)?;
@@ -905,10 +955,94 @@ impl<'a> Writer<'a> {
         file.write_all(&bytes)
             .context("writing the Local History index")?;
         index.read_bytes = length + bytes.len() as u64;
-        index.push(entry);
+        index.push(entry, line.len() as u64);
         let index_bytes = index.read_bytes;
         self.usage.entry(key.to_string()).or_default().index = index_bytes;
         Ok(())
+    }
+
+    /// Drops entries of the file that `new_entry` is for, if it would cross the limits per path.
+    fn make_room_in_path(
+        &mut self,
+        key: &str,
+        new_entry: &HistoryEntry,
+        line_bytes: u64,
+    ) -> Result<()> {
+        let Some(id) = new_entry.content_id() else {
+            return Ok(());
+        };
+        let limits = self.state.limits;
+        let Some(history) = self.index(key)?.paths.get(&new_entry.path) else {
+            return Ok(());
+        };
+        let copy_bytes = if history.copies.contains(&id) {
+            0
+        } else {
+            on_disk(new_entry.size)
+        };
+        let needed = PathUsage {
+            copies: history.usage.copies + copy_bytes,
+            index: history.usage.index + line_bytes,
+        };
+        let Some(target) = limits.path_prune_target(needed) else {
+            return Ok(());
+        };
+        self.prune_paths(
+            key,
+            HashMap::from_iter([(new_entry.path.clone(), target)]),
+            !new_entry.is_deletion(),
+        )
+    }
+
+    fn enforce_path_limits(&mut self, key: &str) -> Result<()> {
+        let limits = self.state.limits;
+        let targets: HashMap<_, _> = self
+            .index(key)?
+            .paths
+            .iter()
+            .filter_map(|(path, history)| {
+                Some((path.clone(), limits.path_prune_target(history.usage)?))
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        self.prune_paths(key, targets, false)
+    }
+
+    /// Drops entries of these paths, and of no others, until each path takes at most its target.
+    /// With `before_revision`, a newer revision of the path is about to be added.
+    fn prune_paths(
+        &mut self,
+        key: &str,
+        targets: HashMap<Arc<str>, PathUsage>,
+        before_revision: bool,
+    ) -> Result<()> {
+        let index = self.index(key)?;
+        let mut path_entries: HashMap<Arc<str>, Vec<(usize, &HistoryEntry)>> = HashMap::default();
+        for (position, entry) in index.entries.iter().enumerate() {
+            if !entry.is_label() && targets.contains_key(&entry.path) {
+                path_entries
+                    .entry(entry.path.clone())
+                    .or_default()
+                    .push((position, entry));
+            }
+        }
+        let mut dropped = HashSet::default();
+        for (path, entries) in path_entries {
+            if let Some(target) = targets.get(&path) {
+                dropped.extend(entries_to_drop(&entries, *target, before_revision)?);
+            }
+        }
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        let kept = std::mem::take(&mut index.entries)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, entry)| (!dropped.contains(&position)).then_some(entry))
+            .collect();
+        self.rewrite(key, kept)
     }
 
     /// Drops the oldest entries until a copy of `blob_bytes` and an index line of `line_bytes`
@@ -1194,8 +1328,11 @@ impl<'a> Writer<'a> {
         let header = new_header();
         let mut bytes = serde_json::to_vec(&header)?;
         bytes.push(b'\n');
-        for entry in &entries {
-            bytes.extend_from_slice(&entry.to_line()?);
+        let mut index = ProjectIndex::default();
+        for entry in entries {
+            let line = entry.to_line()?;
+            bytes.extend_from_slice(&line);
+            index.push(entry, line.len() as u64);
         }
         let temporary_path = temporary_path(&index_path);
         let mut file = private_file_options()
@@ -1211,7 +1348,6 @@ impl<'a> Writer<'a> {
         tests::observe_disk(&self.store.root);
         fs::rename(&temporary_path, &index_path).context("replacing the Local History index")?;
 
-        let mut index = ProjectIndex::with_entries(entries);
         index.generation = header.generation;
         index.read_bytes = bytes.len() as u64;
         index.swept = true;
@@ -1219,6 +1355,83 @@ impl<'a> Writer<'a> {
         self.state.indexes.insert(key.to_string(), index);
         self.sweep(key)
     }
+}
+
+/// The positions of those `entries` of one path that have to go until the rest fits `target`:
+/// first what programs wrote, then what the user did, each from the oldest on.
+fn entries_to_drop(
+    entries: &[(usize, &HistoryEntry)],
+    target: PathUsage,
+    before_revision: bool,
+) -> Result<Vec<usize>> {
+    let newest_revision = entries
+        .iter()
+        .rfind(|(_, entry)| !entry.is_deletion())
+        .filter(|_| !before_revision)
+        .map(|(position, _)| *position);
+    let last_deletion = entries
+        .iter()
+        .rfind(|(_, entry)| entry.is_deletion())
+        .map(|(position, _)| *position);
+    let is_external = |entry: &HistoryEntry| entry.label.as_ref() == LABEL_EXTERNAL_CHANGE;
+    let user_contents: HashSet<_> = entries
+        .iter()
+        .filter(|(_, entry)| !entry.is_deletion() && !is_external(entry))
+        .filter_map(|(_, entry)| entry.content_id())
+        .collect();
+
+    let mut usage = PathUsage::default();
+    let mut copies: HashMap<ContentId, usize> = HashMap::default();
+    let mut order = Vec::with_capacity(entries.len());
+    for (position, entry) in entries {
+        let Some(id) = entry.content_id() else {
+            continue;
+        };
+        let line_bytes = entry.to_line()?.len() as u64;
+        usage.index += line_bytes;
+        let uses = copies.entry(id).or_default();
+        if *uses == 0 {
+            usage.copies += on_disk(entry.size);
+        }
+        *uses += 1;
+        let rank = if is_external(entry) {
+            0
+        } else if entry.is_deletion() && !user_contents.contains(&id) {
+            // A program that keeps deleting and writing the file would otherwise push out what
+            // the user saved, because these hold the copies of its external changes.
+            1
+        } else {
+            2
+        };
+        order.push((
+            rank,
+            entry.timestamp_ms,
+            *position,
+            id,
+            entry.size,
+            line_bytes,
+        ));
+    }
+    order.sort_unstable();
+
+    let mut dropped = Vec::new();
+    for (_, _, position, id, size, line_bytes) in order {
+        if usage.copies <= target.copies && usage.index <= target.index {
+            break;
+        }
+        if Some(position) == newest_revision || Some(position) == last_deletion {
+            continue;
+        }
+        usage.index -= line_bytes;
+        if let Some(uses) = copies.get_mut(&id) {
+            *uses -= 1;
+            if *uses == 0 {
+                usage.copies -= on_disk(size);
+            }
+        }
+        dropped.push(position);
+    }
+    Ok(dropped)
 }
 
 fn new_header() -> IndexHeader {

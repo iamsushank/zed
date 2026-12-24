@@ -699,6 +699,295 @@ fn leftovers_of_a_crash_are_cleaned_up_and_counted() {
     assert_eq!(fs::read_dir(store.project_dir(&key)).unwrap().count(), 3);
 }
 
+fn external(path: &str, content: impl Into<Vec<u8>>) -> NewEntry {
+    NewEntry::Revision {
+        path: path.into(),
+        content: content.into(),
+        label: LABEL_EXTERNAL_CHANGE.into(),
+        when: RecordWhen::Changed,
+        modified_ms: None,
+    }
+}
+
+fn path_usage(store: &HistoryStore, project: &Path, path: &str) -> PathUsage {
+    store.state.lock().indexes[&project_key(project)].paths[path].usage
+}
+
+/// What the copies of `path` take on disk, by the files themselves.
+fn copied_bytes(store: &HistoryStore, project: &Path, path: &str) -> u64 {
+    let key = project_key(project);
+    store
+        .list(project, path)
+        .unwrap()
+        .iter()
+        .filter_map(HistoryEntry::content_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(|id| on_disk(fs::metadata(store.blob_path(&key, id)).unwrap().len()))
+        .sum()
+}
+
+#[test]
+fn a_file_rewritten_for_hours_leaves_the_history_of_others() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        project_bytes: 64 * MEGABYTE,
+        ..Default::default()
+    };
+    let store = fixture.store(limits);
+    let root = project("a");
+    watch_disk(&store, &[&root]);
+    for seed in 0..200 {
+        append(
+            &store,
+            &root,
+            revision(&format!("src/{}.rs", seed % 20), unique_text(seed, 10_000)),
+        );
+        append(&store, &root, label(&format!("label {seed}")));
+        fixture.advance(1000);
+    }
+    let others = |store: &HistoryStore| {
+        let mut entries = store.list(&root, "").unwrap();
+        entries.retain(|entry| entry.path.as_ref() != "out.log");
+        entries
+    };
+    let before = others(&store);
+    assert_eq!(before.len(), 400);
+
+    // Four hours of 64 KB per second would be 900 MB.
+    let cap = limits.path_bytes();
+    assert_eq!(cap, 8 * MEGABYTE);
+    let mut written = 0;
+    let mut generations = HashSet::default();
+    for seed in 0..450 {
+        written += append(
+            &store,
+            &root,
+            external("out.log", unique_text(1000 + seed, 2_000_000)),
+        )
+        .stored_bytes;
+        fixture.advance(32_000);
+        assert!(path_usage(&store, &root, "out.log").copies <= cap);
+        generations.insert(
+            store.state.lock().indexes[&project_key(&root)]
+                .generation
+                .clone(),
+        );
+    }
+    assert!(written > 850 * MEGABYTE, "{written}");
+    assert!(generations.len() < 250, "{}", generations.len());
+    assert_eq!(others(&store), before);
+    for entry in &before {
+        if let Some(id) = entry.content_id() {
+            store.content(&root, id).unwrap();
+        }
+    }
+    assert!(copied_bytes(&store, &root, "out.log") <= cap);
+    assert!(peak_bytes().0 <= limits.project_bytes);
+    assert_eq!(
+        text(&store, &root, &store.list(&root, "out.log").unwrap()[0]),
+        unique_text(1449, 2_000_000)
+    );
+}
+
+#[test]
+fn what_the_user_saved_outlives_external_changes() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        project_bytes: 64 * MEGABYTE,
+        ..Default::default()
+    };
+    let store = fixture.store(limits);
+    let root = project("a");
+    for seed in 0..30 {
+        append(&store, &root, revision("a", unique_text(seed, 100_000)));
+        fixture.advance(1);
+    }
+    for seed in 100..400 {
+        append(&store, &root, external("a", unique_text(seed, 100_000)));
+        fixture.advance(1);
+        // A program that writes the file by deleting it first.
+        append(&store, &root, NewEntry::Deleted { path: "a".into() });
+        fixture.advance(1);
+    }
+    let entries = store.list(&root, "a").unwrap();
+    let count = |label: &str| {
+        entries
+            .iter()
+            .filter(|entry| entry.label.as_ref() == label)
+            .count()
+    };
+    assert_eq!(count(LABEL_SAVED), 30);
+    assert!(count(LABEL_EXTERNAL_CHANGE) < 80);
+    assert_eq!(entries[0].label.as_ref(), LABEL_DELETED);
+    assert_eq!(
+        entries[1].label.as_ref(),
+        LABEL_EXTERNAL_CHANGE,
+        "the newest revision stays"
+    );
+
+    // Its own saves go from the oldest on.
+    for seed in 400..600 {
+        append(&store, &root, revision("a", unique_text(seed, 100_000)));
+        fixture.advance(1);
+    }
+    let entries = store.list(&root, "a").unwrap();
+    assert_eq!(
+        labels(&entries)
+            .iter()
+            .filter(|label| **label == LABEL_DELETED)
+            .count(),
+        1,
+        "the last deletion stays"
+    );
+    let saved: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.label.as_ref() == LABEL_SAVED)
+        .map(|entry| text(&store, &root, entry))
+        .collect();
+    assert!(saved.len() > 30);
+    let expected: Vec<_> = (0..saved.len())
+        .map(|index| unique_text(599 - index, 100_000))
+        .collect();
+    assert!(saved == expected);
+}
+
+#[test]
+fn a_copy_another_path_needs_outlives_the_limit_per_path() {
+    let fixture = Fixture::new();
+    let store = fixture.store(Limits {
+        project_bytes: 32 * MEGABYTE,
+        ..Default::default()
+    });
+    let root = project("a");
+    let shared = unique_text(0, 1_000_000);
+    append(&store, &root, external("busy", shared.clone()));
+    append(&store, &root, revision("other", shared.clone()));
+    for seed in 1..20 {
+        fixture.advance(1);
+        append(
+            &store,
+            &root,
+            external("busy", unique_text(seed, 1_000_000)),
+        );
+    }
+    let id = ContentId::of(shared.as_bytes());
+    let busy = store.list(&root, "busy").unwrap();
+    assert!(busy.iter().all(|entry| entry.content_id() != Some(id)));
+    let other = store.list(&root, "other").unwrap();
+    assert_eq!(other.len(), 1);
+    assert!(text(&store, &root, &other[0]) == shared);
+}
+
+#[test]
+fn the_limit_per_path_holds_after_reopening() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        project_bytes: 64 * MEGABYTE,
+        ..Default::default()
+    };
+    let root = project("a");
+    for round in 0..6 {
+        let store = fixture.store(limits);
+        for seed in 0..5 {
+            append(
+                &store,
+                &root,
+                external("a", unique_text(round * 5 + seed, 1_000_000)),
+            );
+            fixture.advance(1);
+            assert!(copied_bytes(&store, &root, "a") <= limits.path_bytes());
+        }
+        let usage = path_usage(&store, &root, "a");
+        assert_eq!(usage.copies, copied_bytes(&store, &root, "a"));
+        let reopened = fixture.store(limits);
+        reopened.list(&root, "a").unwrap();
+        assert_eq!(path_usage(&reopened, &root, "a"), usage);
+    }
+
+    // A lower limit applies to what is there.
+    let store = fixture.store(limits);
+    append(&store, &root, revision("b", "b"));
+    let lower = Limits {
+        project_bytes: 32 * MEGABYTE,
+        ..limits
+    };
+    store.set_limits(lower);
+    store.enforce_limits(std::slice::from_ref(&root)).unwrap();
+    assert!(copied_bytes(&store, &root, "a") <= lower.path_bytes());
+    assert_eq!(
+        text(&store, &root, &store.list(&root, "a").unwrap()[0]),
+        unique_text(29, 1_000_000)
+    );
+    assert_eq!(store.list(&root, "b").unwrap().len(), 1);
+}
+
+#[test]
+fn the_largest_file_keeps_two_copies_at_the_smallest_limit() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        project_bytes: 16 * MEGABYTE,
+        ..Default::default()
+    };
+    let store = fixture.store(limits);
+    assert_eq!(limits.path_bytes(), 4 * MEGABYTE);
+    let root = project("a");
+    let content = |seed| unique_text(seed, MAX_FILE_BYTES as usize);
+    append(&store, &root, revision("a", content(0)));
+    for seed in 1..10 {
+        fixture.advance(1);
+        assert_eq!(
+            append(&store, &root, external("a", content(seed))).entries,
+            1
+        );
+        let entries = store.list(&root, "a").unwrap();
+        assert_eq!(labels(&entries), [LABEL_EXTERNAL_CHANGE, LABEL_SAVED]);
+        assert!(text(&store, &root, &entries[0]) == content(seed));
+        assert!(text(&store, &root, &entries[1]) == content(0));
+    }
+    // Deleted with content that was never recorded.
+    fixture.advance(1);
+    append(
+        &store,
+        &root,
+        NewEntry::Deleting {
+            path: "a".into(),
+            content: content(10).into_bytes(),
+        },
+    );
+    let entries = store.list(&root, "a").unwrap();
+    assert_eq!(labels(&entries), [LABEL_DELETED, LABEL_EXTERNAL_CHANGE]);
+    assert!(copied_bytes(&store, &root, "a") <= limits.path_bytes());
+}
+
+#[test]
+fn entries_that_share_their_copies_are_limited_per_path() {
+    let fixture = Fixture::new();
+    let limits = Limits {
+        project_bytes: 16 * MEGABYTE,
+        ..Default::default()
+    };
+    let store = fixture.store(limits);
+    let root = project("a");
+    append(&store, &root, revision("other", "other"));
+    append(&store, &root, revision("a", "saved"));
+    for round in 0..100 {
+        let entries = (0..200)
+            .map(|index| external("a", if index % 2 == 0 { "on" } else { "off" }))
+            .collect();
+        fixture.advance(1);
+        assert_eq!(
+            store.append(&root, &[], entries).unwrap().entries,
+            200,
+            "{round}"
+        );
+        assert!(path_usage(&store, &root, "a").index <= limits.path_index_bytes());
+    }
+    assert_eq!(store.list(&root, "other").unwrap().len(), 1);
+    let entries = store.list(&root, "a").unwrap();
+    assert_eq!(entries.last().unwrap().label.as_ref(), LABEL_SAVED);
+}
+
 #[test]
 fn lower_limits_apply_at_once() {
     let fixture = Fixture::new();
@@ -845,6 +1134,21 @@ fn benchmark_store() {
     measure("first write of a process", &mut || {
         append(&new_store, &indexed, revision("a", "a"));
     });
+
+    let mut seed = 2_000_000;
+    let mut slowest = Duration::ZERO;
+    for _ in 0..200 {
+        seed += 1;
+        fixture.advance(1);
+        let content = unique_text(seed, 200_000);
+        let started = Instant::now();
+        append(&new_store, &indexed, revision("busy", content));
+        slowest = slowest.max(started.elapsed());
+    }
+    println!(
+        "slowest of 200 saves of a 200 KB file, among 20,000 entries: {:.2} ms",
+        slowest.as_secs_f64() * 1000.0
+    );
 
     let full = project("full");
     let mut seed = 1_000_000;
