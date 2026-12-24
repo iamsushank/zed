@@ -32,10 +32,17 @@ impl DapLocator for NodeLocator {
             && build_config.command != "npm"
             && build_config.command != "pnpm"
             && build_config.command != "yarn"
+            && build_config.command != "bun"
         {
             return None;
         }
 
+        // `bun x` starts the binary with Node.js: Bun itself would stop at its own inspector.
+        let runtime_args: &[&str] = if build_config.args.first().is_some_and(|arg| arg == "x") {
+            &[]
+        } else {
+            &["--inspect-brk"]
+        };
         let config = serde_json::json!({
             "request": "launch",
             "type": "pwa-node",
@@ -43,7 +50,7 @@ impl DapLocator for NodeLocator {
             "cwd": build_config.cwd.clone(),
             "runtimeExecutable": build_config.command.clone(),
             "env": build_config.env.clone(),
-            "runtimeArgs": ["--inspect-brk"],
+            "runtimeArgs": runtime_args,
             "console": "integratedTerminal",
         });
 
@@ -58,5 +65,34 @@ impl DapLocator for NodeLocator {
 
     async fn run(&self, _: SpawnInTerminal, _executor: BackgroundExecutor) -> Result<DebugRequest> {
         bail!("JavaScript locator should not require DapLocator::run to be ran");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debugs_test_runners_started_by_each_package_manager() {
+        let adapter = DebugAdapterName("JavaScript".into());
+        for (command, args, runtime_args) in [
+            ("npm", vec!["exec", "--", "jest"], vec!["--inspect-brk"]),
+            ("pnpm", vec!["exec", "--", "vitest"], vec!["--inspect-brk"]),
+            ("yarn", vec!["exec", "--", "jest"], vec!["--inspect-brk"]),
+            ("bun", vec!["x", "jest"], vec![]),
+        ] {
+            let template = TaskTemplate {
+                command: command.to_string(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                ..Default::default()
+            };
+            let scenario = smol::block_on(NodeLocator.create_scenario(&template, "test", &adapter))
+                .expect("a package manager's task can be debugged");
+            assert_eq!(scenario.config["args"], serde_json::json!(args));
+            assert_eq!(
+                scenario.config["runtimeArgs"],
+                serde_json::json!(runtime_args)
+            );
+        }
     }
 }
