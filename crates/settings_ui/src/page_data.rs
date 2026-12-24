@@ -7509,6 +7509,72 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn docker_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Docker"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Docker Executable",
+                description: "Path of the docker command line tool, when it is not found on its own.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("docker.path"),
+                    pick: |settings_content| settings_content.docker.as_ref()?.path.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.docker.get_or_insert_default().path = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Stopped Containers",
+                description: "Whether the Services tool window shows containers that are not running.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("docker.show_stopped_containers"),
+                    pick: |settings_content| {
+                        settings_content
+                            .docker
+                            .as_ref()?
+                            .show_stopped_containers
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .docker
+                            .get_or_insert_default()
+                            .show_stopped_containers = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Untagged Images",
+                description: "Whether the Services tool window shows images without a name.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("docker.show_untagged_images"),
+                    pick: |settings_content| {
+                        settings_content
+                            .docker
+                            .as_ref()?
+                            .show_untagged_images
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .docker
+                            .get_or_insert_default()
+                            .show_untagged_images = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Panels",
         items: concat_sections![
@@ -7519,6 +7585,7 @@ fn panels_page() -> SettingsPage {
             debugger_panel_section(),
             collaboration_panel_section(),
             agent_panel_section(),
+            docker_section(),
         ],
     }
 }

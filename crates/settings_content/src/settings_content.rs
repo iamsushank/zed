@@ -433,6 +433,9 @@ pub struct SettingsContent {
     /// Settings for the shelf.
     pub shelf: Option<ShelfSettingsContent>,
 
+    /// Settings for Docker in the Services tool window.
+    pub docker: Option<DockerSettingsContent>,
+
     /// A map of log scopes to the desired log level.
     /// Useful for filtering out noisy logs or enabling more verbose logging.
     ///
@@ -520,6 +523,46 @@ pub struct ShelfSettingsContent {
     ///
     /// Default: false
     pub remove_applied_files: Option<bool>,
+}
+
+/// Settings for Docker in the Services tool window.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct DockerSettingsContent {
+    /// The docker executable, when it is not found on its own.
+    ///
+    /// Default: null
+    pub path: Option<String>,
+    /// The Docker daemons in the Services tool window. When there are none, it shows the one that
+    /// the docker command line tool is configured for.
+    ///
+    /// Default: []
+    pub connections: Option<Vec<DockerConnectionContent>>,
+    /// Whether to show containers that are not running.
+    ///
+    /// Default: true
+    pub show_stopped_containers: Option<bool>,
+    /// Whether to show images without a name.
+    ///
+    /// Default: true
+    pub show_untagged_images: Option<bool>,
+}
+
+/// A Docker daemon. Without a socket, host or context it is the one that the docker command line
+/// tool is configured for.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct DockerConnectionContent {
+    /// The name in the Services tool window.
+    pub name: String,
+    /// The path of a daemon's socket on this computer.
+    pub socket: Option<String>,
+    /// The address of a daemon, such as `tcp://build:2376`.
+    pub host: Option<String>,
+    /// The folder with `ca.pem`, `cert.pem` and `key.pem` for a host that uses TLS.
+    pub tls_certificates: Option<String>,
+    /// The name of a docker context.
+    pub context: Option<String>,
 }
 
 /// Settings for Local History.
@@ -621,7 +664,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, local_history, shelf, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, local_history, shelf, docker, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
         instrumentation,
