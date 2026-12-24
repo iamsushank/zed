@@ -60,9 +60,7 @@ impl HttpClientToolbar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = file.update(cx, |file, cx| file.environment(cx));
-        let label = selected
-            .clone()
-            .unwrap_or_else(|| "No Environment".to_owned());
+        let label = selected.unwrap_or_else(|| "No Environment".to_owned());
         let file = file.downgrade();
         let editor = self.editor.clone();
         PopoverMenu::new("http-client-environment")
