@@ -183,6 +183,20 @@
     },
   },
   {
+    "context": "DatabaseConsole > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "database::RunStatement",
+    },
+  },
+  {
+    "context": "DatabaseGrid",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-c": "database::CopyCells",
+    },
+  },
+  {
     "context": "Editor && multibuffer",
     "use_key_equivalents": true,
     "bindings": {
