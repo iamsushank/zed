@@ -206,7 +206,7 @@ fn file_size(path: &Path) -> u64 {
 
 fn redacted(exchange: &HttpExchange) -> HttpExchange {
     let mut exchange = exchange.clone();
-    let secrets = std::mem::take(&mut exchange.request.secrets);
+    let secrets = with_encoded_forms(std::mem::take(&mut exchange.request.secrets));
     let text = |text: &str| {
         secrets.iter().fold(text.to_owned(), |text, secret| {
             text.replace(secret, REDACTED)
@@ -240,6 +240,28 @@ fn redacted(exchange: &HttpExchange) -> HttpExchange {
         }
     }
     exchange
+}
+
+/// A redirect can bring back a value that was sent, as it is written in a URL.
+fn with_encoded_forms(secrets: Vec<String>) -> Vec<String> {
+    let mut forms = Vec::new();
+    for secret in secrets {
+        if let Ok(mut url) = reqwest::Url::parse("https://localhost/") {
+            url.set_query(Some(&secret));
+            forms.extend(url.query().map(str::to_owned));
+            url.set_query(None);
+            url.query_pairs_mut().append_key_only(&secret);
+            if let Some(encoded) = url.query() {
+                forms.push(encoded.to_owned());
+                forms.push(encoded.replace('+', "%20"));
+            }
+        }
+        forms.push(secret);
+    }
+    // A form that contains another one has to be replaced first.
+    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    forms.dedup();
+    forms
 }
 
 fn without_password(url: &str) -> String {
@@ -386,6 +408,33 @@ mod tests {
         assert_eq!(loaded.request.url, "https://bob:***@x.test/?key=***");
         assert_eq!(loaded.request.headers[3].1, "text/plain");
         assert_eq!(loaded.response.unwrap().body_bytes(), b"\x89PNG");
+    }
+
+    #[test]
+    fn credentials_in_the_url_of_a_redirect_do_not_reach_the_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::new(folder.path().join("history"));
+        let mut saved = exchange("a");
+        saved.request.secrets = vec!["p@ss w/rd+1".into()];
+        let mut with_redirects = response(b"");
+        with_redirects.redirects = [
+            "https://x.test/?key=p@ss w/rd+1",
+            "https://x.test/?key=p@ss%20w/rd+1",
+            "https://x.test/?key=p%40ss+w%2Frd%2B1",
+            "https://x.test/?key=p%40ss%20w%2Frd%2B1",
+        ]
+        .map(|location| crate::RedirectHop {
+            status: 302,
+            status_text: "Found".into(),
+            location: location.into(),
+        })
+        .into();
+        saved.response = Some(with_redirects);
+        history.add(&saved).unwrap();
+
+        for redirect in history.get("a").unwrap().response.unwrap().redirects {
+            assert_eq!(redirect.location, "https://x.test/?key=***");
+        }
     }
 
     #[test]
