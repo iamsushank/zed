@@ -464,6 +464,10 @@ pub fn spawn_test_process(
             command.current_dir(cwd);
         }
         command.envs(extra_env);
+        if framework == TestFramework::JavaScript {
+            // Without a terminal to ask in, npm downloads a missing test runner right away.
+            command.env("npm_config_yes", "false");
+        }
         command.envs(&task.env);
 
         let (line_tx, line_rx) = async_channel::unbounded::<(bool, String)>();
@@ -755,6 +759,7 @@ echo 'diagnostic on stderr' >&2
             "vitest",
             r#"#!/bin/sh
 echo "args: $*"
+echo "npm may install: $npm_config_yes"
 echo ' RUN  v5.0.5 /p'
 echo ' × a.test.ts > cart > adds 3ms'
 echo ' FAIL  a.test.ts > cart > adds' >&2
@@ -787,6 +792,7 @@ exit 1
             }
         }
         assert_eq!(lines[0], "args: run -t ^(?:cart adds)$ --reporter=verbose");
+        assert_eq!(lines[1], "npm may install: false");
         assert_eq!(results.failed_test_paths(), [["a.test.ts", "cart", "adds"]]);
         assert_eq!(
             results.node_output("a.test.ts"),

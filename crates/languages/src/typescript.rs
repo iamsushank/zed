@@ -145,7 +145,8 @@ impl PackageJsonData {
     /// Runs a binary of the package's dependencies with the package manager.
     fn package_binary_args(&self, binary_and_args: &[&str]) -> Vec<String> {
         let exec: &[&str] = match self.package_manager {
-            Some("bun") => &["x"],
+            // Otherwise it downloads a missing binary without asking.
+            Some("bun") => &["x", "--no-install"],
             _ => &["exec", "--"],
         };
         exec.iter()
@@ -1979,7 +1980,7 @@ mod tests {
             ("package-lock.json", "npm", vec!["exec", "--", "vitest"]),
             ("pnpm-lock.yaml", "pnpm", vec!["exec", "--", "vitest"]),
             ("yarn.lock", "yarn", vec!["exec", "--", "vitest"]),
-            ("bun.lock", "bun", vec!["x", "vitest"]),
+            ("bun.lock", "bun", vec!["x", "--no-install", "vitest"]),
         ] {
             let fs = FakeFs::new(cx.executor());
             fs.insert_tree(
