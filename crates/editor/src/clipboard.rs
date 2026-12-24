@@ -265,6 +265,14 @@ impl Editor {
             return;
         }
 
+        let transformed = item.text().and_then(|text| {
+            self.addons
+                .values()
+                .find_map(|addon| addon.transform_pasted_text(&text, cx))
+        });
+        let transformed = transformed.map(ClipboardItem::new_string);
+        let item = transformed.as_ref().unwrap_or(item);
+
         let clipboard_image = item.entries().iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) if !image.bytes.is_empty() => Some(image),
             _ => None,

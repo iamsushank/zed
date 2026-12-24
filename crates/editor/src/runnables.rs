@@ -1,10 +1,10 @@
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use clock::Global;
 use collections::{HashMap, HashSet, hash_map::Entry};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, Focusable as _,
-    MouseButton, Task, Window,
+    MouseButton, SharedString, Task, Window,
 };
 use language::{Buffer, BufferRow, BufferSnapshot, Language};
 use lsp::LanguageServerName;
@@ -13,8 +13,10 @@ use project::{Location, Project, TaskSourceKind, project_settings::ProjectSettin
 use settings::Settings as _;
 use smallvec::SmallVec;
 use task::{ResolvedTask, RunnableTag, TaskContext, TaskTemplate, TaskVariables, VariableName};
-use text::{BufferId, OffsetRangeExt as _, ToOffset as _, ToPoint as _};
-use ui::{Clickable as _, Color, IconButton, IconSize, Toggleable as _};
+use text::{BufferId, OffsetRangeExt as _, Point, ToOffset as _, ToPoint as _};
+use ui::{
+    ButtonCommon as _, Clickable as _, Color, IconButton, IconSize, Toggleable as _, Tooltip,
+};
 
 use crate::{
     CodeActionSource, Editor, EditorSettings, EditorSnapshot, EditorStyle, RangeToAnchorExt,
@@ -28,6 +30,27 @@ pub(super) struct RunnableData {
     task_statuses: HashMap<(BufferId, BufferRow), RunnableTaskStatus>,
     invalidate_buffer_data: HashSet<BufferId>,
     runnables_update_task: Task<()>,
+    gutter_run_buttons: Vec<GutterRunButton>,
+}
+
+/// A run button in the gutter that is not backed by a task.
+#[derive(Clone)]
+pub struct GutterRunButton {
+    pub position: Anchor,
+    pub status: Option<RunnableTaskStatus>,
+    pub tooltip: SharedString,
+    pub on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl std::fmt::Debug for GutterRunButton {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GutterRunButton")
+            .field("position", &self.position)
+            .field("status", &self.status)
+            .field("tooltip", &self.tooltip)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnableData {
@@ -37,6 +60,7 @@ impl RunnableData {
             task_statuses: HashMap::default(),
             invalidate_buffer_data: HashSet::default(),
             runnables_update_task: Task::ready(()),
+            gutter_run_buttons: Vec::new(),
         }
     }
 
@@ -425,6 +449,61 @@ impl Editor {
         self.runnables.runnables_update_task = Task::ready(());
     }
 
+    /// Replaces the run buttons that are not backed by a task. A click runs the callback of the
+    /// button, outside of an update of this editor.
+    pub fn set_gutter_run_buttons(
+        &mut self,
+        buttons: Vec<GutterRunButton>,
+        cx: &mut Context<Self>,
+    ) {
+        self.runnables.gutter_run_buttons = buttons;
+        cx.notify();
+    }
+
+    pub fn gutter_run_buttons(&self) -> &[GutterRunButton] {
+        &self.runnables.gutter_run_buttons
+    }
+
+    pub(crate) fn gutter_run_buttons_in<'a>(
+        &'a self,
+        range: Range<Point>,
+        snapshot: &'a EditorSnapshot,
+    ) -> impl Iterator<Item = (DisplayRow, &'a GutterRunButton)> + 'a {
+        self.runnables
+            .gutter_run_buttons
+            .iter()
+            .filter_map(move |button| {
+                let point = button.position.to_point(snapshot.buffer_snapshot());
+                if point < range.start
+                    || point > range.end
+                    || snapshot.is_line_folded(MultiBufferRow(point.row))
+                {
+                    return None;
+                }
+                let row = crate::ToDisplayPoint::to_display_point(&point, snapshot).row();
+                Some((row, button))
+            })
+    }
+
+    fn gutter_run_button_at(
+        &self,
+        row: DisplayRow,
+        cx: &mut Context<Self>,
+    ) -> Option<GutterRunButton> {
+        if self.runnables.gutter_run_buttons.is_empty() {
+            return None;
+        }
+        let display_snapshot = self.display_snapshot(cx);
+        self.runnables
+            .gutter_run_buttons
+            .iter()
+            .find(|button| {
+                let point = button.position.to_point(display_snapshot.buffer_snapshot());
+                crate::ToDisplayPoint::to_display_point(&point, &display_snapshot).row() == row
+            })
+            .cloned()
+    }
+
     pub(crate) fn runnable_task_status(
         &self,
         buffer_id: BufferId,
@@ -756,6 +835,10 @@ impl Editor {
         row: DisplayRow,
         cx: &mut Context<Self>,
     ) -> IconButton {
+        let custom_button = self.gutter_run_button_at(row, cx);
+        let task_status = custom_button
+            .as_ref()
+            .map_or(task_status, |button| button.status);
         let (icon, color) = match task_status {
             Some(RunnableTaskStatus::Running) => (ui::IconName::PlayFilled, Color::Accent),
             Some(RunnableTaskStatus::Passed) => (ui::IconName::Check, Color::Success),
@@ -763,12 +846,17 @@ impl Editor {
             None => (ui::IconName::PlayFilled, Color::Success),
         };
 
-        IconButton::new(("run_indicator", row.0 as usize), icon)
+        let button = IconButton::new(("run_indicator", row.0 as usize), icon)
             .shape(ui::IconButtonShape::Square)
             .icon_size(IconSize::XSmall)
             .icon_color(color)
-            .toggle_state(is_active)
-            .on_click(cx.listener(move |editor, e: &ClickEvent, window, cx| {
+            .toggle_state(is_active);
+        let button = match custom_button {
+            Some(custom_button) => button
+                .aria_label(custom_button.tooltip.clone())
+                .tooltip(Tooltip::text(custom_button.tooltip))
+                .on_click(move |_, window, cx| (custom_button.on_click)(window, cx)),
+            None => button.on_click(cx.listener(move |editor, e: &ClickEvent, window, cx| {
                 let quick_launch = match e {
                     ClickEvent::Keyboard(_) => true,
                     ClickEvent::Mouse(e) => e.down.button == MouseButton::Left,
@@ -784,16 +872,11 @@ impl Editor {
                     window,
                     cx,
                 );
-            }))
-            .on_right_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
-                editor.set_gutter_context_menu(
-                    row,
-                    active_breakpoint,
-                    event.position(),
-                    window,
-                    cx,
-                );
-            }))
+            })),
+        };
+        button.on_right_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+            editor.set_gutter_context_menu(row, active_breakpoint, event.position(), window, cx);
+        }))
     }
 
     /// Inserts tasks keyed by a row of `snapshot`, the snapshot the row was computed against.
