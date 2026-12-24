@@ -1,10 +1,10 @@
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
-    AnyElement, BoxShadow, Entity, Focusable, FontWeight, HighlightStyle, ImageSource, KeyContext,
-    KeybindingKeystroke, ListSizingBehavior, Resource, ScrollHandle, ScrollStrategy, SharedString,
-    Size, StrikethroughStyle, StyledText, Task, TaskExt, UniformListScrollHandle, div, hsla, img,
-    px, uniform_list,
+    AnyElement, App, BoxShadow, Entity, Focusable, FontWeight, HighlightStyle, ImageSource,
+    KeyContext, KeybindingKeystroke, ListSizingBehavior, Resource, ScrollHandle, ScrollStrategy,
+    SharedString, Size, StrikethroughStyle, StyledText, Task, TaskExt, UniformListScrollHandle,
+    div, hsla, img, px, uniform_list,
 };
 use itertools::Itertools;
 use language::CodeLabel;
@@ -34,6 +34,7 @@ use ui::{
     prelude::*,
 };
 use util::ResultExt;
+use workspace::tasks::{RunExecutor, run_executors_for};
 
 use crate::hover_popover::{hover_markdown_style, open_markdown_url};
 use crate::{
@@ -2581,7 +2582,17 @@ pub struct CodeActionContents {
     tasks: Option<Rc<ResolvedTasks>>,
     actions: Option<Rc<[AvailableCodeAction]>>,
     debug_scenarios: Vec<DebugScenario>,
+    executors: Vec<ExecutorAction>,
     pub(crate) context: TaskContext,
+}
+
+/// Runs a task with an executor, such as a coverage tool.
+#[derive(Clone)]
+pub struct ExecutorAction {
+    pub executor: RunExecutor,
+    pub task_source_kind: TaskSourceKind,
+    pub task: ResolvedTask,
+    pub disabled_reason: Option<String>,
 }
 
 impl CodeActionContents {
@@ -2595,8 +2606,29 @@ impl CodeActionContents {
             tasks: tasks.map(Rc::new),
             actions,
             debug_scenarios,
+            executors: Vec::new(),
             context,
         }
+    }
+
+    /// Offers the executors that can run the first task, or says why none can run now.
+    pub(crate) fn with_executors(mut self, unavailable: Option<String>, cx: &App) -> Self {
+        if let Some((kind, task)) = self
+            .tasks
+            .as_ref()
+            .and_then(|tasks| tasks.templates.first())
+        {
+            self.executors = run_executors_for(&task.resolved, cx)
+                .into_iter()
+                .map(|executor| ExecutorAction {
+                    executor,
+                    task_source_kind: kind.clone(),
+                    task: task.clone(),
+                    disabled_reason: unavailable.clone(),
+                })
+                .collect();
+        }
+        self
     }
 
     pub fn tasks(&self) -> Option<&ResolvedTasks> {
@@ -2606,7 +2638,7 @@ impl CodeActionContents {
     fn len(&self) -> usize {
         let tasks_len = self.tasks.as_ref().map_or(0, |tasks| tasks.templates.len());
         let code_actions_len = self.actions.as_ref().map_or(0, |actions| actions.len());
-        tasks_len + code_actions_len + self.debug_scenarios.len()
+        tasks_len + code_actions_len + self.debug_scenarios.len() + self.executors.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2634,6 +2666,12 @@ impl CodeActionContents {
                     .cloned()
                     .map(CodeActionsItem::DebugScenario),
             )
+            .chain(
+                self.executors
+                    .iter()
+                    .cloned()
+                    .map(CodeActionsItem::Executor),
+            )
     }
 
     pub fn get(&self, mut index: usize) -> Option<CodeActionsItem> {
@@ -2655,10 +2693,15 @@ impl CodeActionContents {
             }
         }
 
-        self.debug_scenarios
+        if let Some(scenario) = self.debug_scenarios.get(index) {
+            return Some(CodeActionsItem::DebugScenario(scenario.clone()));
+        }
+        index -= self.debug_scenarios.len();
+
+        self.executors
             .get(index)
             .cloned()
-            .map(CodeActionsItem::DebugScenario)
+            .map(CodeActionsItem::Executor)
     }
 }
 
@@ -2670,6 +2713,7 @@ pub enum CodeActionsItem {
         provider: Rc<dyn CodeActionProvider>,
     },
     DebugScenario(DebugScenario),
+    Executor(ExecutorAction),
 }
 
 impl CodeActionsItem {
@@ -2678,6 +2722,7 @@ impl CodeActionsItem {
             Self::CodeAction { action, .. } => action.lsp_action.title().to_owned(),
             Self::Task(_, task) => task.resolved_label.clone(),
             Self::DebugScenario(scenario) => scenario.label.to_string(),
+            Self::Executor(action) => (action.executor.label)(&action.task.resolved_label),
         }
     }
 
@@ -2686,6 +2731,7 @@ impl CodeActionsItem {
             Self::CodeAction { action, .. } => action.lsp_action.title().replace("\n", ""),
             Self::Task(_, task) => task.resolved_label.replace("\n", ""),
             Self::DebugScenario(scenario) => format!("debug: {}", scenario.label),
+            Self::Executor(_) => self.label().replace("\n", ""),
         }
     }
 }
@@ -2765,6 +2811,9 @@ pub fn code_action_item_meta(item: &CodeActionsItem) -> (CodeActionGroup, bool, 
         }
         CodeActionsItem::Task(_, _) | CodeActionsItem::DebugScenario(_) => {
             (CodeActionGroup::Task, false, None)
+        }
+        CodeActionsItem::Executor(action) => {
+            (CodeActionGroup::Task, false, action.disabled_reason.clone())
         }
     }
 }
@@ -3201,6 +3250,9 @@ impl CodeActionsMenu {
                                                 CodeActionsItem::DebugScenario(_) => {
                                                     (IconName::Debug, color)
                                                 }
+                                                CodeActionsItem::Executor(ref action) => {
+                                                    (action.executor.icon, color)
+                                                }
                                                 _ => (IconName::PlayFilled, color),
                                             }
                                         }
@@ -3363,6 +3415,71 @@ impl CodeActionsMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn test_run_menu_offers_executors_for_the_first_task(cx: &mut App) {
+        for id in ["coverage", "profiler"] {
+            workspace::tasks::register_run_executor(
+                RunExecutor {
+                    id,
+                    icon: IconName::PlayFilled,
+                    label: |label| format!("Run '{label}' with Coverage"),
+                    supports: if id == "coverage" {
+                        |task| task.command.as_deref() == Some("go")
+                    } else {
+                        |_| false
+                    },
+                    run: |_, _, _, _, _| {},
+                },
+                cx,
+            );
+        }
+        let task = |label: &str| {
+            let task = task::TaskTemplate {
+                label: label.to_string(),
+                command: "go".to_string(),
+                ..Default::default()
+            }
+            .resolve_task("test", &TaskContext::default())
+            .expect("template resolves");
+            (TaskSourceKind::UserInput, task)
+        };
+        for unavailable in [None, Some("Not trusted".to_string())] {
+            let contents = CodeActionContents::new(
+                Some(ResolvedTasks {
+                    templates: [task("first"), task("second")].into_iter().collect(),
+                    position: Anchor::Min,
+                }),
+                None,
+                vec![DebugScenario {
+                    adapter: "Delve".into(),
+                    label: "first".into(),
+                    build: None,
+                    config: Default::default(),
+                    tcp_connection: None,
+                }],
+                TaskContext::default(),
+            )
+            .with_executors(unavailable.clone(), cx);
+            let labels = contents
+                .iter()
+                .map(|item| CodeActionsMenu::row_label(&item, true))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                labels,
+                [
+                    "Run 'first'",
+                    "Run 'second'",
+                    "Debug 'first'",
+                    "Run 'first' with Coverage"
+                ]
+            );
+            let item = contents.get(3).expect("the executor");
+            assert_eq!(item.label(), "Run 'first' with Coverage");
+            assert_eq!(code_action_item_meta(&item).2, unavailable);
+            assert!(contents.get(4).is_none());
+        }
+    }
 
     #[gpui::test]
     async fn test_run_menu_has_no_context_actions_heading(cx: &mut gpui::TestAppContext) {

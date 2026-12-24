@@ -1,4 +1,5 @@
 use super::*;
+use workspace::tasks::run_executor_unavailable;
 
 impl Editor {
     /// Toggles an action selection menu for the latest selection.
@@ -146,6 +147,14 @@ impl Editor {
                     debug_scenarios,
                     task_context.unwrap_or_default(),
                 );
+                let actions = if let (Some(CodeActionSource::RunMenu(_)), Some(project)) =
+                    (&deployed_from, &editor.project)
+                {
+                    let unavailable = run_executor_unavailable(project.read(cx), cx);
+                    actions.with_executors(unavailable, cx)
+                } else {
+                    actions
+                };
 
                 // Don't show the menu if there are no actions available
                 if actions.is_empty() {
@@ -301,6 +310,20 @@ impl Editor {
                         cx,
                     );
                 });
+                Some(Task::ready(Ok(())))
+            }
+            CodeActionsItem::Executor(action) => {
+                if action.disabled_reason.is_none() {
+                    workspace.update(cx, |workspace, cx| {
+                        (action.executor.run)(
+                            workspace,
+                            action.task_source_kind,
+                            action.task,
+                            window,
+                            cx,
+                        );
+                    });
+                }
                 Some(Task::ready(Ok(())))
             }
         }
