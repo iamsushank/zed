@@ -80,6 +80,13 @@ impl PackageJsonData {
             }
         }
 
+        if package_json.contains_key("jest") || scripts_run(&package_json, "jest") {
+            jest_package_path.get_or_insert_with(|| path.clone());
+        }
+        if scripts_run(&package_json, "vitest") {
+            vitest_package_path.get_or_insert_with(|| path.clone());
+        }
+
         let package_manager = package_manager_from_package_json(&package_json);
 
         Self {
@@ -110,6 +117,37 @@ impl PackageJsonData {
         self.scripts.extend(other.scripts);
         self.package_manager = self.package_manager.or(other.package_manager);
     }
+
+    /// Adds what the files around the package say. A test runner's configuration file closer to
+    /// the source wins over a dependency of a folder further up.
+    pub fn apply_hints(&mut self, hints: Self) {
+        fn closer(current: &mut Option<Arc<Path>>, hint: Option<Arc<Path>>) {
+            let depth = |path: &Option<Arc<Path>>| {
+                path.as_ref().map_or(0, |path| path.components().count())
+            };
+            if depth(&hint) > depth(current) {
+                *current = hint;
+            }
+        }
+        closer(&mut self.jest_package_path, hints.jest_package_path);
+        closer(&mut self.vitest_package_path, hints.vitest_package_path);
+        self.package_manager = self.package_manager.or(hints.package_manager);
+    }
+}
+
+/// Whether a script of the package starts `binary` itself.
+fn scripts_run(package_json: &HashMap<String, Value>, binary: &str) -> bool {
+    let Some(Value::Object(scripts)) = package_json.get("scripts") else {
+        return false;
+    };
+    scripts.values().filter_map(Value::as_str).any(|script| {
+        script.split(['&', '|', ';']).any(|command| {
+            command
+                .split_whitespace()
+                .find(|word| !word.contains('=') && !matches!(*word, "npx" | "cross-env"))
+                == Some(binary)
+        })
+    })
 }
 
 fn package_manager_from_package_json(

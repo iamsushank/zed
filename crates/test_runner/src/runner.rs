@@ -4,16 +4,15 @@ use std::sync::LazyLock;
 
 use anyhow::Result;
 use collections::HashMap;
-use futures::{
-    AsyncBufReadExt as _, FutureExt as _, StreamExt as _, channel::oneshot, io::BufReader,
-};
+use futures::{AsyncBufReadExt as _, AsyncRead, FutureExt as _, channel::oneshot, io::BufReader};
 use regex::Regex;
-use smol::process::Command;
 use task::SpawnInTerminal;
-use util::shell_builder::ShellBuilder;
+use util::{ResultExt as _, process::Child, shell_builder::ShellBuilder};
 
 use crate::{
-    CargoTestParser, GoTestParser, TestEvent, TestFramework, TestOutputParser, strip_ansi,
+    CargoTestParser, GoTestParser, JsTestParser, TestEvent, TestFramework, TestOutputParser,
+    js_tests::{self, JsLaunch},
+    strip_ansi,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +49,7 @@ impl ProcessHandle {
     }
 }
 
-fn command_basename(command: &str) -> &str {
+pub(crate) fn command_basename(command: &str) -> &str {
     Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
@@ -98,14 +97,19 @@ pub fn classify_test_task(task: &SpawnInTerminal) -> Option<TestFramework> {
             }
             return (arg == "test").then_some(TestFramework::Cargo);
         }
+        return None;
     }
-    None
+    match js_tests::js_launch(command, &task.args)? {
+        JsLaunch::Runner(_) => Some(TestFramework::JavaScript),
+        JsLaunch::PackageScript(_) => None,
+    }
 }
 
-pub fn prepare_test_args(framework: TestFramework, args: &[String]) -> Vec<String> {
+pub fn prepare_test_args(framework: TestFramework, command: &str, args: &[String]) -> Vec<String> {
     match framework {
         TestFramework::Go => with_go_json_flag(args),
         TestFramework::Cargo => args.to_vec(),
+        TestFramework::JavaScript => js_tests::with_verbose_reporter(command, args),
     }
 }
 
@@ -135,7 +139,7 @@ pub fn with_go_json_flag(args: &[String]) -> Vec<String> {
     out
 }
 
-fn escape_regex_literal(input: &str) -> String {
+pub(crate) fn escape_regex_literal(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         if matches!(
@@ -149,7 +153,7 @@ fn escape_regex_literal(input: &str) -> String {
     out
 }
 
-fn shell_single_quote(input: &str) -> String {
+pub(crate) fn shell_single_quote(input: &str) -> String {
     let escaped = input.replace('\'', "'\\''");
     format!("'{escaped}'")
 }
@@ -187,6 +191,9 @@ pub fn build_rerun_failed_task(
     let args = match framework {
         TestFramework::Go => build_go_rerun_args(&base.args, failed_paths)?,
         TestFramework::Cargo => build_cargo_rerun_args(&base.args, failed_paths)?,
+        TestFramework::JavaScript => {
+            js_tests::selected_tests_args(&command, &base.args, failed_paths)?
+        }
     };
     let label = if base.label.starts_with("Failed: ") {
         base.label.clone()
@@ -366,7 +373,65 @@ pub fn create_parser(framework: TestFramework) -> Box<dyn TestOutputParser> {
     match framework {
         TestFramework::Go => Box::new(GoTestParser::new()),
         TestFramework::Cargo => Box::new(CargoTestParser::new()),
+        TestFramework::JavaScript => Box::new(JsTestParser::new()),
     }
+}
+
+type OutputReaders = Vec<smol::Task<()>>;
+
+fn read_lines(
+    stream: impl AsyncRead + Send + Unpin + 'static,
+    is_stderr: bool,
+    line_tx: async_channel::Sender<(bool, String)>,
+) -> smol::Task<()> {
+    smol::spawn(async move {
+        let mut reader = BufReader::new(stream);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    log::error!("failed to read test output: {error}");
+                    break;
+                }
+            }
+            let line = String::from_utf8_lossy(&buffer);
+            let line = line.trim_end_matches(['\r', '\n']).to_string();
+            if line_tx.send((is_stderr, line)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+fn spawn_with_separate_output(
+    command: std::process::Command,
+    line_tx: async_channel::Sender<(bool, String)>,
+) -> Result<(Child, OutputReaders)> {
+    let mut child = Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::piped())?;
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(read_lines(stdout, false, line_tx.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(read_lines(stderr, true, line_tx));
+    }
+    Ok((child, readers))
+}
+
+/// Jest and Vitest print a run's results partly to stdout and partly to stderr, and a line means
+/// something only after the ones before it: one pipe keeps their order.
+fn spawn_with_joined_output(
+    command: std::process::Command,
+    line_tx: async_channel::Sender<(bool, String)>,
+) -> Result<(Child, OutputReaders)> {
+    let (reader, writer) = std::io::pipe()?;
+    let stdout = Stdio::from(writer.try_clone()?);
+    let child = Child::spawn(command, Stdio::null(), stdout, Stdio::from(writer))?;
+    let readers = vec![read_lines(smol::Unblock::new(reader), false, line_tx)];
+    Ok((child, readers))
 }
 
 pub fn spawn_test_process(
@@ -387,61 +452,38 @@ pub fn spawn_test_process(
                 .ok();
             return None;
         };
-        let args = prepare_test_args(framework, &task.args);
+        let args = prepare_test_args(framework, &command_name, &task.args);
         let builder = ShellBuilder::new(&task.shell, cfg!(windows))
             .non_interactive()
             .redirect_stdin_to_dev_null();
         let (program, built_args) = builder.build_no_quote(Some(command_name), &args);
 
-        let mut command = Command::new(program);
+        let mut command = util::command::new_std_command(program);
         command.args(built_args);
         if let Some(cwd) = &task.cwd {
             command.current_dir(cwd);
         }
         command.envs(extra_env);
+        if framework == TestFramework::JavaScript {
+            // Without a terminal to ask in, npm downloads a missing test runner right away.
+            command.env("npm_config_yes", "false");
+        }
         command.envs(&task.env);
-        command.stdin(Stdio::null());
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
 
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let (line_tx, line_rx) = async_channel::unbounded::<(bool, String)>();
+        let spawned = if framework == TestFramework::JavaScript {
+            spawn_with_joined_output(command, line_tx)
+        } else {
+            spawn_with_separate_output(command, line_tx)
+        };
+        let (mut child, readers) = match spawned {
+            Ok(spawned) => spawned,
             Err(error) => {
-                let message = format!("Failed to spawn test command: {error}");
-                tx.send(RunnerMessage::SpawnError(message.clone()))
-                    .await
-                    .ok();
-                return Some(Err(error.into()));
+                let message = format!("Failed to spawn test command: {error:#}");
+                tx.send(RunnerMessage::SpawnError(message)).await.ok();
+                return Some(Err(error));
             }
         };
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let (line_tx, line_rx) = async_channel::unbounded::<(bool, String)>();
-
-        let stdout_task = stdout.map(|stream| {
-            let line_tx = line_tx.clone();
-            smol::spawn(async move {
-                let mut lines = BufReader::new(stream).lines();
-                while let Some(Ok(line)) = lines.next().await {
-                    if line_tx.send((false, line)).await.is_err() {
-                        break;
-                    }
-                }
-            })
-        });
-        let stderr_task = stderr.map(|stream| {
-            let line_tx = line_tx.clone();
-            smol::spawn(async move {
-                let mut lines = BufReader::new(stream).lines();
-                while let Some(Ok(line)) = lines.next().await {
-                    if line_tx.send((true, line)).await.is_err() {
-                        break;
-                    }
-                }
-            })
-        });
-        drop(line_tx);
 
         let mut parser = create_parser(framework);
         let mut cancelled = false;
@@ -449,7 +491,7 @@ pub fn spawn_test_process(
             futures::select! {
                 _ = cancel_rx => {
                     cancelled = true;
-                    child.kill().ok();
+                    child.kill().log_err();
                     break;
                 }
                 maybe_line = line_rx.recv().fuse() => {
@@ -459,7 +501,7 @@ pub fn spawn_test_process(
                     let cleaned = strip_ansi(&raw_line);
                     let events = parser.feed(&cleaned);
                     let show_in_fallback =
-                        events.is_empty() && (is_stderr || framework == TestFramework::Cargo);
+                        events.is_empty() && (is_stderr || framework != TestFramework::Go);
                     if !events.is_empty() {
                         tx.send(RunnerMessage::Events(events)).await.ok();
                     }
@@ -473,11 +515,11 @@ pub fn spawn_test_process(
             }
         }
 
-        if let Some(task) = stdout_task {
-            task.await;
-        }
-        if let Some(task) = stderr_task {
-            task.await;
+        // A process that left the group may keep the output open after a stop.
+        if !cancelled {
+            for reader in readers {
+                reader.await;
+            }
         }
 
         let remaining = parser.end();
@@ -546,6 +588,10 @@ mod tests {
         );
         assert_eq!(classify_test_task(&task("cargo", &["check"])), None);
         assert_eq!(classify_test_task(&task("npm", &["test"])), None);
+        assert_eq!(
+            classify_test_task(&task("npm", &["exec", "--", "jest"])),
+            Some(TestFramework::JavaScript)
+        );
     }
 
     #[test]
@@ -692,5 +738,112 @@ echo 'diagnostic on stderr' >&2
         assert!(raw_lines.iter().any(|line| line.contains(r#""Action":"pass""#)));
         assert!(raw_lines.iter().any(|line| line == "diagnostic on stderr"));
         assert_eq!(fallback_lines, vec!["diagnostic on stderr"]);
+    }
+
+    #[cfg(unix)]
+    fn fake_executable(directory: &Path, name: &str, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = directory.join(name);
+        std::fs::write(&path, script).expect("write script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_vitest_run_from_both_streams_in_order() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let command = fake_executable(
+            directory.path(),
+            "vitest",
+            r#"#!/bin/sh
+echo "args: $*"
+echo "npm may install: $npm_config_yes"
+echo ' RUN  v5.0.5 /p'
+echo ' × a.test.ts > cart > adds 3ms'
+echo ' FAIL  a.test.ts > cart > adds' >&2
+echo 'AssertionError: expected 1 to be 2' >&2
+echo '      Tests  1 failed (1)'
+exit 1
+"#,
+        );
+        let task = SpawnInTerminal {
+            command: Some(command),
+            args: vec!["run".into(), "-t".into(), "'^(?:cart adds)$'".into()],
+            cwd: Some(directory.path().to_path_buf()),
+            ..Default::default()
+        };
+        assert_eq!(classify_test_task(&task), Some(TestFramework::JavaScript));
+
+        let (tx, rx) = async_channel::unbounded();
+        let (_handle, process) =
+            spawn_test_process(task, TestFramework::JavaScript, HashMap::default(), tx);
+        let status = smol::block_on(process).expect("finished").expect("status");
+        assert_eq!(status.code(), Some(1));
+
+        let mut results = crate::TestResults::new();
+        let mut lines = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                RunnerMessage::Events(events) => results.apply(&events),
+                RunnerMessage::RawLine { line, .. } => lines.push(line),
+                _ => {}
+            }
+        }
+        assert_eq!(lines[0], "args: run -t ^(?:cart adds)$ --reporter=verbose");
+        assert_eq!(lines[1], "npm may install: false");
+        assert_eq!(results.failed_test_paths(), [["a.test.ts", "cart", "adds"]]);
+        assert_eq!(
+            results.node_output("a.test.ts"),
+            ["AssertionError: expected 1 to be 2"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stops_the_processes_that_a_package_manager_started() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let command = fake_executable(
+            directory.path(),
+            "npm",
+            "#!/bin/sh\nsleep 60 &\necho started $!\nwait\n",
+        );
+        let task = SpawnInTerminal {
+            command: Some(command),
+            args: vec!["exec".into(), "--".into(), "jest".into()],
+            ..Default::default()
+        };
+        let (tx, rx) = async_channel::unbounded();
+        let (mut handle, process) =
+            spawn_test_process(task, TestFramework::JavaScript, HashMap::default(), tx);
+        smol::block_on(async {
+            let mut child = None;
+            while child.is_none() {
+                if let RunnerMessage::RawLine { line, .. } = rx.recv().await.expect("a message") {
+                    child = line.strip_prefix("started ").map(str::to_string);
+                }
+            }
+            handle.stop();
+            assert!(process.await.is_none());
+            let child = child.expect("the process id");
+            let mut alive = true;
+            for _ in 0..50 {
+                alive = util::command::new_command("sh")
+                    .args([
+                        "-c",
+                        "kill -0 $0 2>/dev/null; code=$?; sleep 0.1; exit $code",
+                    ])
+                    .arg(&child)
+                    .status()
+                    .await
+                    .expect("kill")
+                    .success();
+                if !alive {
+                    break;
+                }
+            }
+            assert!(!alive, "the test runner outlived the stop");
+        });
     }
 }

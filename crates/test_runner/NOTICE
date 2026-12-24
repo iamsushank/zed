@@ -1,0 +1,13 @@
+This crate contains code and test fixtures adapted from OpenIDEA
+(https://github.com/l0ng-ai/openidea), licensed under the Apache License 2.0:
+the readers of the Jest and Vitest reports, the arguments that select tests and
+update snapshots, and the files in fixtures/. The code was translated from
+TypeScript to Rust and changed.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
+
+OpenIDEA includes software developed by JetBrains s.r.o. and contributors as
+part of the IntelliJ Platform (https://github.com/JetBrains/intellij-community),
+licensed under the Apache License 2.0.
+Copyright 2000-2026 JetBrains s.r.o. and contributors.

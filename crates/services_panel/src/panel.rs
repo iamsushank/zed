@@ -761,6 +761,7 @@ impl ServicesPanel {
                 let fallback_type = match run.framework {
                     TestFramework::Go => RunConfigurationType::GoTest,
                     TestFramework::Cargo => RunConfigurationType::Cargo,
+                    TestFramework::JavaScript => RunConfigurationType::Npm,
                 };
                 let (config_id, config_name, config_type) =
                     Self::match_config(&self.configs, &run.label)

@@ -631,6 +631,57 @@ impl Editor {
         cx.notify();
     }
 
+    /// Sets the last result of the tests whose names nest by the calls around them, as in
+    /// `describe("cart", () => { it("adds") })`. `status_for` gets the names from the outermost in.
+    pub fn apply_test_statuses_by_titles(
+        &mut self,
+        status_for: impl Fn(&[String]) -> Option<RunnableTaskStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        let multi_buffer = self.buffer.read(cx);
+        let mut updates = Vec::new();
+        for (buffer_id, (version, rows)) in &self.runnables.runnables {
+            let Some(buffer) = multi_buffer.buffer(*buffer_id) else {
+                continue;
+            };
+            let snapshot = buffer.read(cx).snapshot();
+            // Rows and columns are those of the version they were computed for.
+            if snapshot.version().changed_since(version) {
+                continue;
+            }
+            let mut ends = Vec::new();
+            let mut names = Vec::new();
+            for (row, tasks) in rows {
+                while ends
+                    .last()
+                    .is_some_and(|end| *end <= tasks.context_range.start)
+                {
+                    ends.pop();
+                    names.pop();
+                }
+                let line_end = text::Point::new(*row, snapshot.line_len(*row));
+                let line: String = snapshot
+                    .text_for_range(text::Point::new(*row, 0)..line_end)
+                    .collect();
+                let Some(title) = extract_quoted_title(&line, tasks.column as usize) else {
+                    continue;
+                };
+                ends.push(tasks.context_range.end);
+                names.push(title.to_string());
+                if let Some(status) = status_for(&names) {
+                    updates.push(((*buffer_id, *row), status));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for (key, status) in updates {
+            self.runnables.set_task_status(key, status);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn runnable_task_key_for_display_row(
         &self,
         display_row: DisplayRow,
@@ -1186,6 +1237,22 @@ fn count_go_brace_delta(line: &str, in_block_comment: &mut bool, in_raw_string: 
         }
     }
     delta
+}
+
+/// The text of the string literal whose content starts at `column`.
+fn extract_quoted_title(line: &str, column: usize) -> Option<&str> {
+    let quote = line.get(..column)?.chars().next_back()?;
+    if !matches!(quote, '"' | '\'' | '`') {
+        return None;
+    }
+    let text = line.get(column..)?;
+    let mut escaped = false;
+    let end = text.find(|character| {
+        let ends = character == quote && !escaped;
+        escaped = character == '\\' && !escaped;
+        ends
+    })?;
+    text.get(..end)
 }
 
 fn extract_test_fn_name(line: &str) -> Option<&str> {
@@ -1967,6 +2034,73 @@ mod tests {
             super::extract_go_subtest_name(r#"    // t.Run("commented", func(t *testing.T) {"#),
             None
         );
+    }
+
+    #[gpui::test]
+    async fn applies_statuses_by_the_titles_of_nested_calls(cx: &mut TestAppContext) {
+        use crate::{EditorMode, RunnableTaskStatus, RunnableTasks};
+        use collections::HashMap;
+        use gpui::VisualTestContext;
+        use multi_buffer::BufferOffset;
+
+        init_test(cx, |_| {});
+        let text = indoc! {r#"
+            describe('cart', () => {
+              it("adds \"one\"", () => {});
+            });
+            it(`adds "one"`, () => {});
+        "#};
+        let end_of_suite = text.find("});\nit(").expect("suite") + 3;
+        let test_start = text.find("it(").expect("test");
+        let buffer = cx.new(|cx| language::Buffer::local(text, cx));
+        let (buffer_id, version) =
+            buffer.read_with(cx, |buffer, _| (buffer.remote_id(), buffer.version()));
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let editor = cx.add_window(|window, cx| {
+            Editor::new(EditorMode::full(), multi_buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(editor.into(), cx);
+
+        editor
+            .update(cx, |editor, _, cx| {
+                for (row, column, range) in [
+                    (0, 10, 0..end_of_suite),
+                    (1, 6, test_start..test_start + 28),
+                    (3, 4, end_of_suite + 1..text.len() - 1),
+                ] {
+                    editor.runnables.insert(
+                        buffer_id,
+                        row,
+                        version.clone(),
+                        RunnableTasks {
+                            templates: Vec::new(),
+                            offset: multi_buffer::Anchor::Min,
+                            column,
+                            extra_variables: HashMap::default(),
+                            context_range: BufferOffset(range.start)..BufferOffset(range.end),
+                        },
+                    );
+                }
+                editor.apply_test_statuses_by_titles(
+                    |names| match names {
+                        [suite] if suite == "cart" => Some(RunnableTaskStatus::Failed),
+                        [suite, test] if suite == "cart" && test == r#"adds \"one\""# => {
+                            Some(RunnableTaskStatus::Failed)
+                        }
+                        [test] if test == r#"adds "one""# => Some(RunnableTaskStatus::Passed),
+                        _ => None,
+                    },
+                    cx,
+                );
+                for (row, status) in [
+                    (0, RunnableTaskStatus::Failed),
+                    (1, RunnableTaskStatus::Failed),
+                    (3, RunnableTaskStatus::Passed),
+                ] {
+                    assert_eq!(editor.runnable_task_status(buffer_id, row), Some(status));
+                }
+            })
+            .expect("editor update");
     }
 
     #[gpui::test]

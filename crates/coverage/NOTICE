@@ -1,0 +1,18 @@
+This crate contains code and test data adapted from OpenIDEA
+(https://github.com/l0ng-ai/openidea), licensed under the Apache License 2.0:
+the readers of coverage reports (src/report.rs, src/lcov.rs, src/goprofile.rs,
+src/cobertura.rs, src/jacoco.rs, src/simplecov.rs, src/import.rs and
+src/testdata/), the commands that collect coverage (src/plan.rs), and the
+directory tree of the tool window (src/model.rs, translated from TypeScript).
+All of these files were changed.
+
+The icons coverage.svg and run_with_coverage.svg in assets/icons were copied from
+OpenIDEA without changes. They come from the IntelliJ Platform.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
+
+OpenIDEA includes software developed by JetBrains s.r.o. and contributors as
+part of the IntelliJ Platform (https://github.com/JetBrains/intellij-community),
+licensed under the Apache License 2.0.
+Copyright 2000-2026 JetBrains s.r.o. and contributors.

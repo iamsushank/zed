@@ -32,7 +32,12 @@ use workspace::{
 use crate::{
     ExportFormat, ExportInfo, MAX_RECENT_RUNS, OutputLink, ProcessHandle, RunnerMessage,
     TestFramework, TestLocation, TestResults, TestStatus, build_rerun_failed_task,
-    classify_test_task, export_results, format_duration, parse_output_links, spawn_test_process,
+    classify_test_task,
+    comparison::{self, Comparison},
+    export_results, format_duration,
+    js_parser::vitest_project,
+    js_tests::{self, JsLaunch},
+    parse_output_links, spawn_test_process,
 };
 
 actions!(
@@ -60,6 +65,10 @@ actions!(
         ExportXml,
         /// Opens the full raw output of the active test run in an editor tab.
         OpenRawOutput,
+        /// Opens the expected and actual values of the selected test's failure side by side.
+        ShowDiff,
+        /// Reruns the selected Jest or Vitest tests whose snapshots don't match and rewrites them.
+        UpdateSnapshots,
     ]
 );
 
@@ -176,10 +185,14 @@ impl TestRun {
             "No tests".to_string()
         };
 
-        match duration {
+        let mut text = match duration {
             Some(duration) if counts.total > 0 => format!("{base} – {duration}"),
             _ => base,
+        };
+        if let Some(snapshots) = &self.results.snapshots {
+            text.push_str(&format!(" – Snapshots: {snapshots}"));
         }
+        text
     }
 }
 
@@ -234,6 +247,7 @@ pub fn resolve_test_location(
 
     let base_dir = cwd?;
     let search_name = match framework {
+        TestFramework::JavaScript => return find_js_test(base_dir, node_path),
         TestFramework::Go => node_path.get(1)?.as_str(),
         TestFramework::Cargo => node_path.last()?.as_str(),
     };
@@ -245,9 +259,22 @@ pub fn resolve_test_location(
     let pattern = match framework {
         TestFramework::Go => format!(r"(?m)^func\s+{escaped}\s*\("),
         TestFramework::Cargo => format!(r"(?m)^\s*(?:async\s+)?fn\s+{escaped}\s*\("),
+        TestFramework::JavaScript => return None,
     };
     let regex = Regex::new(&pattern).ok()?;
     search_dir_for_test_fn(base_dir, framework, &regex, 0)
+}
+
+fn find_js_test(base_dir: &Path, node_path: &[String]) -> Option<ResolvedLocation> {
+    let path = base_dir.join(node_path.first()?.trim_start_matches("./"));
+    let source = std::fs::read_to_string(&path).ok()?;
+    let is_project = vitest_project(node_path).is_some();
+    let names = node_path.get(if is_project { 2 } else { 1 }..)?;
+    Some(ResolvedLocation {
+        path,
+        line: js_tests::find_test_line(&source, names).unwrap_or(1),
+        col: 1,
+    })
 }
 
 fn find_named_file_in_dir(dir: &Path, file_name: &str) -> Option<PathBuf> {
@@ -289,6 +316,7 @@ fn search_dir_for_test_fn(
         let matches_ext = match framework {
             TestFramework::Go => name.ends_with("_test.go"),
             TestFramework::Cargo => name.ends_with(".rs"),
+            TestFramework::JavaScript => false,
         };
         if !matches_ext {
             continue;
@@ -615,7 +643,9 @@ impl TestRunnerPanel {
                                         .or_else(|| run.results.roots.first().cloned());
                                 }
                                 let statuses = collect_gutter_statuses(run.framework, &run.results);
-                                if !statuses.is_empty()
+                                if run.framework == TestFramework::JavaScript {
+                                    apply_js_gutter_statuses(run, &panel.workspace, cx);
+                                } else if !statuses.is_empty()
                                     && let Some(workspace) = panel.workspace.upgrade()
                                 {
                                     let editors: Vec<Entity<Editor>> = workspace
@@ -742,6 +772,7 @@ impl TestRunnerPanel {
                 command: Some(match framework {
                     TestFramework::Go => "go".to_string(),
                     TestFramework::Cargo => "cargo".to_string(),
+                    TestFramework::JavaScript => "jest".to_string(),
                 }),
                 args: vec!["test".to_string()],
                 ..Default::default()
@@ -775,6 +806,61 @@ impl TestRunnerPanel {
         };
         self.start_task(failed_task.0, failed_task.1, window, cx)
             .detach();
+    }
+
+    /// The expected and actual values of the selected test's failure.
+    pub fn selected_comparison(&self) -> Option<Comparison> {
+        let node = self
+            .active_run()?
+            .results
+            .get(self.selected_id.as_deref()?)?;
+        if node.own != Some(TestStatus::Failed) {
+            return None;
+        }
+        comparison::parse_comparison(&node.output)
+    }
+
+    pub fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(comparison) = self.selected_comparison() else {
+            return;
+        };
+        let test_name = self
+            .active_run()
+            .zip(self.selected_id.as_deref())
+            .and_then(|(run, id)| run.results.get(id))
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let project = self.project.clone();
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            comparison::open_comparison(comparison, test_name, project, workspace, cx).await
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn update_snapshots_task(&self) -> Option<SpawnInTerminal> {
+        let run = self.active_run()?;
+        if run.running || run.framework != TestFramework::JavaScript {
+            return None;
+        }
+        let (runner, paths) =
+            js_tests::snapshot_failures(&run.results, self.selected_id.as_deref()?)?;
+        let command = run.base_task.command.as_deref()?;
+        let args = js_tests::update_snapshots_args(command, &run.base_task.args, runner, &paths)?;
+        let label = format!("Update snapshots: {}", run.label);
+        Some(SpawnInTerminal {
+            label: label.clone(),
+            full_label: label,
+            args,
+            ..run.base_task.clone()
+        })
+    }
+
+    pub fn update_snapshots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.update_snapshots_task() {
+            self.start_task(task, TestFramework::JavaScript, window, cx)
+                .detach();
+        }
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
@@ -1580,7 +1666,7 @@ impl TestRunnerPanel {
                     .p_3()
                     .child(
                         Label::new(if !has_run {
-                            "Run a Go or Cargo test to see results here."
+                            "Run a Go, Cargo, Jest or Vitest test to see results here."
                         } else if is_running {
                             "Waiting for test results…"
                         } else if is_empty_results {
@@ -1693,6 +1779,45 @@ impl TestRunnerPanel {
             })
     }
 
+    fn render_failure_actions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let has_diff = self.selected_comparison().is_some();
+        let can_update = self.update_snapshots_task().is_some();
+        if !has_diff && !can_update {
+            return None;
+        }
+        Some(
+            h_flex()
+                .flex_none()
+                .w_full()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .border_b_1()
+                .border_color(cx.theme().colors().border)
+                .when(has_diff, |this| {
+                    this.child(
+                        Button::new("test-show-diff", "Show Diff")
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.show_diff(window, cx);
+                            })),
+                    )
+                })
+                .when(can_update, |this| {
+                    this.child(
+                        Button::new("test-update-snapshots", "Update Snapshot")
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text(
+                                "Rerun these tests and save what they produce as the snapshots",
+                            ))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.update_snapshots(window, cx);
+                            })),
+                    )
+                }),
+        )
+    }
+
     fn render_output_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let lines = self.selected_output_lines();
@@ -1705,8 +1830,8 @@ impl TestRunnerPanel {
         div()
             .id("test-runner-output-pane")
             .flex_1()
-            .min_w(px(200.0))
-            .h_full()
+            .min_h_0()
+            .w_full()
             .p_2()
             .bg(colors.editor_background)
             .overflow_y_scroll()
@@ -1819,6 +1944,38 @@ fn load_project_env(
     cx.background_spawn(env_task)
 }
 
+fn apply_js_gutter_statuses(run: &TestRun, workspace: &WeakEntity<Workspace>, cx: &mut App) {
+    let Some(workspace) = workspace.upgrade() else {
+        return;
+    };
+    let editors: Vec<Entity<Editor>> = workspace.read(cx).items_of_type::<Editor>(cx).collect();
+    for editor in editors {
+        let path = editor
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .and_then(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)));
+        let Some(path) = path else {
+            continue;
+        };
+        let statuses = js_tests::file_statuses(&run.results, run.base_task.cwd.as_deref(), &path);
+        if statuses.is_empty() {
+            continue;
+        }
+        editor.update(cx, |editor, cx| {
+            editor.apply_test_statuses_by_titles(
+                |names| match js_tests::status_of(&statuses, names)? {
+                    TestStatus::Passed => Some(RunnableTaskStatus::Passed),
+                    TestStatus::Failed => Some(RunnableTaskStatus::Failed),
+                    TestStatus::Running | TestStatus::Skipped => None,
+                },
+                cx,
+            );
+        });
+    }
+}
+
 fn collect_gutter_statuses(
     framework: TestFramework,
     results: &TestResults,
@@ -1832,6 +1989,7 @@ fn collect_gutter_statuses(
                 }
                 node.own.or_else(|| results.node_status(&node.id))
             }
+            TestFramework::JavaScript => return out,
             TestFramework::Cargo => {
                 if !node.is_leaf() {
                     continue;
@@ -1850,7 +2008,7 @@ fn collect_gutter_statuses(
         };
         let name = match framework {
             TestFramework::Go => node.path[1..].join("/"),
-            TestFramework::Cargo => node.name.clone(),
+            TestFramework::Cargo | TestFramework::JavaScript => node.name.clone(),
         };
         out.entry(name)
             .and_modify(|existing| {
@@ -1939,6 +2097,10 @@ impl Render for TestRunnerPanel {
             .on_action(
                 cx.listener(|this, _: &OpenRawOutput, window, cx| this.open_raw_output(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowDiff, window, cx| this.show_diff(window, cx)))
+            .on_action(cx.listener(|this, _: &UpdateSnapshots, window, cx| {
+                this.update_snapshots(window, cx)
+            }))
             .size_full()
             .bg(colors.panel_background)
             .child(self.render_toolbar(cx))
@@ -1949,7 +2111,14 @@ impl Render for TestRunnerPanel {
                     .min_h_0()
                     .w_full()
                     .child(self.render_tree_pane(cx))
-                    .child(self.render_output_pane(cx)),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(200.0))
+                            .h_full()
+                            .children(self.render_failure_actions(cx))
+                            .child(self.render_output_pane(cx)),
+                    ),
             )
     }
 }
@@ -2013,7 +2182,19 @@ impl workspace::TestRunnerProvider for WorkspaceTestRunnerProvider {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Task<Option<Result<ExitStatus>>>> {
-        let framework = classify_test_task(task)?;
+        let framework = classify_test_task(task);
+        let package_script = task
+            .command
+            .as_deref()
+            .filter(|_| framework.is_none())
+            .and_then(|command| js_tests::js_launch(command, &task.args))
+            .and_then(|launch| match launch {
+                JsLaunch::PackageScript(script) => Some(script),
+                JsLaunch::Runner(_) => None,
+            });
+        if framework.is_none() && package_script.is_none() {
+            return None;
+        }
         let workspace = self.workspace.upgrade()?;
         if workspace.read(cx).project().read(cx).is_remote() {
             log::debug!(
@@ -2023,11 +2204,63 @@ impl workspace::TestRunnerProvider for WorkspaceTestRunnerProvider {
             return None;
         }
         let panel = workspace.read(cx).panel::<TestRunnerPanel>(cx)?;
-        let task_clone = task.clone();
-        Some(panel.update(cx, |panel, cx| {
-            panel.start_task(task_clone, framework, window, cx)
-        }))
+        if let Some(framework) = framework {
+            let task = task.clone();
+            return Some(panel.update(cx, |panel, cx| {
+                panel.start_task(task, framework, window, cx)
+            }));
+        }
+        Some(run_package_script(
+            task.clone(),
+            package_script?,
+            panel,
+            workspace,
+            window,
+            cx,
+        ))
     }
+}
+
+/// Runs a script of `package.json`: in the test panel if it starts Jest or Vitest, else in the
+/// terminal.
+fn run_package_script(
+    task: SpawnInTerminal,
+    script: String,
+    panel: Entity<TestRunnerPanel>,
+    workspace: Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<Result<ExitStatus>>> {
+    let project = workspace.read(cx).project().clone();
+    let cwd = resolve_task_cwd(task.cwd.as_deref(), project.read(cx), cx);
+    let file_system = project.read(cx).fs().clone();
+    let (result_tx, result_rx) = oneshot::channel();
+    window
+        .spawn(cx, async move |cx| {
+            let package_json = match cwd {
+                Some(cwd) => file_system.load(&cwd.join("package.json")).await.ok(),
+                None => None,
+            };
+            let test_task = package_json
+                .and_then(|package_json| js_tests::package_script_text(&package_json, &script))
+                .and_then(|text| js_tests::script_task(&task, &text));
+            let run = match test_task {
+                Some(task) => panel.update_in(cx, |panel, window, cx| {
+                    panel.start_task(task, TestFramework::JavaScript, window, cx)
+                }),
+                None => workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.spawn_in_terminal(task, window, cx)
+                }),
+            };
+            let result = match run {
+                Ok(run) => run.await,
+                Err(error) => Some(Err(error)),
+            };
+            // The receiver is gone when nobody waits for the task anymore.
+            result_tx.send(result).ok();
+        })
+        .detach();
+    cx.background_spawn(async move { result_rx.await.ok().flatten() })
 }
 
 pub fn init(cx: &mut App) {
@@ -2633,6 +2866,119 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
         assert_eq!(
             statuses.get("TestFormatLabel/with_error"),
             Some(&RunnableTaskStatus::Failed)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_javascript_failures_offer_diff_and_snapshot_update(cx: &mut TestAppContext) {
+        let (panel, window) = create_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.update(|window, _| window.activate_window());
+        let started = Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let failed = |test: &str| format!("a.test.js\0cart\0{test}");
+        panel.update(cx, |panel, cx| {
+            let started = started.clone();
+            panel.set_env_resolver_for_test(|_, _, _| Task::ready(Some(HashMap::default())));
+            panel.set_spawn_override_for_test(move |task, framework, _| {
+                started
+                    .lock()
+                    .push((task.label.clone(), task.args.clone(), framework));
+            });
+            let mut results =
+                crate::js_parser::tests::results(include_str!("../fixtures/vitest-snapshots.txt"));
+            results.finish(Some(1));
+            panel.push_finished_results_for_test(
+                TestFramework::JavaScript,
+                "vitest file test",
+                results,
+                cx,
+            );
+            let run = panel.active_run_mut().expect("a run");
+            run.base_task.command = Some("npx".into());
+            run.base_task.args = vec!["vitest".into(), "run".into()];
+            assert_eq!(
+                run.summary_text(),
+                "Tests failed: 4 of 4 tests – 486 ms – Snapshots: 3 failed"
+            );
+
+            panel.select_node(failed("plain fail"), cx);
+            assert_eq!(
+                panel.selected_comparison(),
+                Some(Comparison {
+                    expected: "2".into(),
+                    actual: "1".into()
+                })
+            );
+            assert!(panel.update_snapshots_task().is_none());
+            panel.select_node(failed("file snap"), cx);
+            assert!(panel.selected_comparison().is_some());
+        });
+        panel.update_in(cx, |panel, window, cx| panel.update_snapshots(window, cx));
+        cx.run_until_parked();
+        {
+            let started = started.lock();
+            let [(label, args, framework)] = started.as_slice() else {
+                panic!("one run was started, got {started:?}");
+            };
+            assert_eq!(label, "Update snapshots: vitest file test");
+            assert_eq!(*framework, TestFramework::JavaScript);
+            assert_eq!(args.last().map(String::as_str), Some("-u"));
+            assert!(args.iter().any(|arg| arg.contains("file snap")));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_show_diff_opens_the_values(cx: &mut TestAppContext) {
+        let (panel, window) = create_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.update(|_, cx| editor::init(cx));
+        panel.update_in(cx, |panel, window, cx| {
+            let results =
+                crate::js_parser::tests::results(include_str!("../fixtures/jest-snapshots.txt"));
+            panel.push_finished_results_for_test(TestFramework::JavaScript, "jest", results, cx);
+            panel.select_node("./a.test.js\0cart\0plain fail", cx);
+            panel.show_diff(window, cx);
+        });
+        cx.run_until_parked();
+        let workspace = panel.read_with(cx, |panel, _| panel.workspace.clone());
+        workspace
+            .update(cx, |workspace, cx| {
+                let item = workspace.active_item(cx).expect("the diff is open");
+                assert_eq!(
+                    item.tab_content_text(0, cx).as_ref(),
+                    "Expected ↔ Actual: plain fail"
+                );
+                let editor = item
+                    .act_as::<Editor>(cx)
+                    .expect("the diff is an editor")
+                    .read(cx);
+                assert_eq!(editor.text(cx).trim(), "1");
+            })
+            .expect("workspace");
+    }
+
+    #[test]
+    fn test_finds_javascript_tests_without_a_reported_place() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            directory.path().join("a.test.js"),
+            "describe('cart', () => {\n  it('adds %i', () => {});\n});\n",
+        )
+        .expect("write test");
+        let path: Vec<String> = ["./a.test.js", "cart", "adds 2"].map(str::to_string).into();
+        assert_eq!(
+            resolve_test_location(
+                TestFramework::JavaScript,
+                Some(directory.path()),
+                &path,
+                None
+            ),
+            Some(ResolvedLocation {
+                path: directory.path().join("a.test.js"),
+                line: 2,
+                col: 1,
+            })
         );
     }
 }
