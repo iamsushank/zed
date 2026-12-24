@@ -41,6 +41,7 @@ impl VsCodeDebugTaskDefinition {
                 timeout: None,
             }),
             config,
+            launched_task: None,
         };
         Ok(definition)
     }
@@ -156,6 +157,7 @@ mod tests {
                     "port": 17,
                 }),
                 tcp_connection: None,
+                launched_task: None,
                 build: None
             }])
         );
@@ -171,6 +173,7 @@ mod tests {
                     adapter: "JavaScript".into(),
                     config: json!({"request": "launch", "type": "node"}),
                     tcp_connection: None,
+                    launched_task: None,
                     build: None,
                 })
                 .collect(),
@@ -263,6 +266,7 @@ mod tests {
                     "processId": expected_placeholder,
                 }),
                 tcp_connection: None,
+                launched_task: None,
                 build: None
             }])
         );

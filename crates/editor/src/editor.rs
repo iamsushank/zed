@@ -4516,6 +4516,8 @@ impl Editor {
             "Set Breakpoint"
         };
 
+        let removed_once_hit = breakpoint.as_ref().map(|bp| bp.1.remove_once_hit);
+
         let git_blame_msg = crate::annotate::annotate_toggle_label(self.show_git_blame_gutter);
 
         let bookmark = self.bookmark_at_row(row, &snapshot, cx);
@@ -4613,6 +4615,28 @@ impl Editor {
                                 .log_err();
                         }
                     })
+                })
+                .when_some(removed_once_hit, |this, removed_once_hit| {
+                    let weak_editor = weak_editor.clone();
+                    let breakpoint = breakpoint.clone();
+                    this.toggleable_entry(
+                        "Remove Once Hit",
+                        removed_once_hit,
+                        IconPosition::Start,
+                        None,
+                        move |_window, cx| {
+                            weak_editor
+                                .update(cx, |this, cx| {
+                                    this.edit_breakpoint_at_anchor(
+                                        anchor,
+                                        breakpoint.as_ref().clone(),
+                                        BreakpointEditAction::ToggleRemoveOnceHit,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        },
+                    )
                 })
                 .entry(
                     set_breakpoint_msg,
@@ -6536,6 +6560,7 @@ impl Editor {
                 state: BreakpointState::Enabled,
                 condition: None,
                 hit_condition: None,
+                remove_once_hit: false,
             });
 
             self.add_edit_breakpoint_block(

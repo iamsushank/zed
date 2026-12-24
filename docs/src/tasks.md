@@ -56,6 +56,17 @@ Zed supports ways to spawn (and rerun) commands using its integrated [terminal](
     // * `current` — save currently active buffer only
     // * `none` — don't save any buffers
     "save": "none"
+    // `.env` files to load into the environment of the command. Later files win, and `env` wins over all of them.
+    // Relative paths start at the project root.
+    // "env_files": [".env"],
+    // The file that the command reads as its standard input.
+    // "input_file": "input.txt",
+    // What to run before the command, in order: another task by its label, or a shell command.
+    // If a step fails, the command is not started.
+    // "before_launch": [
+    //   { "kind": "run", "target": "Build" },
+    //   { "kind": "command", "target": "make generate" }
+    // ],
     // Represents the tags for inline runnable indicators, or spawning multiple tasks at once.
     // "tags": []
   }

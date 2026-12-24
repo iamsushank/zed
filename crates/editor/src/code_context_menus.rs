@@ -3457,6 +3457,7 @@ mod tests {
                     build: None,
                     config: Default::default(),
                     tcp_connection: None,
+                    launched_task: None,
                 }],
                 TaskContext::default(),
             )
@@ -3502,6 +3503,7 @@ mod tests {
             build: None,
             config: Default::default(),
             tcp_connection: None,
+            launched_task: None,
         };
         assert_eq!(
             CodeActionsMenu::row_label(&CodeActionsItem::DebugScenario(scenario.clone()), true),

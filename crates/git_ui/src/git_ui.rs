@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use commit_modal::CommitModal;
-use editor::{Editor, actions::DiffClipboardWithSelectionData};
+use editor::Editor;
 
 use workspace::{Toast, notifications::NotificationId};
 
@@ -35,7 +35,6 @@ use crate::{
     commit_view::CommitView,
     git_panel::{GitPanel, GitStatusEntry, RemoteOperationKind},
     solo_diff_view::SoloDiffView,
-    text_diff_view::TextDiffView,
 };
 
 pub mod branch_diff;
@@ -45,6 +44,7 @@ mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
+mod compare;
 mod conflict_view;
 mod diff_multibuffer;
 pub mod git_graph;
@@ -67,7 +67,6 @@ mod shelf_ui;
 pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
-pub mod text_diff_view;
 pub mod unstaged_diff;
 
 pub use blame_ui::GitBlameStatus;
@@ -353,13 +352,7 @@ pub fn init(cx: &mut App) {
             copy_branch_name(workspace, cx);
         });
         workspace.register_action(show_ref_picker);
-        workspace.register_action(
-            |workspace, action: &DiffClipboardWithSelectionData, window, cx| {
-                if let Some(task) = TextDiffView::open(action, workspace, window, cx) {
-                    task.detach();
-                };
-            },
-        );
+        workspace.register_action(compare::compare_with_clipboard);
     })
     .detach();
 }

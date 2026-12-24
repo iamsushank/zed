@@ -2,6 +2,7 @@
 
 mod adapter_schema;
 mod debug_format;
+pub mod env_file;
 mod serde_helpers;
 mod task_template;
 mod vscode_debug_format;
@@ -22,8 +23,9 @@ pub use debug_format::{
     Request, TcpArgumentsTemplate, ZedDebugConfig,
 };
 pub use task_template::{
-    DebugArgsRequest, HideStrategy, RevealStrategy, SaveStrategy, TaskHook, TaskTemplate,
-    TaskTemplates, substitute_variables_in_map, substitute_variables_in_str,
+    BeforeLaunchTask, DebugArgsRequest, HideStrategy, LaunchPreparation, RevealStrategy,
+    SaveStrategy, TaskHook, TaskTemplate, TaskTemplates, substitute_variables_in_map,
+    substitute_variables_in_str,
 };
 pub use util::shell::{Shell, ShellKind};
 pub use util::shell_builder::ShellBuilder;
@@ -76,6 +78,8 @@ pub struct SpawnInTerminal {
     pub show_rerun: bool,
     /// Which edited buffers to save before running the task.
     pub save: SaveStrategy,
+    /// The file that the command reads instead of the terminal.
+    pub input_file: Option<PathBuf>,
 }
 
 impl SpawnInTerminal {
@@ -126,12 +130,35 @@ pub struct ResolvedTask {
     /// Further actions that need to take place after the resolved task is spawned,
     /// with all task variables resolved.
     pub resolved: SpawnInTerminal,
+    /// What has to happen before the task is spawned.
+    pub preparation: Option<Box<LaunchPreparation>>,
+    /// The part of the environment that came from `.env` files.
+    pub env_from_files: HashMap<String, String>,
 }
 
 impl ResolvedTask {
     /// A task template before the resolution.
     pub fn original_task(&self) -> &TaskTemplate {
         &self.original_task
+    }
+
+    /// Adds the variables of `.env` files, given by their texts. What the task itself sets wins.
+    pub fn add_env_files(&mut self, texts: &[String]) {
+        let variables = env_file::merge(texts, &|name| {
+            self.resolved
+                .env
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        });
+        for (name, value) in variables {
+            if !self.original_task.env.contains_key(&name)
+                && !name.starts_with(ZED_VARIABLE_NAME_PREFIX)
+            {
+                self.resolved.env.insert(name.clone(), value.clone());
+                self.env_from_files.insert(name, value);
+            }
+        }
     }
 
     /// Variables that were substituted during the task template resolution.

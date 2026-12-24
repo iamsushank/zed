@@ -68,6 +68,7 @@ impl DebugAdapter for GdbDebugAdapter {
             build: None,
             config: serde_json::Value::Object(obj),
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

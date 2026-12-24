@@ -403,6 +403,7 @@ impl Inventory {
                             .create_scenario(task.original_task(), task.display_label(), &adapter)
                             .await
                         {
+                            let scenario = scenario.launched_from(task.original_task());
                             scenarios.push((kind, scenario));
                             break;
                         }

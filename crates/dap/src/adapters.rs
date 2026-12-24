@@ -169,6 +169,7 @@ impl DebugTaskDefinition {
             adapter: self.adapter.clone().into(),
             build: None,
             tcp_connection: self.tcp_connection.clone(),
+            launched_task: None,
             config: self.config.clone(),
         }
     }
@@ -457,6 +458,7 @@ impl DebugAdapter for FakeAdapter {
             build: None,
             config,
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

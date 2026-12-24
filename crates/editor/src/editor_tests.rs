@@ -38422,6 +38422,7 @@ fn assert_breakpoint(
                         state: breakpoint.state,
                         condition: breakpoint.condition.clone(),
                         hit_condition: breakpoint.hit_condition.clone(),
+                        remove_once_hit: breakpoint.remove_once_hit,
                     },
                 )
             })

@@ -78,6 +78,36 @@ pub struct TaskTemplate {
     /// Hooks that this task runs when emitted.
     #[serde(default)]
     pub hooks: HashSet<TaskHook>,
+    /// `.env` files to load into the environment of the command, in order: later files win, and `env` wins over
+    /// all of them. Relative paths start at the project root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_files: Vec<String>,
+    /// The file that the command reads as its standard input. A relative path starts at the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_file: Option<String>,
+    /// What to run before the command, in order. If a step fails, the command is not started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_launch: Vec<BeforeLaunchTask>,
+}
+
+/// A step that runs before a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "target", rename_all = "snake_case")]
+pub enum BeforeLaunchTask {
+    /// Runs another task, given by its label, until it ends.
+    Run(String),
+    /// Runs a shell command line.
+    Command(String),
+}
+
+/// What has to happen before the command of a task starts, with the paths resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchPreparation {
+    pub env_files: Vec<String>,
+    pub input_file: Option<String>,
+    pub before_launch: Vec<BeforeLaunchTask>,
+    /// The context of the task, in which the steps before it run too.
+    pub task_context: TaskContext,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Clone, Debug)]
@@ -248,6 +278,7 @@ impl TaskTemplate {
             .log_err()?;
         let id = TaskId(format!("{id_base}_{task_hash}_{variables_hash}"));
 
+        let task_variables_for_paths = task_variables.clone();
         let env = {
             // Start with the project environment as the base.
             let mut env = cx.project_env.clone();
@@ -268,8 +299,37 @@ impl TaskTemplate {
             env
         };
 
+        let preparation = if self.needs_preparation() {
+            let mut substitute = |path: &String| {
+                substitute_all_template_variables_in_str(
+                    path,
+                    &task_variables_for_paths,
+                    &variable_names,
+                    &mut substituted_variables,
+                )
+            };
+            let input_file = match &self.input_file {
+                Some(path) => Some(substitute(path)?),
+                None => None,
+            };
+            Some(Box::new(LaunchPreparation {
+                env_files: self
+                    .env_files
+                    .iter()
+                    .map(&mut substitute)
+                    .collect::<Option<_>>()?,
+                input_file,
+                before_launch: self.before_launch.clone(),
+                task_context: cx.clone(),
+            }))
+        } else {
+            None
+        };
+
         Some(ResolvedTask {
             id: id.clone(),
+            preparation,
+            env_from_files: HashMap::default(),
             substituted_variables,
             original_task: self.clone(),
             resolved_label: full_label.clone(),
@@ -299,8 +359,14 @@ impl TaskTemplate {
                 show_command: self.show_command,
                 show_rerun: true,
                 save: self.save,
+                input_file: None,
             },
         })
+    }
+
+    /// Whether something has to happen before the command can start.
+    pub fn needs_preparation(&self) -> bool {
+        !self.env_files.is_empty() || self.input_file.is_some() || !self.before_launch.is_empty()
     }
 
     /// Validates that all `$ZED_*` variables used in this template are known
@@ -325,6 +391,10 @@ impl TaskTemplate {
 
         if let Some(cwd) = &self.cwd {
             Self::collect_unknown_variables(cwd, &mut variables);
+        }
+
+        for path in self.env_files.iter().chain(&self.input_file) {
+            Self::collect_unknown_variables(path, &mut variables);
         }
 
         variables.into_iter().collect()
@@ -556,6 +626,58 @@ mod tests {
                 "should not resolve task with blank label and/or command: {task_with_blank_property:?}"
             );
         }
+    }
+
+    #[test]
+    fn preparation_is_optional_in_task_files() {
+        let old = serde_json::json!({ "label": "App", "command": "app" });
+        let template: TaskTemplate = serde_json::from_value(old).unwrap();
+        assert!(!template.needs_preparation());
+        let written = serde_json::to_value(&template).unwrap();
+        for field in ["env_files", "input_file", "before_launch"] {
+            assert_eq!(written.get(field), None, "{field}");
+        }
+        let resolved = template
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap();
+        assert_eq!(resolved.preparation, None);
+
+        let new = serde_json::json!({
+            "label": "App",
+            "command": "app",
+            "env_files": ["$ZED_WORKTREE_ROOT/.env"],
+            "input_file": "in.txt",
+            "before_launch": [
+                { "kind": "run", "target": "Build" },
+                { "kind": "command", "target": "make" }
+            ]
+        });
+        let template: TaskTemplate = serde_json::from_value(new.clone()).unwrap();
+        let written = serde_json::to_value(&template).unwrap();
+        for field in ["env_files", "input_file", "before_launch"] {
+            assert_eq!(written[field], new[field], "{field}");
+        }
+        let context = TaskContext {
+            task_variables: TaskVariables::from_iter([(
+                VariableName::WorktreeRoot,
+                "/project".into(),
+            )]),
+            ..Default::default()
+        };
+        let preparation = template
+            .resolve_task(TEST_ID_BASE, &context)
+            .unwrap()
+            .preparation
+            .unwrap();
+        assert_eq!(preparation.env_files, ["/project/.env"]);
+        assert_eq!(preparation.input_file.as_deref(), Some("in.txt"));
+        assert_eq!(
+            preparation.before_launch,
+            [
+                BeforeLaunchTask::Run("Build".into()),
+                BeforeLaunchTask::Command("make".into())
+            ]
+        );
     }
 
     #[test]

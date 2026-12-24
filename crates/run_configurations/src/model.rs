@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use collections::HashMap;
-use task::{DebugScenario, TaskTemplate};
+use task::{BeforeLaunchTask, DebugScenario, TaskTemplate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RunConfigurationType {
@@ -457,6 +457,9 @@ pub struct RunConfiguration {
     pub kind: RunConfigurationKind,
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
+    pub env_files: Vec<String>,
+    pub input_file: Option<String>,
+    pub before_launch: Vec<BeforeLaunchTask>,
     pub allow_concurrent_runs: bool,
     pub scope: ConfigurationScope,
     pub source_path: Option<PathBuf>,
@@ -472,6 +475,9 @@ impl RunConfiguration {
             kind: config_type.default_kind(),
             cwd: None,
             env: Vec::new(),
+            env_files: Vec::new(),
+            input_file: None,
+            before_launch: Vec::new(),
             allow_concurrent_runs: false,
             scope: ConfigurationScope::Project,
             source_path: None,
@@ -501,6 +507,9 @@ impl RunConfiguration {
             kind,
             cwd: template.cwd.clone(),
             env,
+            env_files: template.env_files.clone(),
+            input_file: template.input_file.clone(),
+            before_launch: template.before_launch.clone(),
             allow_concurrent_runs: template.allow_concurrent_runs,
             scope,
             source_path,
@@ -532,6 +541,9 @@ impl RunConfiguration {
             }),
             cwd,
             env: Vec::new(),
+            env_files: Vec::new(),
+            input_file: None,
+            before_launch: Vec::new(),
             allow_concurrent_runs: false,
             scope,
             source_path,
@@ -568,6 +580,9 @@ impl RunConfiguration {
         template.args = args;
         template.cwd = cwd;
         template.env = env;
+        template.env_files = self.env_files.clone();
+        template.input_file = self.input_file.clone();
+        template.before_launch = self.before_launch.clone();
         template.allow_concurrent_runs = self.allow_concurrent_runs;
         Some(template)
     }
@@ -581,6 +596,7 @@ pub enum ValidationField {
     Script,
     Subcommand,
     EnvKey(usize),
+    BeforeLaunch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,10 +709,23 @@ pub fn validate_configuration(
         }
     }
 
+    if config
+        .before_launch
+        .iter()
+        .any(|step| matches!(step, BeforeLaunchTask::Command(command) if command.trim().is_empty()))
+    {
+        errors.push(ValidationError::new(
+            ValidationField::BeforeLaunch,
+            "The shell command to run before launch is required",
+        ));
+    }
+
     errors
 }
 
-pub fn validate_configurations(configs: &[RunConfiguration]) -> HashMap<usize, Vec<ValidationError>> {
+pub fn validate_configurations(
+    configs: &[RunConfiguration],
+) -> HashMap<usize, Vec<ValidationError>> {
     let mut all_errors = HashMap::default();
     for config in configs {
         let errors = validate_configuration(config, configs);
@@ -1027,6 +1056,9 @@ mod tests {
         tpl.allow_concurrent_runs = true;
         tpl.env.insert("CGO_ENABLED".to_string(), "1".to_string());
         tpl.env.insert("GOENV".to_string(), "off".to_string());
+        tpl.env_files = vec![".env".to_string()];
+        tpl.input_file = Some("input.txt".to_string());
+        tpl.before_launch = vec![BeforeLaunchTask::Run("Build".to_string())];
 
         let config = RunConfiguration::from_template(
             1,
@@ -1113,13 +1145,8 @@ mod tests {
     #[test]
     fn round_trip_go_test_equals_pattern() {
         let tpl = template("go", &["test", "-run=TestBar", "./..."]);
-        let config = RunConfiguration::from_template(
-            1,
-            tpl,
-            ConfigurationScope::Project,
-            None,
-            None,
-        );
+        let config =
+            RunConfiguration::from_template(1, tpl, ConfigurationScope::Project, None, None);
         assert_eq!(
             config.kind,
             RunConfigurationKind::GoTest(GoTestConfig {

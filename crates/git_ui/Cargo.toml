@@ -74,7 +74,6 @@ ui_input.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 util.workspace = true
-watch.workspace = true
 workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true

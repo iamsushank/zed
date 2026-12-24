@@ -7,8 +7,8 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use task::{
-    DebugRequest, DebugScenario, LaunchRequest, SharedTaskContext, TaskContext, VariableName,
-    ZedDebugConfig,
+    BeforeLaunchTask, DebugRequest, DebugScenario, LaunchRequest, SharedTaskContext, TaskContext,
+    TaskTemplate, VariableName, ZedDebugConfig,
 };
 use text::Point;
 use util::path;
@@ -143,6 +143,7 @@ async fn test_debug_session_substitutes_variables_and_relativizes_paths(
                 "otherField": input_path
             }),
             tcp_connection: None,
+            launched_task: None,
         };
 
         workspace
@@ -445,4 +446,89 @@ async fn test_dap_adapter_config_conversion_and_validation(cx: &mut TestAppConte
         "The following expected adapters were not found in the registry: {:?}",
         expected_adapters
     );
+}
+
+#[gpui::test]
+async fn test_debugging_a_configuration_prepares_its_launch(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ ".env": "TOKEN=$ZED_WORKTREE_ROOT\nLEVEL=file\n", "in.txt": "" }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+    let launched = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _subscription = project::debugger::test::intercept_debug_sessions(cx, {
+        let launched = launched.clone();
+        move |client| {
+            let launched = launched.clone();
+            client.on_request::<dap::requests::Launch, _>(move |_, args| {
+                launched.lock().unwrap().push(args.raw);
+                Ok(())
+            });
+        }
+    });
+    let start = |template: TaskTemplate, cx: &mut VisualTestContext| {
+        let scenario = DebugScenario {
+            adapter: "fake-adapter".into(),
+            label: "App".into(),
+            build: None,
+            config: json!({ "request": "launch", "env": { "KEPT": "yes" } }),
+            tcp_connection: None,
+            launched_task: None,
+        }
+        .launched_from(&template);
+        workspace
+            .update(cx, |multi, window, cx| {
+                multi.workspace().update(cx, |workspace, cx| {
+                    workspace.start_debug_session(
+                        scenario,
+                        SharedTaskContext::default(),
+                        None,
+                        None,
+                        window,
+                        cx,
+                    );
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+
+    let template = TaskTemplate {
+        label: "App".into(),
+        command: "app".into(),
+        env_files: vec![".env".into()],
+        ..Default::default()
+    };
+    start(template.clone(), cx);
+    let env = launched.lock().unwrap().pop().unwrap()["env"].take();
+    assert_eq!(env["KEPT"], "yes");
+    assert_eq!(env["LEVEL"], "file");
+    assert!(launched.lock().unwrap().is_empty());
+
+    // Nothing starts when a part of the preparation is not possible.
+    start(
+        TaskTemplate {
+            input_file: Some("in.txt".into()),
+            ..template.clone()
+        },
+        cx,
+    );
+    start(
+        TaskTemplate {
+            before_launch: vec![BeforeLaunchTask::Run("Gone".into())],
+            ..template
+        },
+        cx,
+    );
+    assert!(launched.lock().unwrap().is_empty());
 }

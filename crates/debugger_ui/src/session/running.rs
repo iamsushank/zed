@@ -49,8 +49,8 @@ use serde_json::Value;
 use settings::Settings;
 use stack_frame_list::StackFrameList;
 use task::{
-    BuildTaskDefinition, DebugScenario, SharedTaskContext, Shell, ShellBuilder, SpawnInTerminal,
-    TaskContext, ZedDebugConfig, substitute_variables_in_str,
+    BuildTaskDefinition, DebugScenario, ResolvedTask, SharedTaskContext, Shell, ShellBuilder,
+    SpawnInTerminal, TaskContext, ZedDebugConfig, substitute_variables_in_str,
 };
 use terminal_view::TerminalView;
 use ui::{
@@ -174,9 +174,7 @@ impl Render for RunningState {
 
         let pane = if !show_split {
             self.pane_containing(self.content_tab, cx)
-                .map(|pane| {
-                    pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element())
-                })
+                .map(|pane| pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element()))
                 .unwrap_or_else(|| div().into_any_element())
         } else if let Some(zoomed_pane) = zoomed_pane {
             zoomed_pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element())
@@ -832,6 +830,30 @@ impl RunningState {
         }
     }
 
+    /// Comes after the substitution of variables, which must not change values from `.env` files.
+    fn add_launch_to_config(task: ResolvedTask, config: &mut serde_json::Value) {
+        let Some(config) = config.as_object_mut() else {
+            return;
+        };
+        if !task.env_from_files.is_empty() {
+            let env = config.entry("env").or_insert(Value::Null);
+            if !env.is_object() {
+                *env = Value::Object(Default::default());
+            }
+            if let Some(env) = env.as_object_mut() {
+                for (name, value) in task.env_from_files {
+                    env.insert(name, Value::String(value));
+                }
+            }
+        }
+        if let Some(path) = task.resolved.input_file {
+            config.insert(
+                "stdio".into(),
+                serde_json::json!([path.to_string_lossy(), null, null]),
+            );
+        }
+    }
+
     pub(crate) fn contains_substring(config: &serde_json::Value, substring: &str) -> bool {
         match config {
             serde_json::Value::Object(obj) => obj
@@ -1189,9 +1211,27 @@ impl RunningState {
                 build,
                 mut config,
                 tcp_connection,
+                launched_task,
             } = scenario;
             Self::relativize_paths(None, &mut config, &task_context);
             Self::substitute_variables_in_config(&mut config, &task_context);
+
+            let launched_task = match launched_task {
+                Some(template) => {
+                    let task = template
+                        .resolve_task("debug-launch", &task_context)
+                        .context("Could not resolve task variables within a debug scenario")?;
+                    if template.input_file.is_some() {
+                        anyhow::ensure!(
+                            adapter.as_ref() == "CodeLLDB",
+                            "{adapter} cannot redirect the input of a program. Remove the redirected input to debug '{label}'"
+                        );
+                    }
+                    Workspace::save_for_task(&weak_workspace, task.resolved.save, cx).await;
+                    Some(Workspace::prepare_task_launch(&weak_workspace, task, cx).await?)
+                }
+                None => None,
+            };
 
             if Self::contains_substring(&config, PROCESS_ID_PLACEHOLDER.as_str()) || label.as_ref().contains(PROCESS_ID_PLACEHOLDER.as_str()) {
                 let (tx, rx) = futures::channel::oneshot::channel::<Option<i32>>();
@@ -1256,6 +1296,13 @@ impl RunningState {
                     anyhow::bail!("Could not resolve task variables within a debug scenario");
                 };
 
+                if let Some(launched_task) = &launched_task {
+                    task.preparation = None;
+                    task.resolved.env.extend(launched_task.env_from_files.clone());
+                } else {
+                    task = Workspace::prepare_task_launch(&weak_workspace, task, cx).await?;
+                }
+
                 let locator_name = if let Some(locator_name) = locator_name {
                     extra_config = config.clone();
                     debug_assert!(!config_is_valid);
@@ -1293,7 +1340,10 @@ impl RunningState {
                     task.resolved.shell = Shell::Program(remote_shell);
                 }
 
-                let builder = ShellBuilder::new(&task.resolved.shell, is_windows);
+                let mut builder = ShellBuilder::new(&task.resolved.shell, is_windows);
+                if let Some(input_file) = &task.resolved.input_file {
+                    builder = builder.redirect_stdin_from_file(&input_file.to_string_lossy());
+                }
                 let command_label = builder.command_label(task.resolved.command.as_deref().unwrap_or(""));
                 let (command, args) =
                     builder.build(task.resolved.command.clone(), &task.resolved.args);
@@ -1384,6 +1434,10 @@ impl RunningState {
                 anyhow::bail!("Zed cannot determine how to run this debug scenario. `build` field was not provided and Debug Adapter won't accept provided configuration because: {e}");
             };
 
+            if let Some(launched_task) = launched_task {
+                Self::add_launch_to_config(launched_task, &mut config);
+            }
+
             Ok(DebugTaskDefinition {
                 label,
                 adapter: DebugAdapterName(adapter),
@@ -1471,6 +1525,7 @@ impl RunningState {
             show_command: false,
             show_rerun: false,
             save: task::SaveStrategy::default(),
+            input_file: None,
         };
 
         let workspace = self.workspace.clone();

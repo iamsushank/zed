@@ -1,6 +1,6 @@
 use crate::{
     format_size, format_time, message_of,
-    selection_history::{block_history, block_of},
+    selection_history::{block_history, block_of, lines_before},
     show_error, show_message,
 };
 use anyhow::{Context as _, Result};
@@ -14,7 +14,7 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, Window, canvas, px, relative, uniform_list,
 };
 use language::{Buffer, BufferEvent, Capability};
-use local_history::{ContentId, HistoryEntry, LocalHistory};
+use local_history::{ContentId, HistoryEntry, LocalHistory, Recorded};
 use project::{Project, ProjectItem, ProjectPath};
 use std::{
     any::TypeId,
@@ -76,6 +76,25 @@ impl Selection {
             self.active = index;
         }
         self.anchor = self.active;
+    }
+
+    /// Keeps the same entries selected in a new list.
+    fn follow(&mut self, old: &[HistoryEntry], new: &[HistoryEntry]) {
+        let position = |index: usize| {
+            let entry = old.get(index)?;
+            new.iter().position(|other| other == entry)
+        };
+        let last = new.len().saturating_sub(1);
+        self.others = self
+            .others
+            .iter()
+            .filter_map(|index| position(*index))
+            .collect();
+        self.active = position(self.active)
+            .or_else(|| self.others.pop_last())
+            .unwrap_or(self.active.min(last));
+        self.others.remove(&self.active);
+        self.anchor = position(self.anchor).unwrap_or(self.active);
     }
 
     fn rows(&self) -> BTreeSet<usize> {
@@ -169,6 +188,10 @@ pub struct LocalHistoryView {
     list_scroll: UniformListScrollHandle,
     list_fraction: f32,
     bounds: Bounds<Pixels>,
+    is_loading: bool,
+    /// There are entries that the list does not show yet.
+    is_stale: bool,
+    _recorded: Subscription,
     load_task: Task<()>,
     detail_task: Task<()>,
     restore_task: Task<()>,
@@ -193,6 +216,7 @@ impl LocalHistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let recorded = cx.subscribe(&history, Self::on_recorded);
         let mut this = Self {
             history,
             project,
@@ -213,6 +237,9 @@ impl LocalHistoryView {
             list_scroll: UniformListScrollHandle::new(),
             list_fraction: 0.28,
             bounds: Bounds::default(),
+            is_loading: false,
+            is_stale: false,
+            _recorded: recorded,
             load_task: Task::ready(()),
             detail_task: Task::ready(()),
             restore_task: Task::ready(()),
@@ -230,21 +257,66 @@ impl LocalHistoryView {
         self.selected_lines = selected_lines;
     }
 
+    fn on_recorded(
+        &mut self,
+        _: Entity<LocalHistory>,
+        recorded: &Recorded,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.path.path.as_unix_str();
+        let is_shown = |recorded: &Arc<str>| {
+            recorded
+                .strip_prefix(path)
+                .is_some_and(|rest| path.is_empty() || rest.is_empty() || rest.starts_with('/'))
+        };
+        if recorded.folder == self.root
+            && (recorded.has_label || recorded.paths.iter().any(is_shown))
+        {
+            self.is_stale = true;
+            // The list is read when the tab is drawn, so that a hidden one costs nothing.
+            cx.notify();
+        }
+    }
+
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (store, flushed) = self
-            .history
-            .read_with(cx, |history, _| (history.store().clone(), history.flush()));
+        self.load(false, window, cx);
+        cx.notify();
+    }
+
+    /// `is_update` keeps the selected entries and the scroll position.
+    fn load(&mut self, is_update: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_loading = true;
+        self.is_stale = false;
+        let store = self.history.read(cx).store().clone();
+        // Flushing would record files earlier than their rate limit allows, which would cause the
+        // next update.
+        let flushed = (!is_update).then(|| self.history.read(cx).flush());
         let root = self.root.clone();
         let path: Arc<str> = self.path.path.as_unix_str().into();
-        let selected_lines = self.selected_lines.clone();
+        let mut selected_lines = self.selected_lines.clone();
         let fs = self.project.read(cx).fs().clone();
         let loaded = cx.background_spawn(async move {
-            flushed.await;
+            if let Some(flushed) = flushed {
+                flushed.await;
+            }
             let mut entries = store.list(&root, &path)?;
             let mut blocks = Vec::new();
-            if let Some(selected) = selected_lines {
+            if let Some(selected) = &mut selected_lines {
                 entries.retain(|entry| !entry.is_label());
-                let revisions = block_history(&selected.text, selected.lines, entries, |entry| {
+                if is_update
+                    && let Some(newest) = entries.first()
+                    && let Some(content) = newest.content_id()
+                {
+                    let text = String::from_utf8(store.content(&root, content)?)?;
+                    if let Some(lines) = lines_before(&text, &selected.text, &selected.lines) {
+                        *selected = SelectedLines {
+                            lines,
+                            text: text.into(),
+                        };
+                    }
+                }
+                let lines = selected.lines.clone();
+                let revisions = block_history(&selected.text, lines, entries, |entry| {
                     let content = entry.content_id().context("a label has no content")?;
                     Ok(String::from_utf8(store.content(&root, content)?)?)
                 })?;
@@ -263,16 +335,24 @@ impl LocalHistoryView {
                 .into_iter()
                 .filter(|path| !fs.path_exists(&root.join(path.as_ref())))
                 .collect();
-            anyhow::Ok((entries, blocks, deleted, is_folder))
+            anyhow::Ok((entries, blocks, deleted, is_folder, selected_lines))
         });
         self.load_task = cx.spawn_in(window, async move |this, cx| {
             let loaded = loaded.await;
             this.update_in(cx, |this, window, cx| {
+                this.is_loading = false;
+                let shown = is_update.then(|| this.shown_detail());
                 match loaded {
-                    Ok((entries, blocks, deleted, is_folder)) => {
+                    Ok((entries, blocks, deleted, is_folder, selected_lines)) => {
                         this.state = State::Loaded;
-                        this.selection
-                            .select(this.selection.active.min(entries.len().saturating_sub(1)));
+                        if is_update {
+                            this.keep_scroll_position(&entries);
+                            this.selection.follow(&this.entries, &entries);
+                            this.selected_lines = selected_lines;
+                        } else {
+                            this.selection
+                                .select(this.selection.active.min(entries.len().saturating_sub(1)));
+                        }
                         this.entries = entries;
                         this.blocks = blocks;
                         this.deleted = deleted;
@@ -284,11 +364,58 @@ impl LocalHistoryView {
                         this.blocks.clear();
                     }
                 }
-                this.show_detail(window, cx);
+                if shown.is_none_or(|shown| shown != this.shown_detail()) {
+                    this.show_detail(window, cx);
+                }
+                cx.notify();
             })
             .log_err();
         });
-        cx.notify();
+    }
+
+    /// What the detail depends on, which would lose its scroll position if it was shown again.
+    fn shown_detail(&self) -> impl PartialEq + use<> {
+        let entries = self
+            .selection
+            .rows()
+            .into_iter()
+            .filter_map(|index| self.entries.get(index).cloned())
+            .collect::<Vec<_>>();
+        let is_deleted = self
+            .active_entry()
+            .is_some_and(|entry| self.deleted.contains(&entry.path));
+        let blocks = self.selected_lines.as_ref().map(|selected| {
+            (
+                self.blocks.get(self.selection.active).cloned(),
+                block_of(&selected.text, &selected.lines),
+            )
+        });
+        (entries, is_deleted, self.is_folder, blocks)
+    }
+
+    /// Keeps the same rows in view if the list is not at its top.
+    fn keep_scroll_position(&self, entries: &[HistoryEntry]) {
+        let state = self.list_scroll.0.borrow();
+        let offset = state.base_handle.offset();
+        let Some(size) = state.last_item_size.filter(|_| offset.y < px(0.)) else {
+            return;
+        };
+        let row_height = size.contents.height / self.entries.len().max(1) as f32;
+        if row_height <= px(0.) {
+            return;
+        }
+        let first_visible = (-offset.y / row_height) as usize;
+        let Some(position) = self
+            .entries
+            .get(first_visible)
+            .and_then(|entry| entries.iter().position(|other| other == entry))
+        else {
+            return;
+        };
+        let moved = row_height * (position as f32 - first_visible as f32);
+        state
+            .base_handle
+            .set_offset(gpui::point(offset.x, offset.y - moved));
     }
 
     fn active_entry(&self) -> Option<&HistoryEntry> {
@@ -628,11 +755,14 @@ impl LocalHistoryView {
             &["Revert", "Cancel"],
             cx,
         );
+        // The list may change while the question is open, but a file that appears meanwhile must
+        // not be overwritten.
+        let deleted = self.deleted.clone();
         self.restore_task = cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
             }
-            let result = Self::restore_all(&this, &revisions, cx).await;
+            let result = Self::restore_all(&this, &revisions, &deleted, cx).await;
             this.update_in(cx, |this, window, cx| {
                 this.workspace
                     .update(cx, |workspace, cx| match (&result, revisions.as_slice()) {
@@ -660,12 +790,13 @@ impl LocalHistoryView {
     async fn restore_all(
         this: &WeakEntity<Self>,
         revisions: &[HistoryEntry],
+        deleted: &HashSet<Arc<str>>,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
         for revision in revisions {
             let content = revision.content_id().context("a label has no content")?;
             let restored = this.update(cx, |this, cx| {
-                let deleted = this.deleted.contains(&revision.path);
+                let deleted = deleted.contains(&revision.path);
                 let project = this.project.clone();
                 let root = this.root.clone();
                 this.history.update(cx, |history, cx| {
@@ -920,7 +1051,10 @@ impl Focusable for LocalHistoryView {
 }
 
 impl Render for LocalHistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_stale && !self.is_loading {
+            self.load(true, window, cx);
+        }
         let is_stacked = self.is_stacked();
         let border = cx.theme().colors().border;
         let this = cx.weak_entity();

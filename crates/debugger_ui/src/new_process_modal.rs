@@ -1370,7 +1370,7 @@ impl PickerDelegate for DebugDelegate {
                                 .create_scenario(&task, &task.label, &adapter)
                                 .await
                         {
-                            return Some(scenario);
+                            return Some(scenario.launched_from(&task));
                         }
                     }
                     None

@@ -54,7 +54,7 @@ actions!(
         Add,
         /// Opens a new agent thread with the branch diff for review.
         ReviewDiff,
-        /// Compare with a specific branch
+        /// Compares the current file, or the project when no single file is open, with a branch
         CompareWithBranch,
     ]
 );

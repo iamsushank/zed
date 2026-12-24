@@ -1374,7 +1374,10 @@ pub fn prepare_task_for_spawn(
     shell: &Shell,
     is_windows: bool,
 ) -> SpawnInTerminal {
-    let builder = ShellBuilder::new(shell, is_windows);
+    let mut builder = ShellBuilder::new(shell, is_windows);
+    if let Some(input_file) = &task.input_file {
+        builder = builder.redirect_stdin_from_file(&input_file.to_string_lossy());
+    }
     let command_label = builder.command_label(task.command.as_deref().unwrap_or(""));
     let (command, args) = builder.build_no_quote(task.command.clone(), &task.args);
 
@@ -2009,6 +2012,19 @@ mod tests {
             item_count, 5,
             "Terminal panel should bypass max_tabs limit and have all 5 terminals"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_prepare_task_with_redirected_input() {
+        let input = SpawnInTerminal {
+            command: Some("cat".into()),
+            input_file: Some("/a b/in.txt".into()),
+            ..SpawnInTerminal::default()
+        };
+        let shell = Shell::Program("zsh".into());
+        let result = prepare_task_for_spawn(&input, &shell, false);
+        assert_eq!(result.args, ["-i", "-c", "exec <'/a b/in.txt'\ncat"]);
     }
 
     #[cfg(unix)]

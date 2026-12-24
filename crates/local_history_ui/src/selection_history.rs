@@ -52,7 +52,7 @@ pub(crate) fn block_history(
 
 /// Where `lines` of `newer` were in `older`, or `None` if they were all added later. A change at
 /// either end counts as a whole.
-fn lines_before(
+pub(crate) fn lines_before(
     older: &str,
     newer: &str,
     lines: &RangeInclusive<usize>,

@@ -297,6 +297,7 @@ impl DebugAdapter for JsDebugAdapter {
             build: None,
             config: args,
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

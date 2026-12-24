@@ -6,18 +6,18 @@ use editor::{Editor, EditorElement, EditorStyle};
 use fs::Fs;
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, FontStyle, FontWeight, Global, IntoElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, SharedString, Styled, Subscription, Task, TextStyle, WeakEntity, Window, actions,
-    div, px, relative,
+    Focusable, FontStyle, FontWeight, Global, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Render, ScrollHandle, SharedString, Styled, Subscription, Task, TextStyle,
+    WeakEntity, Window, actions, div, px, relative,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::Project;
-use task::TaskTemplate;
+use task::{BeforeLaunchTask, TaskTemplate};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, ElevationIndex, Icon,
-    IconButton, IconName, IconSize, ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple,
-    Tooltip, h_flex, prelude::*, v_flex,
+    Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, ContextMenu, ElevationIndex,
+    Icon, IconButton, IconName, IconSize, PopoverMenu, ToggleButtonGroup, ToggleButtonGroupStyle,
+    ToggleButtonSimple, Tooltip, h_flex, prelude::*, v_flex,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
@@ -167,7 +167,27 @@ struct FormEditors {
     generic_args: Entity<InputField>,
     // Shared env table (shown inside EnvDialog)
     env_rows: Vec<EnvRowEditors>,
+    env_files: Entity<InputField>,
+    input_file: Entity<InputField>,
+    /// One for each step before the launch that is a shell command.
+    before_launch_commands: HashMap<usize, (Entity<InputField>, Subscription)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A row of the form that is hidden until it has a value or is chosen under "Modify options".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FormOption {
+    InputFile,
+    EnvFiles,
+}
+
+impl FormOption {
+    fn label(self) -> &'static str {
+        match self {
+            Self::InputFile => "Redirect input",
+            Self::EnvFiles => "Paths to \".env\" files",
+        }
+    }
 }
 
 struct AddPopupState {
@@ -277,6 +297,9 @@ pub struct EditConfigurationsDialog {
     add_popup: Option<AddPopupState>,
     modify_menu_open: bool,
     before_launch_expanded: bool,
+    shown_options: HashSet<FormOption>,
+    /// The names by which steps before a launch know configurations that are in no file yet.
+    names_of_new: HashMap<usize, String>,
     env_dialog_open: bool,
     env_selected_row: Option<usize>,
     system_env: Option<Vec<(String, String)>>,
@@ -386,6 +409,8 @@ impl EditConfigurationsDialog {
             add_popup: None,
             modify_menu_open: false,
             before_launch_expanded: false,
+            shown_options: HashSet::default(),
+            names_of_new: HashMap::default(),
             env_dialog_open: false,
             env_selected_row: None,
             system_env: None,
@@ -689,6 +714,205 @@ impl EditConfigurationsDialog {
         }
     }
 
+    fn shows_option(&self, option: FormOption) -> bool {
+        self.shown_options.contains(&option)
+            || self.selected_config().is_some_and(|config| match option {
+                FormOption::InputFile => config.input_file.is_some(),
+                FormOption::EnvFiles => !config.env_files.is_empty(),
+            })
+    }
+
+    fn toggle_option(&mut self, option: FormOption, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.form_editors.as_ref().map(|editors| match option {
+            FormOption::InputFile => editors.input_file.clone(),
+            FormOption::EnvFiles => editors.env_files.clone(),
+        });
+        let Some(editor) = editor else {
+            return;
+        };
+        if self.shows_option(option) {
+            self.shown_options.remove(&option);
+            if let Some(config) = self.selected_config_mut() {
+                match option {
+                    FormOption::InputFile => config.input_file = None,
+                    FormOption::EnvFiles => config.env_files.clear(),
+                }
+            }
+            editor.update(cx, |field, cx| field.set_text("", window, cx));
+        } else {
+            self.shown_options.insert(option);
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        self.modify_menu_open = false;
+        cx.notify();
+    }
+
+    fn browse_for_option(
+        &mut self,
+        option: FormOption,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: option == FormOption::EnvFiles,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = paths.await?? else {
+                return anyhow::Ok(());
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.add_paths_to_option(option, paths, window, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn add_paths_to_option(
+        &mut self,
+        option: FormOption,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = paths.into_iter().map(|path| {
+            let relative = self
+                .project_root
+                .as_ref()
+                .and_then(|root| path.strip_prefix(root).ok());
+            relative.unwrap_or(&path).to_string_lossy().into_owned()
+        });
+        let mut all = match (option, self.selected_config()) {
+            (FormOption::EnvFiles, Some(config)) => config.env_files.clone(),
+            _ => Vec::new(),
+        };
+        for path in paths {
+            if !all.contains(&path) {
+                all.push(path);
+            }
+        }
+        let Some(editors) = &self.form_editors else {
+            return;
+        };
+        let editor = match option {
+            FormOption::InputFile => &editors.input_file,
+            FormOption::EnvFiles => &editors.env_files,
+        };
+        // The change of the text changes the configuration.
+        editor
+            .clone()
+            .update(cx, |field, cx| field.set_text(&all.join(";"), window, cx));
+    }
+
+    /// The name by which steps before a launch know `config`. A rename reaches them on saving.
+    fn reference_name<'a>(&'a self, config: &'a RunConfiguration) -> &'a str {
+        self.original
+            .iter()
+            .find(|original| original.id == config.id && !self.detected.contains_key(&config.id))
+            .map(|original| original.name.as_str())
+            .or_else(|| self.names_of_new.get(&config.id).map(String::as_str))
+            .unwrap_or(&config.name)
+    }
+
+    /// The configurations that can run before the selected one.
+    fn runnable_before_selected(&self) -> Vec<&RunConfiguration> {
+        self.draft
+            .iter()
+            .filter(|config| {
+                Some(config.id) != self.selected_id
+                    && !config.config_type().is_debug()
+                    && !self.is_untouched_detected(config)
+            })
+            .collect()
+    }
+
+    fn draft_with_renamed_references(&self) -> Vec<RunConfiguration> {
+        let mut draft = self.draft.clone();
+        for step in draft
+            .iter_mut()
+            .flat_map(|config| config.before_launch.iter_mut())
+        {
+            if let BeforeLaunchTask::Run(target) = step
+                && let Some(config) = self
+                    .draft
+                    .iter()
+                    .find(|config| self.reference_name(config) == target)
+            {
+                *target = config.name.trim().to_owned();
+            }
+        }
+        draft
+    }
+
+    fn add_before_launch_run(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.draft.iter().find(|config| config.id == id) else {
+            return;
+        };
+        let name = self.reference_name(config).to_owned();
+        self.names_of_new.insert(id, name.clone());
+        self.change_before_launch(window, cx, |steps| steps.push(BeforeLaunchTask::Run(name)));
+    }
+
+    fn add_before_launch_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_before_launch(window, cx, |steps| {
+            steps.push(BeforeLaunchTask::Command(String::new()))
+        });
+        let last = self
+            .selected_config()
+            .and_then(|config| config.before_launch.len().checked_sub(1));
+        if let Some(editors) = &self.form_editors
+            && let Some((editor, _)) =
+                last.and_then(|last| editors.before_launch_commands.get(&last))
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    fn change_before_launch(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Vec<BeforeLaunchTask>),
+    ) {
+        let Some(config) = self.selected_config_mut() else {
+            return;
+        };
+        change(&mut config.before_launch);
+        let editors = Self::before_launch_editors(&config.before_launch.clone(), window, cx);
+        if let Some(form_editors) = &mut self.form_editors {
+            form_editors.before_launch_commands = editors;
+        }
+        self.before_launch_expanded = true;
+        self.refresh_validation_and_notify(cx);
+    }
+
+    fn before_launch_editors(
+        steps: &[BeforeLaunchTask],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<usize, (Entity<InputField>, Subscription)> {
+        let mut editors = HashMap::default();
+        for (index, step) in steps.iter().enumerate() {
+            let BeforeLaunchTask::Command(command) = step else {
+                continue;
+            };
+            let editor = new_input(window, cx, "Shell command, e.g. make generate", 14, command);
+            let subscription = subscribe_input(&editor, window, cx, move |this, text, cx| {
+                if let Some(BeforeLaunchTask::Command(command)) = this
+                    .selected_config_mut()
+                    .and_then(|config| config.before_launch.get_mut(index))
+                {
+                    *command = text;
+                }
+                this.refresh_validation_and_notify(cx);
+            });
+            editors.insert(index, (editor, subscription));
+        }
+        editors
+    }
+
     fn sync_form_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.selected_config().cloned() else {
             self.form_editors = None;
@@ -707,6 +931,24 @@ impl EditConfigurationsDialog {
             self.apply_errors_to_editors(config.id, cx);
             return;
         }
+
+        self.shown_options.clear();
+        self.before_launch_expanded = !config.before_launch.is_empty();
+        let env_files = new_input(
+            window,
+            cx,
+            ".env;config/local.env",
+            12,
+            &config.env_files.join(";"),
+        );
+        let input_file = new_input(
+            window,
+            cx,
+            "Path from the project root",
+            13,
+            config.input_file.as_deref().unwrap_or(""),
+        );
+        let before_launch_commands = Self::before_launch_editors(&config.before_launch, window, cx);
 
         let name = cx.new(|cx| {
             let field = InputField::new(window, cx, "Configuration name").tab_index(1);
@@ -853,6 +1095,24 @@ impl EditConfigurationsDialog {
                 }
                 cx.notify();
             }),
+            subscribe_input(&env_files, window, cx, |this, text, cx| {
+                if let Some(config) = this.selected_config_mut() {
+                    config.env_files = text
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                }
+                cx.notify();
+            }),
+            subscribe_input(&input_file, window, cx, |this, text, cx| {
+                if let Some(config) = this.selected_config_mut() {
+                    let path = text.trim();
+                    config.input_file = (!path.is_empty()).then(|| path.to_owned());
+                }
+                cx.notify();
+            }),
             subscribe_input(&go_target, window, cx, |this, text, cx| {
                 if let Some(RunConfigurationKind::GoBuild(go)) =
                     this.selected_config_mut().map(|c| &mut c.kind)
@@ -996,6 +1256,9 @@ impl EditConfigurationsDialog {
             generic_command,
             generic_args,
             env_rows,
+            env_files,
+            input_file,
+            before_launch_commands,
             _subscriptions: subscriptions,
         });
         self.apply_errors_to_editors(config.id, cx);
@@ -1400,10 +1663,9 @@ impl EditConfigurationsDialog {
             .map(|config| config.id)
             .collect::<HashSet<_>>();
         let updated = self
-            .draft
-            .iter()
+            .draft_with_renamed_references()
+            .into_iter()
             .filter(|config| !untouched_detected.contains(&config.id))
-            .cloned()
             .collect::<Vec<_>>();
 
         self.saving = true;
@@ -1429,6 +1691,8 @@ impl EditConfigurationsDialog {
                 this.saving = false;
                 match result {
                     Ok(()) => {
+                        this.draft = this.draft_with_renamed_references();
+                        this.names_of_new.clear();
                         this.detected
                             .retain(|id, _| untouched_detected.contains(id));
                         this.original = this
@@ -2129,6 +2393,182 @@ impl EditConfigurationsDialog {
             )
     }
 
+    fn render_path_option(
+        &self,
+        option: FormOption,
+        editor: &Entity<InputField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_input_box(editor, None, true, window, cx)),
+            )
+            .child(
+                IconButton::new(("browse-option", option as usize), IconName::FolderOpen)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text("Browse…"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.browse_for_option(option, window, cx);
+                    })),
+            )
+    }
+
+    fn render_before_launch(
+        &self,
+        config: &RunConfiguration,
+        editors: &FormEditors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let count = config.before_launch.len();
+        let error = self.error_for(config.id, &ValidationField::BeforeLaunch);
+        let error_color = cx.theme().status().error;
+        let muted = cx.theme().colors().text_disabled;
+        let mut rows = Vec::new();
+        for (index, step) in config.before_launch.iter().enumerate() {
+            let content = match step {
+                BeforeLaunchTask::Command(_) => {
+                    editors
+                        .before_launch_commands
+                        .get(&index)
+                        .map(|(editor, _)| {
+                            self.render_input_box(editor, None, true, window, cx)
+                                .into_any_element()
+                        })
+                }
+                BeforeLaunchTask::Run(target) => {
+                    let target = self
+                        .draft
+                        .iter()
+                        .find(|config| self.reference_name(config) == target)
+                        .map_or(target.as_str(), |config| config.name.as_str());
+                    Some(
+                        Label::new(format!("Run '{target}'"))
+                            .truncate()
+                            .into_any_element(),
+                    )
+                }
+            };
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(format!("{}.", index + 1)),
+                    )
+                    .child(div().flex_1().min_w_0().children(content))
+                    .child(
+                        IconButton::new(("before-launch-up", index), IconName::ArrowUp)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(index == 0)
+                            .tooltip(Tooltip::text("Move Task Up"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_before_launch(window, cx, |steps| {
+                                    if index > 0 && index < steps.len() {
+                                        steps.swap(index - 1, index);
+                                    }
+                                });
+                            })),
+                    )
+                    .child(
+                        IconButton::new(("before-launch-down", index), IconName::ArrowDown)
+                            .icon_size(IconSize::XSmall)
+                            .disabled(index + 1 == count)
+                            .tooltip(Tooltip::text("Move Task Down"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_before_launch(window, cx, |steps| {
+                                    if index + 1 < steps.len() {
+                                        steps.swap(index, index + 1);
+                                    }
+                                });
+                            })),
+                    )
+                    .child(
+                        IconButton::new(("before-launch-remove", index), IconName::Close)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::text("Remove Task"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_before_launch(window, cx, |steps| {
+                                    if index < steps.len() {
+                                        steps.remove(index);
+                                    }
+                                });
+                            })),
+                    ),
+            );
+        }
+
+        let runnable = self
+            .runnable_before_selected()
+            .into_iter()
+            .map(|config| (config.id, SharedString::from(config.name.clone())))
+            .collect::<Vec<_>>();
+        let dialog = cx.weak_entity();
+        v_flex()
+            .w_full()
+            .pl(px(16.))
+            .gap(px(4.))
+            .children(rows)
+            .when_some(error, |this, error| {
+                this.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(error_color)
+                        .child(error),
+                )
+            })
+            .child(
+                PopoverMenu::new("before-launch-add")
+                    .trigger(
+                        Button::new("before-launch-add-trigger", "Add Task")
+                            .size(ButtonSize::Compact)
+                            .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall)),
+                    )
+                    .menu(move |window, cx| {
+                        let dialog = dialog.clone();
+                        let runnable = runnable.clone();
+                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                            menu = menu.entry("Run Shell Command", None, {
+                                let dialog = dialog.clone();
+                                move |window, cx| {
+                                    dialog
+                                        .update(cx, |dialog, cx| {
+                                            dialog.add_before_launch_command(window, cx)
+                                        })
+                                        .log_err();
+                                }
+                            });
+                            if !runnable.is_empty() {
+                                menu = menu.header("Run Another Configuration");
+                            }
+                            for (id, name) in runnable {
+                                let dialog = dialog.clone();
+                                menu = menu.entry(name, None, move |window, cx| {
+                                    dialog
+                                        .update(cx, |dialog, cx| {
+                                            dialog.add_before_launch_run(id, window, cx)
+                                        })
+                                        .log_err();
+                                });
+                            }
+                            menu
+                        }))
+                    }),
+            )
+    }
+
     fn render_modify_options_menu(
         &self,
         cx: &mut Context<Self>,
@@ -2145,7 +2585,32 @@ impl EditConfigurationsDialog {
         let header_fg = colors.text_placeholder;
         let hover_bg = colors.element_selected;
         let fg = colors.text;
-        let fg_disabled = colors.text_disabled;
+        let options = [FormOption::InputFile, FormOption::EnvFiles].map(|option| {
+            let shown = self.shows_option(option);
+            h_flex()
+                .id(option.label())
+                .mx(px(6.))
+                .h(px(24.))
+                .px(px(8.))
+                .gap(px(6.))
+                .items_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(fg)
+                .hover(move |style| style.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_option(option, window, cx);
+                }))
+                .child(div().w(px(14.)).flex_none().when(shown, |this| {
+                    this.child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::XSmall)
+                            .color(Color::Default),
+                    )
+                }))
+                .child(option.label())
+        });
 
         Some(
             v_flex()
@@ -2196,6 +2661,7 @@ impl EditConfigurationsDialog {
                         }))
                         .child("Allow multiple instances"),
                 )
+                .children(options)
                 .child(
                     h_flex()
                         .h(px(24.))
@@ -2215,11 +2681,14 @@ impl EditConfigurationsDialog {
                         .gap(px(6.))
                         .items_center()
                         .rounded(px(4.))
+                        .cursor_pointer()
                         .text_size(px(13.))
-                        .text_color(fg_disabled)
-                        .tooltip(Tooltip::text(
-                            "Before launch tasks are not supported in tasks.json",
-                        ))
+                        .text_color(fg)
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.modify_menu_open = false;
+                            this.add_before_launch_command(window, cx);
+                        }))
                         .child(div().w(px(14.)).flex_none())
                         .child("Add before launch task"),
                 ),
@@ -3077,6 +3546,20 @@ impl EditConfigurationsDialog {
         let before_launch_expanded = self.before_launch_expanded;
         let kind_fields = self.render_kind_fields(config, editors, window, cx);
         let env_field = self.render_env_field(config_id, editors, window, cx);
+        let path_options = [
+            (FormOption::EnvFiles, &editors.env_files),
+            (FormOption::InputFile, &editors.input_file),
+        ]
+        .into_iter()
+        .filter(|(option, _)| self.shows_option(*option))
+        .map(|(option, editor)| {
+            let field = self.render_path_option(option, editor, window, cx);
+            self.render_form_row(option.label(), field, cx)
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+        let before_launch =
+            before_launch_expanded.then(|| self.render_before_launch(config, editors, window, cx));
 
         v_flex()
             .id("run-config-form")
@@ -3196,7 +3679,7 @@ impl EditConfigurationsDialog {
                 cx,
             ))
             .child(self.render_form_row("Environment variables", env_field, cx))
-            // Collapsible read-only Before launch section (tasks.json cannot express pre-launch tasks).
+            .children(path_options)
             .child(
                 v_flex()
                     .w_full()
@@ -3225,15 +3708,7 @@ impl EditConfigurationsDialog {
                             )
                             .child("Before launch"),
                     )
-                    .when(before_launch_expanded, |this| {
-                        this.child(
-                            div()
-                                .pl(px(16.))
-                                .text_size(px(12.))
-                                .text_color(muted_color)
-                                .child("Not supported by tasks.json run configurations."),
-                        )
-                    }),
+                    .children(before_launch),
             )
             // Option chips (OpenIDEA .chips / .chip).
             .when(allow_multiple, |this| {
@@ -4006,6 +4481,99 @@ mod tests {
         dialog.read_with(cx, |dialog, _| {
             assert!(!dialog.has_unsaved_changes());
         });
+    }
+
+    #[gpui::test]
+    async fn preparation_of_a_launch_can_be_edited(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let tasks = r#"[
+  { "label": "App", "command": "app" },
+  { "label": "Build", "command": "build" }
+]"#;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/root", json!({ ".zed": { "tasks.json": tasks } }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_edit_configurations(workspace, Some("App".into()), window, cx);
+        });
+        cx.run_until_parked();
+        let dialog = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<EditConfigurationsDialog>(cx)
+                .unwrap()
+        });
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert!(!dialog.shows_option(FormOption::EnvFiles));
+            dialog.toggle_option(FormOption::EnvFiles, window, cx);
+            dialog.toggle_option(FormOption::InputFile, window, cx);
+            assert!(dialog.shows_option(FormOption::EnvFiles));
+            assert!(!dialog.has_unsaved_changes());
+            let editors = dialog.form_editors.as_ref().unwrap();
+            let (env_files, input_file) = (editors.env_files.clone(), editors.input_file.clone());
+            env_files.update(cx, |field, cx| {
+                field.set_text(".env; local.env", window, cx)
+            });
+            input_file.update(cx, |field, cx| field.set_text("in.txt", window, cx));
+
+            let build = dialog
+                .draft
+                .iter()
+                .find(|config| config.name == "Build")
+                .unwrap()
+                .id;
+            dialog.add_before_launch_run(build, window, cx);
+            dialog.add_before_launch_command(window, cx);
+            assert_eq!(dialog.draft[0].before_launch.len(), 2);
+        });
+        cx.run_until_parked();
+        dialog.update_in(cx, |dialog, window, cx| {
+            assert!(
+                dialog
+                    .validation_errors
+                    .values()
+                    .flatten()
+                    .any(|error| error.field == ValidationField::BeforeLaunch),
+                "a step without a command"
+            );
+            let command = dialog.form_editors.as_ref().unwrap().before_launch_commands[&1]
+                .0
+                .clone();
+            command.update(cx, |field, cx| field.set_text("make x", window, cx));
+        });
+        cx.run_until_parked();
+        dialog.update_in(cx, |dialog, window, cx| {
+            // The step follows the new name of its configuration.
+            dialog.draft[1].name = "Compile".into();
+            dialog.recompute_validation();
+            dialog.apply(false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let saved = app_state
+            .fs
+            .load(std::path::Path::new("/root/.zed/tasks.json"))
+            .await
+            .unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved[0]["env_files"], json!([".env", "local.env"]));
+        assert_eq!(saved[0]["input_file"], "in.txt");
+        assert_eq!(
+            saved[0]["before_launch"],
+            json!([
+                { "kind": "run", "target": "Compile" },
+                { "kind": "command", "target": "make x" }
+            ])
+        );
+        assert_eq!(saved[1], json!({ "label": "Compile", "command": "build" }));
+        dialog.read_with(cx, |dialog, _| assert!(!dialog.has_unsaved_changes()));
     }
 
     #[gpui::test]

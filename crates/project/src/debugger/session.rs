@@ -1499,11 +1499,75 @@ impl Session {
         self.last_stop_reason.as_ref()
     }
 
+    fn remove_breakpoints_once_hit(&mut self, event: &StoppedEvent, cx: &mut Context<Self>) {
+        if !self
+            .breakpoint_store
+            .read(cx)
+            .has_breakpoints_to_remove_once_hit()
+        {
+            return;
+        }
+        let session_id = self.session_id();
+        if let Some(ids) = event
+            .hit_breakpoint_ids
+            .as_ref()
+            .filter(|ids| !ids.is_empty())
+        {
+            let ids = ids
+                .iter()
+                .filter_map(|id| u64::try_from(*id).ok())
+                .collect::<Vec<_>>();
+            self.breakpoint_store.update(cx, |store, cx| {
+                store.remove_once_hit(session_id, &ids, cx);
+            });
+            return;
+        }
+        let (dap::StoppedEventReason::Breakpoint, Some(thread_id)) =
+            (&event.reason, event.thread_id)
+        else {
+            return;
+        };
+        let SessionState::Running(running) = &self.state else {
+            return;
+        };
+        let run_to_position = running.tmp_breakpoint.clone();
+        let top_frame = running.request(StackTraceCommand {
+            thread_id,
+            start_frame: Some(0),
+            levels: Some(1),
+        });
+        cx.spawn(async move |this, cx| {
+            let frames = top_frame.await?;
+            let Some((path, line)) = frames.first().and_then(|frame| {
+                let path = frame.source.as_ref()?.path.clone()?;
+                Some((PathBuf::from(path), frame.line))
+            }) else {
+                return anyhow::Ok(());
+            };
+            let Some(row) = line.checked_sub(1).and_then(|row| u32::try_from(row).ok()) else {
+                return Ok(());
+            };
+            // "Run to Cursor" stops here with a breakpoint of its own.
+            if run_to_position
+                .is_some_and(|position| position.path.as_ref() == path && position.row == row)
+            {
+                return Ok(());
+            }
+            this.update(cx, |this, cx| {
+                this.breakpoint_store.update(cx, |store, cx| {
+                    store.remove_once_hit_at_row(&path, row, cx);
+                });
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn handle_stopped_event(&mut self, event: StoppedEvent, cx: &mut Context<Self>) {
         self.push_to_history();
         self.last_stop_reason = Some(event.reason.clone());
 
         self.state.stopped();
+        self.remove_breakpoints_once_hit(&event, cx);
         // todo(debugger): Find a clean way to get around the clone
         let breakpoint_store = self.breakpoint_store.clone();
         if let Some((local, path)) = self.as_running_mut().and_then(|local| {
