@@ -519,12 +519,17 @@ impl DatabaseStore {
             .then(|| entry.source.credentials_url());
         let path = self.sources_path(key.folder.as_deref());
         let id = key.id.clone();
-        let history = self.history();
+        let history = self.history_store(cx);
+        let is_shared = key.folder.is_none();
         let writing = cx.background_spawn(async move {
             let mut sources = source::load(&path)?;
             sources.retain(|source| source.id != id);
             source::save(&path, &sources)?;
-            history(&id)?;
+            if is_shared {
+                history.clear_in_all_projects(&id)?;
+            } else {
+                history.clear(&id)?;
+            }
             anyhow::Ok(())
         });
         let credentials = self.credentials.clone();
@@ -538,15 +543,9 @@ impl DatabaseStore {
         })
     }
 
-    /// Forgets the statements of a source that is removed.
-    fn history(&self) -> impl FnOnce(&str) -> Result<()> + Send + 'static {
-        let store = self.history_store(None);
-        move |id| Ok(store.clear(id)?)
-    }
-
-    fn history_store(&self, cx: Option<&App>) -> HistoryStore {
-        let project = cx
-            .and_then(|cx| self.project_folder(cx))
+    fn history_store(&self, cx: &App) -> HistoryStore {
+        let project = self
+            .project_folder(cx)
             .map(|folder| folder.to_string_lossy().into_owned())
             .unwrap_or_default();
         HistoryStore::new(self.data_directory.join("history.json"), project)
@@ -556,7 +555,7 @@ impl DatabaseStore {
         let Some(driver) = self.driver(key) else {
             return;
         };
-        let history = self.history_store(Some(cx));
+        let history = self.history_store(cx);
         let id = key.id.clone();
         let time = chrono::Utc::now().timestamp_millis();
         cx.background_spawn(async move {
@@ -571,13 +570,13 @@ impl DatabaseStore {
         key: &SourceKey,
         cx: &Context<Self>,
     ) -> Task<Result<Vec<HistoryEntry>>> {
-        let history = self.history_store(Some(cx));
+        let history = self.history_store(cx);
         let id = key.id.clone();
         cx.background_spawn(async move { Ok(history.list(&id)?) })
     }
 
     pub fn clear_history(&self, key: &SourceKey, cx: &Context<Self>) -> Task<Result<()>> {
-        let history = self.history_store(Some(cx));
+        let history = self.history_store(cx);
         let id = key.id.clone();
         cx.background_spawn(async move { Ok(history.clear(&id)?) })
     }

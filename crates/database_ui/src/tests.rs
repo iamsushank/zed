@@ -512,6 +512,15 @@ async fn test_a_password_in_a_url_goes_to_the_keychain(cx: &mut TestAppContext) 
         "the password of the user that is no longer used is removed"
     );
 
+    fixture.store.update(cx, |store, cx| {
+        store.add_to_history(&key, "select 'kept'".into(), cx)
+    });
+    let has_history = |this: &Fixture| {
+        std::fs::read_to_string(this.data.join("history.json"))
+            .is_ok_and(|text| text.contains("select 'kept'"))
+    };
+    fixture.wait_until("the statement is saved", cx, |this, _| has_history(this));
+
     // Removing asks, and Cancel changes nothing.
     let changed = fixture
         .store
@@ -530,6 +539,7 @@ async fn test_a_password_in_a_url_goes_to_the_keychain(cx: &mut TestAppContext) 
     cx.simulate_prompt_answer("Remove");
     fixture.wait_until("it is removed", cx, |this, cx| this.rows(cx).is_empty());
     assert_eq!(fixture.password(&changed), None);
+    assert!(!has_history(&fixture));
     assert_eq!(server.count(), 0);
 }
 
@@ -888,6 +898,38 @@ async fn test_console_transactions_are_finished_by_the_user(cx: &mut TestAppCont
         read_rows(&fixture.library(), "SELECT max(id) FROM authors"),
         values(&[&[Some("4")]])
     );
+}
+
+#[gpui::test]
+async fn test_disconnect_asks_when_a_transaction_is_open(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    console.update(cx, |console, cx| {
+        console.set_mode_for_test(TransactionMode::Manual, cx)
+    });
+    fixture.run(&console, "insert into authors values (3, 'Edsger')", cx);
+    let disconnect = |cx: &mut VisualTestContext| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx);
+        });
+        cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(crate::Disconnect);
+        cx.run_until_parked();
+    };
+    disconnect(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(console.read_with(cx, |console, cx| console.is_dirty(cx)));
+
+    disconnect(cx);
+    cx.simulate_prompt_answer("Disconnect");
+    cx.run_until_parked();
+    let connection = console.read_with(cx, |console, _| console.connection().clone());
+    assert!(!connection.read_with(cx, |connection, _| connection.is_open()));
+
+    disconnect(cx);
+    assert!(!cx.has_pending_prompt());
 }
 
 #[gpui::test]

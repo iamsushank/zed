@@ -79,6 +79,20 @@ impl HistoryStore {
         Ok(())
     }
 
+    /// Forgets the statements of `source` in every project, for a source that all projects share.
+    pub fn clear_in_all_projects(&self, source: &str) -> Result<()> {
+        let _guard = LOCK.lock();
+        let mut contents = self.read()?;
+        let mut is_changed = false;
+        for project in contents.values_mut() {
+            is_changed |= project.remove(source).is_some();
+        }
+        if is_changed {
+            self.write(&contents)?;
+        }
+        Ok(())
+    }
+
     fn read(&self) -> Result<Contents> {
         match std::fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| self.error(error)),
@@ -131,6 +145,11 @@ mod tests {
         first.clear("s1").unwrap();
         assert!(first.list("s1").unwrap().is_empty());
         assert_eq!(texts(second.list("s1")), ["select 4"]);
+        first.add("s1", driver, "select 5", 6).unwrap();
+        first.clear_in_all_projects("s1").unwrap();
+        assert!(first.list("s1").unwrap().is_empty());
+        assert!(second.list("s1").unwrap().is_empty());
+        assert_eq!(texts(first.list("s2")), ["select 3"]);
     }
 
     #[test]

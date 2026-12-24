@@ -1,7 +1,7 @@
 //! The Database tool window: the tree of the data sources.
 
 use crate::{
-    Disconnect, NewDataSource, OpenConsole, Refresh, ToggleFocus, confirm,
+    Disconnect, NewDataSource, OpenConsole, Refresh, ToggleFocus, confirm, console::Console,
     operations::Operations,
     show_error, show_not_trusted,
     source_dialog::SourceDialog,
@@ -817,11 +817,44 @@ impl DatabasePanel {
         });
     }
 
-    fn disconnect(&mut self, _: &Disconnect, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(source) = self.selected_source() {
+    fn disconnect(&mut self, _: &Disconnect, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.selected_source() else {
+            return;
+        };
+        if !self.has_open_transaction(&source, cx) {
             self.store
                 .update(cx, |store, cx| store.disconnect(&source, cx));
+            return;
         }
+        let name = self
+            .store
+            .read(cx)
+            .entry(&source)
+            .map(|entry| entry.source.name.clone())
+            .unwrap_or_default();
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let is_confirmed = confirm(
+                &format!("Disconnect from “{name}”?"),
+                "A console has an open transaction. Its changes that were not committed are lost.",
+                "Disconnect",
+                cx,
+            )
+            .await;
+            if is_confirmed {
+                store.update(cx, |store, cx| store.disconnect(&source, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn has_open_transaction(&self, source: &SourceKey, cx: &App) -> bool {
+        self.workspace.upgrade().is_some_and(|workspace| {
+            workspace.read(cx).items_of_type::<Console>(cx).any(|console| {
+                let connection = console.read(cx).connection().read(cx);
+                connection.source() == source && connection.is_in_transaction()
+            })
+        })
     }
 
     fn new_source(&mut self, _: &NewDataSource, window: &mut Window, cx: &mut Context<Self>) {
@@ -857,10 +890,15 @@ impl DatabasePanel {
         };
         let store = self.store.clone();
         let workspace = self.workspace.clone();
+        let detail = if self.has_open_transaction(&source, cx) {
+            "Its settings, its saved password and its history are removed. A console has an open transaction, whose changes are lost."
+        } else {
+            "Its settings, its saved password and its history are removed. Nothing changes in the database."
+        };
         cx.spawn_in(window, async move |_, cx| {
             let is_confirmed = confirm(
                 &format!("Remove the data source “{name}”?"),
-                "Its settings, its saved password and its history are removed. Nothing changes in the database.",
+                detail,
                 "Remove",
                 cx,
             )
