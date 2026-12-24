@@ -19153,11 +19153,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "buffer_diff",
  "collections",
  "editor",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "language",
  "log",
  "multi_buffer",
  "parking_lot",

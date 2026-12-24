@@ -21,6 +21,8 @@ pub enum TestStatus {
 pub enum TestFramework {
     Go,
     Cargo,
+    /// Jest or Vitest, started directly or by a script of `package.json`.
+    JavaScript,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,10 @@ pub enum TestEvent {
         failed: Option<usize>,
         skipped: Option<usize>,
         duration_ms: Option<f64>,
+    },
+    /// The runner's own summary of the snapshots it compared.
+    Snapshots {
+        text: String,
     },
 }
 
@@ -153,6 +159,7 @@ pub struct TestResults {
     pub roots: Vec<String>,
     nodes: HashMap<String, TestNode>,
     pub summary: TestSummary,
+    pub snapshots: Option<String>,
     pub version: u64,
     pub finished: bool,
 }
@@ -460,6 +467,9 @@ impl TestResults {
                 }
                 TestEvent::Move { from, into } => {
                     self.move_subtree(from, into);
+                }
+                TestEvent::Snapshots { text } => {
+                    self.snapshots = Some(text.clone());
                 }
                 TestEvent::Summary {
                     passed,
