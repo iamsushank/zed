@@ -694,3 +694,108 @@ fn finds_the_state_at_a_label() {
     assert_eq!(range(&[0, 3]), None);
     assert_eq!(range(&[0, 1]), None);
 }
+
+#[gpui::test]
+async fn shows_new_entries_and_keeps_the_selection(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(json!({ "a.txt": "one\n", "ab.txt": "other\n" }), cx).await;
+    fixture.write("a.txt", "two\n", cx).await;
+    fixture.write("a.txt", "three\n", cx).await;
+    let view = fixture.show("a.txt", cx);
+    let count = labels(&view, cx).len();
+    select(&view, 0, cx);
+    let selected = view.read_with(cx, |view, _| view.active_entry().cloned());
+    let shown = |view: &Entity<LocalHistoryView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| match &view.detail {
+            Detail::Diff { view, .. } => view.entity_id(),
+            _ => panic!("no diff"),
+        })
+    };
+    let diff = shown(&view, cx);
+
+    fixture.write("ab.txt", "changed\n", cx).await;
+    assert_eq!(labels(&view, cx).len(), count);
+    fixture.write("a.txt", "four\n", cx).await;
+    assert_eq!(labels(&view, cx).len(), count + 1);
+    fixture.put_label("Named", cx);
+    assert_eq!(labels(&view, cx)[0], "Named");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.selection.active, 2);
+        assert_eq!(view.active_entry().cloned(), selected);
+    });
+    assert_eq!(shown(&view, cx), diff);
+}
+
+#[gpui::test]
+async fn shows_new_entries_of_a_folder(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(json!({ "src": { "a.txt": "one\n" }, "b.txt": "one\n" }), cx).await;
+    fixture.write("src/a.txt", "two\n", cx).await;
+    let view = fixture.show("src", cx);
+    let count = labels(&view, cx).len();
+    fixture.write("b.txt", "two\n", cx).await;
+    assert_eq!(labels(&view, cx).len(), count);
+    fixture.write("src/a.txt", "three\n", cx).await;
+    assert_eq!(labels(&view, cx).len(), count + 1);
+}
+
+#[gpui::test]
+async fn a_new_entry_does_not_scroll_the_list(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(json!({ "a.txt": "0\n" }), cx).await;
+    for index in 1..80 {
+        fixture.write("a.txt", &format!("{index}\n"), cx).await;
+    }
+    let view = fixture.show("a.txt", cx);
+    let last = labels(&view, cx).len() - 1;
+    view.update_in(cx, |view, window, cx| {
+        view.change_selection(|selection| selection.select(last), window, cx);
+    });
+    cx.run_until_parked();
+    let position = |view: &Entity<LocalHistoryView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            let state = view.list_scroll.0.borrow();
+            let offset = state.base_handle.offset().y;
+            (offset, state.last_item_size.unwrap().contents.height)
+        })
+    };
+    let (offset, height) = position(&view, cx);
+    assert!(offset < px(0.));
+
+    fixture.write("a.txt", "new\n", cx).await;
+    let (new_offset, new_height) = position(&view, cx);
+    assert!(new_height > height);
+    assert_eq!(new_offset - offset, height - new_height);
+}
+
+#[gpui::test]
+async fn a_hidden_tab_reads_new_entries_when_it_is_shown(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(json!({ "a.txt": "one\n", "b.txt": "" }), cx).await;
+    fixture.write("a.txt", "two\n", cx).await;
+    let view = fixture.show("a.txt", cx);
+    let count = labels(&view, cx).len();
+    fixture.open("b.txt", cx).await;
+    fixture.write("a.txt", "three\n", cx).await;
+    assert_eq!(labels(&view, cx).len(), count);
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&view, true, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(labels(&view, cx).len(), count + 1);
+}
+
+#[gpui::test]
+async fn the_history_of_lines_follows_a_new_entry(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(json!({ "a.txt": "one\ntwo\n" }), cx).await;
+    fixture.write("a.txt", "one\nTWO\n", cx).await;
+    let editor = fixture.open("a.txt", cx).await;
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(1, 0)..Point::new(1, 3)])
+        });
+    });
+    cx.dispatch_action(ShowHistoryForSelection);
+    let view = fixture.view(cx);
+    fixture.write("a.txt", "zero\none\nTWO!\n", cx).await;
+    view.read_with(cx, |view, _| {
+        let selected = view.selected_lines.as_ref().unwrap();
+        assert_eq!(block_of(&selected.text, &selected.lines), "TWO!\n");
+    });
+}

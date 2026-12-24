@@ -1,5 +1,5 @@
 use crate::{
-    ContentId, HistoryStore, LABEL_EXTERNAL_CHANGE, LABEL_ORIGINAL, LABEL_SAVED,
+    Appended, ContentId, HistoryStore, LABEL_EXTERNAL_CHANGE, LABEL_ORIGINAL, LABEL_SAVED,
     LocalHistorySettings, MAX_FILE_BYTES, NewEntry, RecordWhen, is_recordable, system_time_ms,
 };
 use anyhow::{Context as _, Result, anyhow};
@@ -12,8 +12,8 @@ use futures::{
 };
 use git::repository::RepoPath;
 use gpui::{
-    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EntityId, Global,
-    Subscription, Task, WeakEntity,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EntityId, EventEmitter,
+    Global, Subscription, Task, WeakEntity,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use language::{Buffer, BufferEvent, LineEnding};
@@ -95,6 +95,18 @@ pub fn init(store_dir: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// New entries for files of a folder.
+#[derive(Clone, Debug)]
+pub struct Recorded {
+    pub folder: Arc<Path>,
+    /// Relative to the folder with `/` separators.
+    pub paths: Vec<Arc<str>>,
+    /// A label belongs to the history of every file.
+    pub has_label: bool,
+}
+
+impl EventEmitter<Recorded> for LocalHistory {}
+
 /// The Local History of a project. Everything that touches the disk happens in the background, in
 /// the order in which it was requested.
 pub struct LocalHistory {
@@ -135,8 +147,19 @@ impl LocalHistory {
             cx.on_app_quit(|this, _| this.flush()),
         ];
 
+        let (recorded, mut recorded_receiver) = mpsc::unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Some(recorded) = recorded_receiver.next().await {
+                let Ok(()) = this.update(cx, |_, cx| cx.emit(recorded)) else {
+                    return;
+                };
+            }
+        })
+        .detach();
+
         let (jobs, receiver) = mpsc::unbounded();
         let worker = Worker {
+            recorded,
             fs,
             store: store.clone(),
             executor: cx.background_executor().clone(),
@@ -666,6 +689,7 @@ enum Job {
 type FileKey = (Arc<Path>, Arc<RelPath>);
 
 struct Worker {
+    recorded: mpsc::UnboundedSender<Recorded>,
     fs: Arc<dyn Fs>,
     store: Arc<HistoryStore>,
     executor: BackgroundExecutor,
@@ -705,6 +729,28 @@ impl Worker {
             };
             self.run_job(job).await;
         }
+    }
+
+    fn append(&self, root: &Root, entries: Vec<NewEntry>) -> Result<Appended> {
+        let mut recorded = Recorded {
+            folder: root.path.clone(),
+            paths: Vec::new(),
+            has_label: false,
+        };
+        for entry in &entries {
+            match entry {
+                NewEntry::Revision { path, .. }
+                | NewEntry::Deleting { path, .. }
+                | NewEntry::Deleted { path } => recorded.paths.push(path.clone()),
+                NewEntry::Label { .. } => recorded.has_label = true,
+            }
+        }
+        let appended = self.store.append(&root.path, &root.folders, entries)?;
+        if appended.entries > 0 {
+            // Nobody listens any more when the project was closed.
+            self.recorded.unbounded_send(recorded).ok();
+        }
+        Ok(appended)
     }
 
     /// The operation that waits for a job goes on whether or not it could be recorded.
@@ -815,9 +861,8 @@ impl Worker {
                 has_bom,
             })
         });
-        self.store.append(
-            &root.path,
-            &root.folders,
+        self.append(
+            &root,
             vec![NewEntry::Revision {
                 path: key,
                 content,
@@ -836,11 +881,7 @@ impl Worker {
         {
             return Ok(());
         }
-        self.store.append(
-            &root.path,
-            &root.folders,
-            vec![revision(&path, encode(saved), LABEL_SAVED)],
-        )?;
+        self.append(root, vec![revision(&path, encode(saved), LABEL_SAVED)])?;
         Ok(())
     }
 
@@ -898,7 +939,7 @@ impl Worker {
             .map(|path| NewEntry::Deleted { path })
             .collect();
         if !deleted.is_empty() {
-            self.store.append(&root.path, &root.folders, deleted)?;
+            self.append(&root, deleted)?;
         }
         Ok(())
     }
@@ -1004,9 +1045,8 @@ impl Worker {
 
     fn record_label(&self, roots: &[Root], label: &str) -> Result<()> {
         for root in roots {
-            self.store.append(
-                &root.path,
-                &root.folders,
+            self.append(
+                root,
                 vec![NewEntry::Label {
                     label: label.into(),
                 }],
@@ -1041,9 +1081,7 @@ impl Worker {
             chunk_bytes += content.len();
             chunk.push(entry(path, content));
             if chunk_bytes >= CHUNK_BYTES {
-                let appended =
-                    self.store
-                        .append(&root.path, &root.folders, std::mem::take(&mut chunk))?;
+                let appended = self.append(root, std::mem::take(&mut chunk))?;
                 chunk_bytes = 0;
                 stored_bytes += appended.stored_bytes;
                 if stored_bytes + CHUNK_BYTES as u64 + MAX_FILE_BYTES > max_stored_bytes {
@@ -1053,7 +1091,7 @@ impl Worker {
             }
         }
         if !chunk.is_empty() {
-            self.store.append(&root.path, &root.folders, chunk)?;
+            self.append(root, chunk)?;
         }
         Ok(())
     }
