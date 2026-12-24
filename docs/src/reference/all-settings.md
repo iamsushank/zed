@@ -5292,6 +5292,30 @@ Examples:
 
 - `remove_applied_files`: Whether unshelving removes the files that were applied without conflicts from the shelf. The Unshelve dialog starts with this choice, and Unshelve Silently uses it.
 
+## Docker
+
+- Description: Docker in the Services tool window. See [Docker](../docker.md).
+- Setting: `docker`
+- Default:
+
+```json [settings]
+{
+  "docker": {
+    "path": null,
+    "connections": [],
+    "show_stopped_containers": true,
+    "show_untagged_images": true
+  }
+}
+```
+
+**Options**
+
+- `path`: The `docker` executable, when it is not found on its own.
+- `connections`: The Docker daemons in the tool window. Each has a `name` and at most one of `socket` (a path), `host` (an address, with the folder of the certificates in `tls_certificates` for TLS) and `context` (the name of a docker context). Without any of them it is the daemon that the `docker` command line tool uses. When the list is empty, the tool window shows that one.
+- `show_stopped_containers`: Whether to show containers that are not running.
+- `show_untagged_images`: Whether to show images without a name.
+
 ## Show Call Status Icon
 
 - Description: Whether or not to show the call status icon in the status bar.
