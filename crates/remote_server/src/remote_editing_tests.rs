@@ -580,6 +580,15 @@ async fn test_remote_telemetry_event_forwarding(
     cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
     server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
 
+    // Events are only queued when metrics are on, which is not the default.
+    cx.update(|cx| {
+        let mut settings_store = SettingsStore::test(cx);
+        settings_store.update_user_settings(cx, |settings| {
+            settings.telemetry.get_or_insert_default().metrics = Some(true);
+        });
+        cx.set_global(settings_store);
+    });
+
     let (opts, server_session, _) = RemoteClient::fake_server(cx, server_cx);
     let http_client = Arc::new(BlockedHttpClient);
     let languages = Arc::new(LanguageRegistry::new(cx.executor()));
