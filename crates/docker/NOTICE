@@ -1,0 +1,17 @@
+One IDE: docker
+
+src/client.rs, src/connection.rs, src/container_files.rs, src/model.rs, src/process.rs,
+src/tree.rs, tests/parse.rs and tests/fixtures contain code from OpenIDEA
+(https://github.com/l0ng-ai/openidea), licensed under the Apache License 2.0
+(see LICENSE-APACHE). The files were changed for One IDE.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
+
+This product includes software and icons developed by JetBrains s.r.o. and
+contributors as part of the IntelliJ Platform (https://github.com/JetBrains/intellij-community,
+https://github.com/JetBrains/intellij-plugins), licensed under the Apache License 2.0.
+Copyright 2000-2026 JetBrains s.r.o. and contributors.
+
+OpenIDEA is not affiliated with, endorsed by or sponsored by JetBrains s.r.o.
+IntelliJ and IntelliJ IDEA are trademarks of JetBrains s.r.o.
