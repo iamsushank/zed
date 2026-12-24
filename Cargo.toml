@@ -102,6 +102,7 @@ members = [
     "crates/http_client_tls",
     "crates/http_proxy",
     "crates/http_requests",
+    "crates/http_requests_ui",
     "crates/icons",
     "crates/image_viewer",
     "crates/input_latency_ui",
@@ -380,6 +381,7 @@ html_to_markdown = { path = "crates/html_to_markdown" }
 http_client_tls = { path = "crates/http_client_tls" }
 http_proxy = { path = "crates/http_proxy" }
 http_requests = { path = "crates/http_requests" }
+http_requests_ui = { path = "crates/http_requests_ui" }
 icons = { path = "crates/icons" }
 image_viewer = { path = "crates/image_viewer" }
 input_latency_ui = { path = "crates/input_latency_ui" }
