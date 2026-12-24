@@ -433,6 +433,9 @@ pub struct SettingsContent {
     /// Settings for the shelf.
     pub shelf: Option<ShelfSettingsContent>,
 
+    /// Settings for the HTTP Client.
+    pub http_client: Option<HttpClientSettingsContent>,
+
     /// Settings for Docker in the Services tool window.
     pub docker: Option<DockerSettingsContent>,
 
@@ -513,6 +516,17 @@ pub struct SettingsContent {
     /// Settings for developer-oriented instrumentation tools (profilers,
     /// tracers, etc.) that can be toggled at runtime.
     pub instrumentation: Option<InstrumentationSettingsContent>,
+}
+
+/// Settings for the HTTP Client.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct HttpClientSettingsContent {
+    /// Whether the requests that were sent and their responses are kept on this computer, outside
+    /// of the project. When off, only the most recent ones are kept, until One IDE quits.
+    ///
+    /// Default: true
+    pub save_history: Option<bool>,
 }
 
 /// Settings for the shelf.
@@ -664,7 +678,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, local_history, shelf, docker, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, local_history, shelf, http_client, docker, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
         instrumentation,

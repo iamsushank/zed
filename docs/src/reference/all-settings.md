@@ -2463,6 +2463,24 @@ Like other language settings, this can be set per language:
 
 The [Markdown List Continuation](../languages/markdown.md#list-continuation) section lists the supported list types.
 
+## HTTP Client
+
+- Description: Sending the requests of `.http` files. See [HTTP Client](../http-client.md).
+- Setting: `http_client`
+- Default:
+
+```json [settings]
+{
+  "http_client": {
+    "save_history": true
+  }
+}
+```
+
+**Options**
+
+- `save_history`: Whether the requests that were sent and their responses are kept on this computer, outside of the project. When off, only the most recent ones are kept, until One IDE quits.
+
 ## Indent List on Tab {#indent-list-on-tab}
 
 - Description: Indent a list item when pressing Tab on a line that contains only a list marker, in languages that define list syntax.
