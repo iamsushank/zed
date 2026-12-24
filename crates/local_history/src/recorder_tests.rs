@@ -1,8 +1,9 @@
 use super::*;
 use crate::{HistoryEntry, LABEL_DELETED};
+use askpass::AskPassDelegate;
 use fs::{FakeFs, RealFs, RemoveOptions};
 use git::{
-    repository::repo_path,
+    repository::{ResetMode, repo_path},
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{TestAppContext, UpdateGlobal as _};
@@ -1071,6 +1072,92 @@ async fn records_stashes_and_checkouts_of_a_real_repository(cx: &mut TestAppCont
         (LABEL_EXTERNAL_CHANGE, "from outside\n")
     );
     assert!(!fixture.stored_text().contains(SECRET));
+}
+
+#[gpui::test]
+async fn records_resets_pulls_and_unstashes_of_a_real_repository(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _fixture = Fixture::new(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let origin = directory.join("origin");
+    let root = directory.join("clone");
+    std::fs::create_dir(&origin).unwrap();
+    std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+    std::fs::write(origin.join("b.txt"), "one\n").unwrap();
+    git(&origin, &["init", "--initial-branch=main"]).await;
+    git(&origin, &["add", "."]).await;
+    git(&origin, &["commit", "-m", "one"]).await;
+    git(&directory, &["clone", "origin", "clone"]).await;
+    std::fs::write(origin.join("b.txt"), "pulled\n").unwrap();
+    git(&origin, &["commit", "-am", "two"]).await;
+    std::fs::write(root.join("a.txt"), "stashed\n").unwrap();
+    git(&root, &["stash"]).await;
+    std::fs::write(root.join("a.txt"), "local\n").unwrap();
+    git(&root, &["commit", "-am", "local"]).await;
+
+    let fs: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [root.as_path()], cx).await;
+    let root_text = root.to_str().unwrap();
+    let mut repository = None;
+    for _ in 0..100 {
+        cx.run_until_parked();
+        repository = project.read_with(cx, |project, cx| project.active_repository(cx));
+        if repository.is_some() {
+            break;
+        }
+        cx.background_executor
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    let repository = repository.unwrap();
+    let assert_recorded = |operation: &str, cx: &mut TestAppContext| {
+        let recorded = listed(&project, root_text, "a.txt", cx);
+        let labels: Vec<_> = pairs(&recorded)
+            .into_iter()
+            .filter(|(label, text)| text.is_empty() && label.ends_with(operation))
+            .map(|(label, _)| label.to_string())
+            .collect();
+        assert_eq!(
+            labels,
+            [format!("After {operation}"), format!("Before {operation}")],
+            "{recorded:?}"
+        );
+    };
+
+    repository
+        .update(cx, |repository, cx| {
+            repository.reset("HEAD~".to_string(), ResetMode::Mixed, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_recorded("Git reset", cx);
+
+    git(&root, &["checkout", "a.txt"]).await;
+    repository
+        .update(cx, |repository, cx| {
+            let askpass = AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {});
+            repository.pull(Some("main".into()), "origin".into(), false, askpass, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.txt")).unwrap(),
+        "pulled\n"
+    );
+    assert_recorded("Git pull", cx);
+
+    repository
+        .update(cx, |repository, cx| repository.stash_pop(None, cx))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "stashed\n"
+    );
+    assert_recorded("Git unstash", cx);
 }
 
 /// Run with `--ignored --nocapture`.
