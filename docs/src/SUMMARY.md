@@ -26,6 +26,7 @@
   - [Tasks](./tasks.md)
   - [Debugger](./debugger.md)
   - [REPL](./repl.md)
+- [Database](./database.md)
 - [HTTP Client](./http-client.md)
 - [Git](./git.md)
 - [Local History](./local-history.md)

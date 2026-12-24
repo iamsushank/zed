@@ -746,6 +746,7 @@ fn main() {
         services_panel::init(cx);
         http_requests_ui::init(&app_state.languages, cx);
         coverage::init(cx);
+        database_ui::init(cx);
         profiler::init(cx);
         test_runner::init(cx);
         tasks_ui::init(cx);

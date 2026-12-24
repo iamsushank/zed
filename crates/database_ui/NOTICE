@@ -1,0 +1,6 @@
+This crate contains code from OpenIDEA, used under the
+Apache License, Version 2.0 (see LICENSE-APACHE). The files were changed: the
+screens and their logic were rewritten in Rust for this application.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors

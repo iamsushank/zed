@@ -27,6 +27,7 @@ use breadcrumbs::Breadcrumbs;
 use client::zed_urls;
 use collections::VecDeque;
 use coverage::CoveragePanel;
+use database_ui::DatabasePanel;
 use debugger_ui::debugger_panel::DebugPanel;
 use diagnostics::problems_panel::ProblemsPanel;
 use editor::{Editor, MultiBuffer};
@@ -831,6 +832,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let http_client_panel = HttpClientPanel::load(workspace_handle.clone(), cx.clone());
         let test_runner_panel = TestRunnerPanel::load(workspace_handle.clone(), cx.clone());
         let coverage_panel = CoveragePanel::load(workspace_handle.clone(), cx.clone());
+        let database_panel = DatabasePanel::load(workspace_handle.clone(), cx.clone());
         let profiler_panel = ProfilerPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
@@ -864,6 +866,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(test_runner_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(coverage_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(profiler_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
@@ -6514,6 +6517,7 @@ mod tests {
                 "copilot",
                 "copilot_edit_predictions",
                 "coverage",
+                "database",
                 "debug_panel",
                 "debugger",
                 "dev",
@@ -6797,6 +6801,7 @@ mod tests {
             todo_panel::init(cx);
             services_panel::init(cx);
             http_requests_ui::init(&app_state.languages, cx);
+            database_ui::init(cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(
