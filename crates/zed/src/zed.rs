@@ -26,6 +26,7 @@ use assets::Assets;
 use breadcrumbs::Breadcrumbs;
 use client::zed_urls;
 use collections::VecDeque;
+use coverage::CoveragePanel;
 use debugger_ui::debugger_panel::DebugPanel;
 use diagnostics::problems_panel::ProblemsPanel;
 use editor::{Editor, MultiBuffer};
@@ -826,6 +827,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let todo_panel = TodoPanel::load(workspace_handle.clone(), cx.clone());
         let services_panel = ServicesPanel::load(workspace_handle.clone(), cx.clone());
         let test_runner_panel = TestRunnerPanel::load(workspace_handle.clone(), cx.clone());
+        let coverage_panel = CoveragePanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
@@ -856,6 +858,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(services_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(test_runner_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(coverage_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
@@ -6502,6 +6505,7 @@ mod tests {
                 "context_server",
                 "copilot",
                 "copilot_edit_predictions",
+                "coverage",
                 "debug_panel",
                 "debugger",
                 "dev",

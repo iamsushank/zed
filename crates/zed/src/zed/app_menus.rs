@@ -59,6 +59,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("TODO", todo_panel::ToggleFocus),
         MenuItem::action("Services", services_panel::ToggleFocus),
         MenuItem::action("Test Results", test_runner::ToggleFocus),
+        MenuItem::action("Coverage", coverage::ToggleFocus),
         MenuItem::action("Notifications", notifications::ToggleFocus),
         MenuItem::action("Diagnostics", diagnostics::Deploy),
         MenuItem::separator(),
