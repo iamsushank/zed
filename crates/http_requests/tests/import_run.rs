@@ -2,6 +2,7 @@
 
 use http_requests::CancellationToken;
 use http_requests::{RunInput, RunStep};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -471,6 +472,7 @@ fn nested_run_gets_env_file_of_starting_file() {
             overrides: &step.overrides,
             env_file: Some(&orders),
         },
+        &HashMap::new(),
         &CancellationToken::new(),
     )
     .unwrap();
@@ -485,6 +487,7 @@ fn preparing_a_run_entry_is_an_error() {
     let file = write(dir.path(), "orders.http", text);
     let err = http_requests::prepare(
         &RunInput::new(text, 0, Some(&file), Some(dir.path()), None),
+        &HashMap::new(),
         &CancellationToken::new(),
     )
     .unwrap_err();
@@ -528,9 +531,10 @@ async fn run_steps(
     env: Option<&str>,
 ) -> Vec<http_requests::HttpExchange> {
     let cancel = CancellationToken::new();
+    let mut globals = HashMap::new();
     let mut exchanges = Vec::new();
     for step in steps {
-        let exchange = http_requests::run(
+        let (exchange, delta) = http_requests::run(
             &client(),
             RunInput {
                 text: &step.text,
@@ -541,13 +545,56 @@ async fn run_steps(
                 overrides: &step.overrides,
                 env_file: Some(env_file),
             },
+            &globals,
             &cancel,
         )
         .await
         .unwrap();
+        delta.apply(&mut globals);
         exchanges.push(exchange);
     }
     exchanges
+}
+
+#[tokio::test]
+async fn token_from_login_response_is_visible_to_request_in_another_file() {
+    let (addr, server) = serve(2, "secret-token").await;
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "orders.http",
+        &format!("GET http://{addr}/orders\nAuthorization: Bearer {{{{token}}}}\n"),
+    );
+    write(
+        dir.path(),
+        "auth.http",
+        &format!(
+            "# @name login\nGET http://{addr}/login\n\n> {{%\nclient.global.set(\"token\", response.body);\n%}}\n\n###\nrun ./orders.http\n"
+        ),
+    );
+    let caller = write(dir.path(), "run.http", "run ./auth.http\n");
+    let steps = http_requests::resolve_run(Some(&caller), "run ./auth.http\n", 0, Some(dir.path()))
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    let exchanges = run_steps(&steps, dir.path(), &caller, None).await;
+    assert!(exchanges.iter().all(|exchange| {
+        exchange
+            .response
+            .as_ref()
+            .is_some_and(|response| response.status == 200)
+    }));
+    let reqs = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reqs[0].contains("/login"), "{}", reqs[0]);
+    assert!(
+        reqs[1]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret-token"),
+        "{}",
+        reqs[1]
+    );
 }
 
 #[tokio::test]
@@ -734,6 +781,65 @@ async fn resolution_error_opens_no_server_connections() {
     assert!(accepted.is_err(), "resolve_run opened a connection");
 }
 
+#[tokio::test]
+async fn script_in_run_step_sees_starting_file_environment_and_override() {
+    let (addr, server) = serve(1, "ok").await;
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "http-client.env.json",
+        r#"{"dev":{"secret":"s1","host":"from-env"}}"#,
+    );
+    write(
+        dir.path(),
+        "sub/http-client.env.json",
+        r#"{"dev":{"secret":"other","host":"from-step"}}"#,
+    );
+    write(
+        dir.path(),
+        "sub/auth.http",
+        &format!(
+            "< {{%\nclient.log(\"env:\" + request.environment.get(\"secret\"));\nclient.log(\"host:\" + request.environment.get(\"host\"));\nclient.log(\"url:\" + request.url.tryGetSubstituted());\n%}}\nGET http://{addr}/{{{{host}}}}\n"
+        ),
+    );
+    let caller = write(
+        dir.path(),
+        "orders.http",
+        "run ./sub/auth.http (@host=x.test)\n",
+    );
+    let steps = http_requests::resolve_run(
+        Some(&caller),
+        "run ./sub/auth.http (@host=x.test)\n",
+        0,
+        Some(dir.path()),
+    )
+    .unwrap();
+    let exchanges = run_steps(&steps, dir.path(), &caller, Some("dev")).await;
+    let logs = exchanges[0]
+        .pre_script
+        .as_ref()
+        .expect("pre-request logs")
+        .logs
+        .clone();
+    assert!(logs.iter().any(|line| line == "env:s1"), "{logs:?}");
+    assert!(logs.iter().any(|line| line == "host:from-env"), "{logs:?}");
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("url:") && line.contains("x.test")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .all(|line| !line.contains("from-step") && !line.contains("other")),
+        "{logs:?}"
+    );
+    let reqs = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reqs[0].contains("/x.test"), "{}", reqs[0]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_followed_by_dot_dot_cannot_read_outside_the_project() {
@@ -859,7 +965,11 @@ fn resolution_errors_name_the_file_the_line_and_the_chain() {
 }
 
 /// The values `run` sends, without a network: each step prepared as the step loop prepares it.
-fn prepared_urls(dir: &Path, text: &str) -> Vec<String> {
+fn prepared_urls(dir: &Path, text: &str, globals: &[(&str, &str)]) -> Vec<String> {
+    let globals: HashMap<String, String> = globals
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     let steps = resolve(dir, "orders.http", text, 0).unwrap();
     steps
         .iter()
@@ -867,8 +977,9 @@ fn prepared_urls(dir: &Path, text: &str) -> Vec<String> {
             let file = PathBuf::from(step.file.to_string_lossy().as_ref());
             let mut input = RunInput::new(&step.text, step.index, Some(&file), Some(dir), None);
             input.overrides = &step.overrides;
-            http_requests::prepare(&input, &CancellationToken::new())
+            http_requests::prepare_run(&input, &globals, &CancellationToken::new())
                 .unwrap()
+                .request
                 .url
         })
         .collect()
@@ -888,22 +999,28 @@ fn step_variables_without_an_environment() {
         "@host = auth.test\n### Get token\nGET https://{{host}}/t\n",
     );
     let text = "import auth.http\nrun #Get token\n";
-    assert_eq!(prepared_urls(dir.path(), text), ["https://auth.test/t"]);
+    assert_eq!(
+        prepared_urls(dir.path(), text, &[]),
+        ["https://auth.test/t"]
+    );
     let text = "import auth.http\nrun #Get token (@host=b.test)\n";
-    assert_eq!(prepared_urls(dir.path(), text), ["https://b.test/t"]);
+    assert_eq!(
+        prepared_urls(dir.path(), text, &[("host", "a.test")]),
+        ["https://b.test/t"]
+    );
 }
 
 #[test]
-fn a_slash_name_tag_is_found() {
+fn a_slash_name_tag_is_found_and_its_script_runs_in_the_step() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
         "auth.http",
-        "// @name login\nGET https://example.test/?a=1\n",
+        "< {% request.variables.set(\"a\", \"1\"); %}\n// @name login\nGET https://example.test/?a={{a}}\n",
     );
     let text = "import auth.http\nrun #login\n";
     assert_eq!(
-        prepared_urls(dir.path(), text),
+        prepared_urls(dir.path(), text, &[]),
         ["https://example.test/?a=1"]
     );
 }

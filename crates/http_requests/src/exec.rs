@@ -12,7 +12,8 @@ use base64::engine::general_purpose::STANDARD;
 use futures::io::BufReader;
 use futures::{AsyncRead, AsyncReadExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -60,7 +61,8 @@ pub struct PreparedRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<RequestBody>,
-    /// Values of the private environment file that the history must not keep. Never saved.
+    /// Values of the private environment file, and values that scripts set, which the history must
+    /// not keep. Never saved.
     #[serde(skip)]
     pub secrets: Vec<String>,
 }
@@ -115,25 +117,36 @@ impl HttpResponse {
     }
 }
 
-/// Variable layers for one request run.
+/// Variable layers for one request run, including the dynamic-variable cache shared
+/// with a pre-request script's `tryGetSubstituted`.
 pub(crate) struct Substitution<'a> {
     pub budget: Rc<crate::budget::Budget>,
     pub file_vars: &'a [(String, String)],
     pub envs: &'a Environments,
     pub env: Option<&'a str>,
+    pub globals: &'a HashMap<String, String>,
     pub base_dir: Option<&'a Path>,
+    pub request_vars: &'a HashMap<String, String>,
+    pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub overrides: &'a [(String, String)],
 }
 
 /// Substitutes variables and reads `< file` includes (relative to the request
 /// file's folder). Fails on unresolved variables.
 pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> Result<PreparedRequest> {
-    let resolver = resolver_for(sub);
+    let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
-    let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing)?;
+    let body = fill_body(
+        &raw.body,
+        &headers,
+        &resolver,
+        sub.base_dir,
+        &mut missing,
+        Files::Sent,
+    )?;
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
@@ -159,7 +172,7 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> Result<P
 }
 
 /// A shorter value is likely to be part of unrelated text.
-const MIN_SECRET_LENGTH: usize = 4;
+pub(crate) const MIN_SECRET_LENGTH: usize = 4;
 
 fn secrets(sub: &Substitution<'_>, resolver: &Resolver<'_>) -> Vec<String> {
     let mut secrets: Vec<String> = sub
@@ -168,20 +181,106 @@ fn secrets(sub: &Substitution<'_>, resolver: &Resolver<'_>) -> Vec<String> {
         .map(|value| resolver.substitute(value, &mut BTreeSet::new()))
         .filter(|value| value.len() >= MIN_SECRET_LENGTH)
         .collect();
-    // A secret that contains another one has to be replaced first.
-    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    secrets.dedup();
+    sort_secrets(&mut secrets);
     secrets
 }
 
-fn resolver_for<'a>(sub: &'a Substitution<'_>) -> Resolver<'a> {
+fn sort_secrets(secrets: &mut Vec<String>) {
+    // A secret that contains another one has to be replaced first.
+    secrets.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    secrets.dedup();
+}
+
+impl PreparedRequest {
+    /// Treats `values` like the values of the private environment file.
+    pub(crate) fn add_secrets(&mut self, values: impl IntoIterator<Item = String>) {
+        let values = values
+            .into_iter()
+            .filter(|value| value.len() >= MIN_SECRET_LENGTH);
+        self.secrets.extend(values);
+        sort_secrets(&mut self.secrets);
+    }
+}
+
+/// `values` of scripts that name variables, as they are sent.
+pub(crate) fn substituted_values(
+    raw: &RawRequest,
+    sub: &Substitution<'_>,
+    values: &[String],
+) -> Vec<String> {
+    let resolver = resolver_for(sub, raw);
+    values
+        .iter()
+        .filter(|value| value.contains("{{"))
+        .map(|value| resolver.substitute(value, &mut BTreeSet::new()))
+        .collect()
+}
+
+fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a> {
     Resolver {
         file_vars: sub.file_vars,
         env: Rc::new(sub.envs.variables(sub.env)),
+        globals: sub.globals,
+        request_vars: sub.request_vars,
         env_first: sub.env.is_some(),
+        dynamic: (!raw.pre_scripts.is_empty()).then(|| Rc::clone(sub.dynamic)),
         overrides: sub.overrides,
         budget: Rc::clone(&sub.budget),
     }
+}
+
+/// The body `request.body.tryGetSubstituted()` returns: what will be sent, with
+/// non-UTF-8 file bytes shown as U+FFFD. Unknown `{{name}}` stay as written.
+pub(crate) fn preview_substituted_body(
+    body: &[BodyPart],
+    headers: &[(String, String)],
+    resolver: &Resolver<'_>,
+    base_dir: Option<&Path>,
+    root: Option<&Path>,
+) -> std::result::Result<String, String> {
+    if body.is_empty() {
+        return Ok(String::new());
+    }
+    let mut missing = BTreeSet::new();
+    let headers = preview_dependency(headers, "content-type", resolver);
+    let files = Files::ShownToScript { root };
+    let filled = fill_body(body, &headers, resolver, base_dir, &mut missing, files)
+        .map_err(|e| e.message)?;
+    Ok(filled.display())
+}
+
+/// Header value as it will be sent, including `Authorization: Basic` encoding.
+pub(crate) fn preview_header(name: &str, value: &str, resolver: &Resolver<'_>) -> String {
+    substituted_header(name, value, resolver, &mut BTreeSet::new())
+}
+
+/// URL as it will be sent. A relative URL without a `Host` header stays substituted.
+pub(crate) fn preview_url(
+    raw_url: &str,
+    raw_headers: &[(String, String)],
+    resolver: &Resolver<'_>,
+) -> String {
+    let mut missing = BTreeSet::new();
+    let url = resolver.substitute(raw_url, &mut missing);
+    if !url.starts_with('/') {
+        return with_scheme(&url);
+    }
+    let headers = preview_dependency(raw_headers, "host", resolver);
+    finalize_url(&url, &headers).unwrap_or(url)
+}
+
+fn preview_dependency(
+    headers: &[(String, String)],
+    name: &str,
+    resolver: &Resolver<'_>,
+) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .take_while(|_| resolver.budget.active())
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(key, value)| (key.clone(), preview_header(key, value, resolver)))
+        .into_iter()
+        .collect()
 }
 
 fn substituted_header(
@@ -242,12 +341,43 @@ fn media_type(headers: &[(String, String)]) -> String {
         .to_owned()
 }
 
+/// What the files of a body are read for.
+#[derive(Clone, Copy)]
+enum Files<'a> {
+    Sent,
+    /// As text, and only the files in `root`: a script can choose the path through a variable, and
+    /// must not read other files that way.
+    ShownToScript {
+        root: Option<&'a Path>,
+    },
+}
+
+fn read_for_script(
+    path: &Path,
+    written: &str,
+    root: Option<&Path>,
+    budget: &crate::budget::Budget,
+) -> Result<Vec<u8>> {
+    let resolved = std::fs::canonicalize(path)
+        .map_err(|e| Error::not_found(format!("cannot read {written}: {e}")))?;
+    let is_inside = root
+        .and_then(|root| std::fs::canonicalize(root).ok())
+        .is_some_and(|root| resolved.starts_with(root));
+    if !is_inside {
+        return Err(Error::invalid(format!(
+            "a script cannot read `{written}`: it is outside the project"
+        )));
+    }
+    budget.read(&resolved)
+}
+
 fn fill_body(
     raw: &[BodyPart],
     headers: &[(String, String)],
     resolver: &Resolver<'_>,
     base_dir: Option<&Path>,
     missing: &mut BTreeSet<String>,
+    files: Files<'_>,
 ) -> Result<RequestBody> {
     let media = media_type(headers);
     let form;
@@ -280,8 +410,18 @@ fn fill_body(
                     Some(d) if Path::new(&written).is_relative() => d.join(&written),
                     _ => PathBuf::from(&written),
                 };
-                let bytes = resolver.budget.read(&path)?;
-                body.push_file(&written, bytes);
+                match files {
+                    Files::Sent => body.push_file(&written, resolver.budget.read(&path)?),
+                    Files::ShownToScript { root } => {
+                        let bytes = read_for_script(&path, &written, root, &resolver.budget)?;
+                        let text = String::from_utf8_lossy(&bytes);
+                        resolver
+                            .budget
+                            .charge(text.len().saturating_sub(bytes.len()));
+                        resolver.budget.check()?;
+                        body.push_text(&text);
+                    }
+                }
             }
         }
     }
@@ -678,7 +818,10 @@ mod tests {
                 file_vars,
                 envs,
                 env,
+                globals: &HashMap::new(),
                 base_dir,
+                request_vars: &HashMap::new(),
+                dynamic: &Default::default(),
                 overrides: &[],
             },
         )
@@ -1013,11 +1156,12 @@ mod tests {
         let input = crate::RunInput::new(&text, 0, Some(&file), Some(tmp.path()), Some("dev"));
         let exchange = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            crate::run(&client(), input, &CancellationToken::new()),
+            crate::run(&client(), input, &HashMap::new(), &CancellationToken::new()),
         )
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         let expected =
             r#"{"id":123456789012345678901234567890,"amount":1.0000000000000000002,"tiny":1e-400}"#;
         let (headers, body) = server.await.unwrap();
@@ -1373,9 +1517,10 @@ mod tests {
             "GET http://127.0.0.1:{port}/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    town=Freetown\nAccept: */*\n"
         );
         let input = crate::RunInput::new(&text, 0, None, None, None);
-        let exchange = crate::run(&client(), input, &CancellationToken::new())
-            .await
-            .unwrap();
+        let (exchange, _) =
+            crate::run(&client(), input, &HashMap::new(), &CancellationToken::new())
+                .await
+                .unwrap();
         let (head, _) = &server.await.unwrap()[0];
         assert_eq!(
             head.lines().next().unwrap(),

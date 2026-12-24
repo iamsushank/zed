@@ -78,7 +78,10 @@ async fn run(
     let input = RunInput::new(&text, 0, Some(&file), Some(dir), None);
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        let exchange = http_requests::run(&client(), input, &cancel).await.unwrap();
+        let exchange = http_requests::run(&client(), input, &Default::default(), &cancel)
+            .await
+            .unwrap()
+            .0;
         (exchange, server.await.unwrap())
     })
     .await
@@ -184,7 +187,7 @@ async fn the_shown_and_saved_request_names_a_binary_file_instead_of_its_bytes() 
 #[test]
 fn a_saved_text_body_still_loads() {
     let dir = tempfile::tempdir().unwrap();
-    let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"POST","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"POST","url":"http://x","headers":[],"body":"{\"a\": 1}"},"response":null,"skippedHandlers":false}"#;
+    let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"POST","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"POST","url":"http://x","headers":[],"body":"{\"a\": 1}"},"response":null}"#;
     std::fs::write(dir.path().join("e1.json"), json).unwrap();
     let exchange = History::new(dir.path().to_path_buf()).get("e1").unwrap();
     assert_eq!(serde_json::to_string(&exchange).unwrap(), json);
@@ -195,6 +198,7 @@ fn to_curl(dir: &Path, text: &str) -> String {
     http_requests::curl(
         &RunInput::new(text, 0, Some(&file), Some(dir), None),
         &Default::default(),
+        &CancellationToken::new(),
     )
     .unwrap()
 }
@@ -269,28 +273,33 @@ async fn the_copied_curl_command_sends_the_same_bytes() {
 }
 
 #[test]
-fn a_request_that_is_not_saved_uses_the_project_root() {
+fn unsaved_body_preview_and_request_use_the_project_root() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("payload.txt"), "project").unwrap();
-    let text = "POST https://example.test/
+    let text = r#"< {% request.variables.set("preview", request.body.tryGetSubstituted()); %}
+POST https://example.test/
+X-Preview: {{preview}}
 
 < ./payload.txt
-";
+"#;
     let input = RunInput::new(text, 0, None, Some(dir.path()), None);
-    let request = http_requests::prepare(&input, &Default::default()).unwrap();
-    assert_eq!(request.body.unwrap().to_bytes(), b"project");
+    let run =
+        http_requests::prepare_run(&input, &Default::default(), &CancellationToken::new()).unwrap();
+    assert_eq!(run.request.headers[0].1, "project");
+    assert_eq!(run.request.body.unwrap().to_bytes(), b"project");
 }
 
 #[test]
-fn a_request_with_a_pre_request_script_is_refused() {
+fn a_request_with_a_pre_request_script_is_not_converted() {
     let text = "< {% request.variables.set(\"sig\", \"1\"); %}\nGET https://example.test/\n";
     let error = http_requests::curl(
         &RunInput::new(text, 0, None, None, None),
+        &Default::default(),
         &CancellationToken::new(),
     )
     .unwrap_err();
     assert!(
-        error.message.contains("scripts are not supported"),
+        error.message.contains("only runs when the request is sent"),
         "{}",
         error.message
     );

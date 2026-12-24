@@ -61,7 +61,10 @@ async fn run(
     let input = RunInput::new(&text, 0, Some(&file), Some(dir.path()), None);
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        let exchange = http_requests::run(&client(), input, &cancel).await.unwrap();
+        let exchange = http_requests::run(&client(), input, &Default::default(), &cancel)
+            .await
+            .unwrap()
+            .0;
         (exchange, server.await.unwrap())
     })
     .await

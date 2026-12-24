@@ -1,6 +1,6 @@
 //! What a run button sends, and when it stops.
 
-use http_requests::{CancellationToken, ErrorKind, History, Launch, Progress, Source};
+use http_requests::{CancellationToken, ErrorKind, Globals, History, Launch, Progress, Source};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -33,6 +33,27 @@ async fn launch(
     index: Option<u32>,
     environment: Option<&str>,
     cancel: &CancellationToken,
+    on_progress: impl FnMut(&Progress),
+) -> (http_requests::Result<()>, Vec<Progress>) {
+    launch_with(
+        folder,
+        text,
+        index,
+        environment,
+        &Globals::default(),
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+async fn launch_with(
+    folder: &Path,
+    text: &str,
+    index: Option<u32>,
+    environment: Option<&str>,
+    globals: &Globals,
+    cancel: &CancellationToken,
     mut on_progress: impl FnMut(&Progress),
 ) -> (http_requests::Result<()>, Vec<Progress>) {
     let file = folder.join("requests.http");
@@ -48,6 +69,7 @@ async fn launch(
         index,
         environment: environment.map(str::to_owned),
         history: Some(Arc::new(History::new(folder.join("history")))),
+        globals: globals.clone(),
         cancel,
     }
     .run(|item| {
@@ -149,5 +171,60 @@ async fn stopping_ends_the_request_and_sends_nothing_further() {
     .await
     .unwrap();
     assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(!folder.path().join("history").exists());
+}
+
+#[tokio::test]
+async fn a_value_from_a_response_is_used_by_the_next_request_and_not_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    let (url, mut seen) = serve().await;
+    let text = format!(
+        "< {{% client.log(\"sending\"); %}}\nGET {url}/login\n\n> {{%\nclient.global.set(\"token\", \"token-\" + response.body);\nclient.log(client.global.get(\"token\"));\n%}}\n###\nGET {url}/{{{{token}}}}\n"
+    );
+    let cancel = CancellationToken::new();
+    let globals = Globals::default();
+    let (result, progress) =
+        launch_with(folder.path(), &text, None, None, &globals, &cancel, |_| {}).await;
+    result.unwrap();
+    assert_eq!(seen.recv().await.unwrap(), "GET /login HTTP/1.1");
+    assert_eq!(seen.recv().await.unwrap(), "GET /token-ok HTTP/1.1");
+    let Some(Progress::Finished { exchange, .. }) = progress.get(1) else {
+        panic!("{progress:?}");
+    };
+    assert_eq!(exchange.script.as_ref().unwrap().logs, ["token-ok"]);
+    for file in std::fs::read_dir(folder.path().join("history")).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(!text.contains("token-ok"), "{text}");
+    }
+
+    let (result, _) = launch_with(
+        folder.path(),
+        &text,
+        Some(1),
+        None,
+        &globals,
+        &cancel,
+        |_| {},
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(seen.recv().await.unwrap(), "GET /token-ok HTTP/1.1");
+}
+
+#[tokio::test]
+async fn a_failed_pre_request_script_leaves_no_history_and_no_globals() {
+    let folder = tempfile::tempdir().unwrap();
+    let (url, mut seen) = serve().await;
+    let text = format!(
+        "< {{% client.global.set(\"g\", \"1\"); throw new Error(\"no key\"); %}}\nGET {url}/\n###\nGET {url}/next\n"
+    );
+    let cancel = CancellationToken::new();
+    let globals = Globals::default();
+    let (result, _) =
+        launch_with(folder.path(), &text, None, None, &globals, &cancel, |_| {}).await;
+    let message = result.unwrap_err().message;
+    assert!(message.contains("no key"), "{message}");
+    assert!(globals.snapshot().is_empty());
+    assert!(seen.try_recv().is_err());
     assert!(!folder.path().join("history").exists());
 }

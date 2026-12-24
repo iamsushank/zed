@@ -4,7 +4,7 @@
 use crate::env::Environments;
 use crate::parse::{self, HttpRequestBlock};
 use crate::{
-    CancellationToken, Error, History, HistoryEntry, HttpExchange, Result, RunInput,
+    CancellationToken, Error, Globals, History, HistoryEntry, HttpExchange, Result, RunInput,
     resolve_run_cancellable, run,
 };
 use std::path::{Path, PathBuf};
@@ -42,6 +42,8 @@ pub struct Launch<'a> {
     /// The selected environment, which is ignored when it no longer exists.
     pub environment: Option<String>,
     pub history: Option<Arc<History>>,
+    /// The variables that the scripts of the project share.
+    pub globals: Globals,
     pub cancel: &'a CancellationToken,
 }
 
@@ -139,7 +141,10 @@ impl Launch<'_> {
             method: block.method.clone(),
             url: block.url.clone(),
         });
-        let exchange = Box::new(run(self.client, input, self.cancel).await?);
+        let (exchange, changes) =
+            run(self.client, input, &self.globals.snapshot(), self.cancel).await?;
+        self.globals.apply(&changes);
+        let exchange = Box::new(exchange);
         let (exchange, saved) = match self.history.clone() {
             Some(history) => {
                 blocking(move || {
