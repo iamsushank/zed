@@ -46,7 +46,7 @@ mod persistence;
 pub mod refactor;
 pub mod rename_dialog;
 mod runnables;
-pub use runnables::RunnableTaskStatus;
+pub use runnables::{GutterRunButton, RunnableTaskStatus};
 mod rust_analyzer_ext;
 mod save_file_as_template;
 pub mod scroll;
@@ -803,6 +803,20 @@ pub trait Addon: 'static {
     }
 
     fn override_status_for_buffer_id(&self, _: BufferId, _: &App) -> Option<FileStatus> {
+        None
+    }
+
+    /// The text to insert in place of `text`, which the user pastes.
+    fn transform_pasted_text(&self, _text: &str, _: &App) -> Option<String> {
+        None
+    }
+
+    /// The edits that format the document, in place of the formatters of its language.
+    fn format_edits(
+        &self,
+        _: &MultiBufferSnapshot,
+        _: &App,
+    ) -> Option<Vec<(Range<Anchor>, String)>> {
         None
     }
 
@@ -4305,6 +4319,10 @@ impl Editor {
                 let display_row = multibuffer_point.to_display_point(&snapshot).row();
                 Some(display_row)
             })
+            .chain(
+                self.gutter_run_buttons_in(range.clone(), snapshot)
+                    .map(|(display_row, _)| display_row),
+            )
             .collect()
     }
 
@@ -8596,6 +8614,16 @@ impl Editor {
     ) -> Option<Task<Result<()>>> {
         if self.read_only(cx) {
             return None;
+        }
+
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let addon_edits = self
+            .addons
+            .values()
+            .find_map(|addon| addon.format_edits(&snapshot, cx));
+        if let Some(edits) = addon_edits {
+            self.transact(window, cx, |editor, _, cx| editor.edit(edits, cx));
+            return Some(Task::ready(Ok(())));
         }
 
         let project = match &self.project {
