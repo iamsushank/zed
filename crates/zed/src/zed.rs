@@ -50,6 +50,7 @@ use gpui::{
     UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     actions, image_cache, img, point, px, retain_all,
 };
+use http_requests_ui::{HttpClientPanel, HttpClientToolbar};
 use image_viewer::ImageInfo;
 use language::Capability;
 use language_onboarding::BasedPyrightBanner;
@@ -825,6 +826,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let notifications_panel = NotificationsPanel::load(workspace_handle.clone(), cx.clone());
         let todo_panel = TodoPanel::load(workspace_handle.clone(), cx.clone());
         let services_panel = ServicesPanel::load(workspace_handle.clone(), cx.clone());
+        let http_client_panel = HttpClientPanel::load(workspace_handle.clone(), cx.clone());
         let test_runner_panel = TestRunnerPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
@@ -855,6 +857,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(notifications_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(services_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(test_runner_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
@@ -1578,6 +1581,8 @@ fn initialize_pane(
             toolbar.add_item(basedpyright_banner, window, cx);
             let image_view_toolbar = cx.new(|_| image_viewer::ImageViewToolbarControls::new());
             toolbar.add_item(image_view_toolbar, window, cx);
+            let http_client_toolbar = cx.new(|_| HttpClientToolbar::new());
+            toolbar.add_item(http_client_toolbar, window, cx);
         })
     });
 }
@@ -6518,6 +6523,7 @@ mod tests {
                 "git_tool_window",
                 "go_to_line",
                 "highlights_tree_view",
+                "http_client",
                 "icon_theme_selector",
                 "image_viewer",
                 "journal",
@@ -6781,6 +6787,7 @@ mod tests {
             outline_panel::init(cx);
             todo_panel::init(cx);
             services_panel::init(cx);
+            http_requests_ui::init(&app_state.languages, cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(

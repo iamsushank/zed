@@ -169,6 +169,20 @@
     },
   },
   {
+    "context": "Editor && mode == full && http_request_file",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-enter": "http_client::RunRequest",
+    },
+  },
+  {
+    "context": "HttpClientPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-f": "buffer_search::Deploy",
+    },
+  },
+  {
     "context": "Editor && multibuffer",
     "use_key_equivalents": true,
     "bindings": {

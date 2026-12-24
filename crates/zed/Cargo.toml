@@ -138,6 +138,7 @@ tempfile = { workspace = true, optional = true }
 edit_prediction.workspace = true
 edit_prediction_ui.workspace = true
 http_client.workspace = true
+http_requests_ui.workspace = true
 image_viewer.workspace = true
 input_latency_ui.workspace = true
 inspector_ui.workspace = true

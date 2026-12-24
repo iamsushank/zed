@@ -10178,9 +10178,34 @@ fn network_page() -> SettingsPage {
         ]
     }
 
+    fn http_client_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("HTTP Client"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Save Request History",
+                description: "Whether the requests sent from .http files and their responses are kept on this computer, outside of the project.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.save_history"),
+                    pick: |settings_content| {
+                        settings_content.http_client.as_ref()?.save_history.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .save_history = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Network",
-        items: concat_sections![network_section()],
+        items: concat_sections![network_section(), http_client_section()],
     }
 }
 
