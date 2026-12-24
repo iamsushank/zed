@@ -2133,6 +2133,12 @@
     // Whether unshelving removes the files that were applied without conflicts from the shelf.
     "remove_applied_files": false,
   },
+  // The HTTP Client, which sends the requests of .http and .rest files.
+  "http_client": {
+    // Whether the requests that were sent and their responses are kept on this computer, outside of
+    // the project. When off, only the most recent ones are kept, until One IDE quits.
+    "save_history": true,
+  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.
