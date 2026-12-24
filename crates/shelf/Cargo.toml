@@ -19,8 +19,12 @@ test-support = []
 anyhow.workspace = true
 collections.workspace = true
 futures.workspace = true
+git.workspace = true
+gpui.workspace = true
 hex.workspace = true
+language.workspace = true
 log.workspace = true
+project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -28,5 +32,13 @@ util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
+local_history.workspace = true
+project = { workspace = true, features = ["test-support"] }
+release_channel.workspace = true
+semver.workspace = true
+settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
 tempfile.workspace = true

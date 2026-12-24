@@ -7087,7 +7087,7 @@ impl Repository {
 
     /// Like [`Self::send_job`] for a job that rewrites files of the working copy, which are
     /// recorded before it runs. `paths` are the files it is about, if not the whole repository.
-    fn send_recorded_job<F, Fut, R>(
+    pub fn send_recorded_job<F, Fut, R>(
         &mut self,
         description: &'static str,
         operation: &'static str,
