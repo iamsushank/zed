@@ -71,7 +71,7 @@ The export button writes a file. For a table it contains all rows that match the
 
 Each console, each open table and the tree use their own connection. It is closed after five minutes without use, with its tab, and with the window. A connection with an open transaction stays open until you end the transaction or close the console.
 
-**Disconnect** closes all connections of a data source at once. Open transactions are rolled back.
+**Disconnect** closes all connections of a data source at once. It asks first when a console has an open transaction, which would be rolled back.
 
 One IDE does not connect from projects that you do not trust, from remote projects, or from projects that others share with you.
 

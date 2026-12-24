@@ -897,7 +897,6 @@ impl Console {
         &self.editor
     }
 
-    #[cfg(test)]
     pub fn connection(&self) -> &Entity<Connection> {
         &self.connection
     }

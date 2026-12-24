@@ -1,7 +1,8 @@
 //! The Database tool window: the tree of the data sources.
 
 use crate::{
-    Disconnect, NewDataSource, OpenConsole, Refresh, ToggleFocus, confirm, console::Console,
+    Disconnect, NewDataSource, OpenConsole, Refresh, ToggleFocus, confirm,
+    console::Console,
     operations::Operations,
     show_error, show_not_trusted,
     source_dialog::SourceDialog,
@@ -850,10 +851,13 @@ impl DatabasePanel {
 
     fn has_open_transaction(&self, source: &SourceKey, cx: &App) -> bool {
         self.workspace.upgrade().is_some_and(|workspace| {
-            workspace.read(cx).items_of_type::<Console>(cx).any(|console| {
-                let connection = console.read(cx).connection().read(cx);
-                connection.source() == source && connection.is_in_transaction()
-            })
+            workspace
+                .read(cx)
+                .items_of_type::<Console>(cx)
+                .any(|console| {
+                    let connection = console.read(cx).connection().read(cx);
+                    connection.source() == source && connection.is_in_transaction()
+                })
         })
     }
 
