@@ -1,5 +1,5 @@
 use crate::{
-    branch_picker,
+    branch_picker, compare,
     diff_multibuffer::DiffMultibuffer,
     git_panel::GitStatusEntry,
     project_diff::{
@@ -144,7 +144,12 @@ impl BranchDiff {
         cx: &mut Context<Workspace>,
     ) {
         let project = workspace.project().clone();
-        let Some(repository) = project.read(cx).active_repository(cx) else {
+        let file = compare::file_to_compare(workspace, cx);
+        let repository = match &file {
+            Some((repository, ..)) => Some(repository.clone()),
+            None => project.read(cx).active_repository(cx),
+        };
+        let Some(repository) = repository else {
             let workspace = cx.entity().downgrade();
             window
                 .spawn(cx, async |_cx| {
@@ -168,6 +173,18 @@ impl BranchDiff {
                 let base_ref: SharedString = branch.name().to_owned().into();
                 workspace
                     .update(cx, |workspace, cx| {
+                        if let Some((repository, repo_path, project_path)) = &file {
+                            compare::compare_file_with_branch(
+                                workspace,
+                                repository,
+                                repo_path.clone(),
+                                project_path.clone(),
+                                &branch,
+                                window,
+                                cx,
+                            );
+                            return;
+                        }
                         Self::deploy_branch_diff_with_base_ref(
                             workspace,
                             project.clone(),

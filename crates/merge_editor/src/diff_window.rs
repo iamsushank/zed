@@ -11,7 +11,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent, Capability, Point};
 use menu::Cancel;
-use project::Project;
+use project::{Project, ProjectPath};
 use theme::ActiveTheme as _;
 use ui::{ContextMenu, Divider, IconButton, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -382,8 +382,13 @@ impl SideBySideDiffView {
         self.syncing_scroll = false;
     }
 
-    fn current_request(&self) -> &DiffRequest {
+    pub fn current_request(&self) -> &DiffRequest {
         &self.chain[self.current_index.min(self.chain.len().saturating_sub(1))]
+    }
+
+    /// The file of the project on the right side; `None` when both sides are only texts.
+    pub fn project_path(&self, cx: &App) -> Option<ProjectPath> {
+        project::ProjectItem::project_path(self.right_buffer.read(cx), cx)
     }
 
     fn schedule_recompute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
