@@ -785,6 +785,30 @@ async fn container_files_have_run_buttons(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn run_buttons_of_other_features_stay(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    let editor = open_editor(&fixture, "main.rs", cx).await;
+    editor.update_in(cx, |editor, window, cx| {
+        let position = editor
+            .buffer()
+            .read(cx)
+            .snapshot(cx)
+            .anchor_before(Point::zero());
+        let button = editor::GutterRunButton {
+            position,
+            status: None,
+            tooltip: "Send Request".into(),
+            on_click: std::rc::Rc::new(|_, _| {}),
+        };
+        editor.set_gutter_run_buttons(vec![button], cx);
+        editor.insert("// edited\n", window, cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(gutter(&editor, cx), ["Send Request"]);
+}
+
+#[gpui::test]
 async fn nothing_runs_in_an_untrusted_project(cx: &mut TestAppContext) {
     let docker = FakeDocker::new();
     init_test(&docker, cx);

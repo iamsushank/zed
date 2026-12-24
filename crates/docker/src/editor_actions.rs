@@ -146,6 +146,8 @@ fn container_file(editor: &Editor, cx: &App) -> Option<(PathBuf, ContainerFileKi
 /// Keeps the run buttons of an editor current.
 struct ContainerFileAddon {
     update: Option<Task<()>>,
+    /// Whether the run buttons of the editor are from here; other files have those of others.
+    has_buttons: bool,
     _trust_subscription: Option<Subscription>,
 }
 
@@ -178,6 +180,7 @@ pub(crate) fn observe_editor(
     });
     editor.register_addon(ContainerFileAddon {
         update: None,
+        has_buttons: false,
         _trust_subscription: trust_subscription,
     });
     cx.subscribe(&cx.entity(), |editor, _, event: &EditorEvent, cx| {
@@ -205,9 +208,7 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
         if let Some(addon) = editor.addon_mut::<ContainerFileAddon>() {
             addon.update = None;
         }
-        if !editor.gutter_run_buttons().is_empty() {
-            editor.set_gutter_run_buttons(Vec::new(), cx);
-        }
+        set_buttons(editor, Vec::new(), cx);
         return;
     }
     let update = cx.spawn(async move |editor, cx| {
@@ -235,9 +236,6 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
             .await;
         editor
             .update(cx, |editor, cx| {
-                if targets.is_empty() && editor.gutter_run_buttons().is_empty() {
-                    return;
-                }
                 let weak_editor = cx.weak_entity();
                 let buttons = targets
                     .into_iter()
@@ -257,12 +255,23 @@ fn schedule_update(editor: &mut Editor, delay: Duration, cx: &mut Context<Editor
                         },
                     })
                     .collect();
-                editor.set_gutter_run_buttons(buttons, cx);
+                set_buttons(editor, buttons, cx);
             })
             .ok();
     });
     if let Some(addon) = editor.addon_mut::<ContainerFileAddon>() {
         addon.update = Some(update);
+    }
+}
+
+fn set_buttons(editor: &mut Editor, buttons: Vec<GutterRunButton>, cx: &mut Context<Editor>) {
+    let has_buttons = !buttons.is_empty();
+    let Some(addon) = editor.addon_mut::<ContainerFileAddon>() else {
+        return;
+    };
+    let had_buttons = std::mem::replace(&mut addon.has_buttons, has_buttons);
+    if has_buttons || had_buttons {
+        editor.set_gutter_run_buttons(buttons, cx);
     }
 }
 
