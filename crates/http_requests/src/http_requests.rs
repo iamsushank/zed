@@ -2,7 +2,7 @@
 //!
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request and [`history`] keeps the responses.
-//! Nothing here sends a request except [`run`] and [`send`].
+//! Nothing here sends a request except [`run`], [`send`] and [`Launch::run`].
 //!
 //! Ported from OpenIDEA (Apache-2.0), see `NOTICE`. Scripts in request files are recognized but
 //! not run.
@@ -17,6 +17,7 @@ mod error;
 pub mod exec;
 pub mod history;
 mod import_run;
+pub mod launch;
 pub mod parse;
 
 pub use body::RequestBody;
@@ -25,6 +26,7 @@ pub use error::{Error, ErrorKind, Result};
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
+pub use launch::{Launch, Progress, Source};
 pub use parse::HttpRequestBlock;
 pub use tokio_util::sync::CancellationToken;
 
@@ -234,9 +236,4 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.
 pub fn curl(input: &RunInput<'_>, cancel: &CancellationToken) -> Result<String> {
     prepare(input, cancel).map(|r| curl::to_curl(&r))
-}
-
-/// Environment names available to `file`.
-pub fn environments(file: Option<&Path>, root: Option<&Path>) -> Result<Vec<String>> {
-    Ok(Environments::load(file, root)?.names())
 }

@@ -745,7 +745,14 @@ fn trim_handler_source(source: &str) -> String {
 /// The blocks only (gutter, Run All), requests and `run` lines. Fails like [`parse`], so the
 /// reason a file cannot run reaches the user.
 pub fn requests(text: &str) -> Result<Vec<HttpRequestBlock>> {
-    Ok(parse(text)?
+    parse_blocks(text, &CancellationToken::new())
+}
+
+pub(crate) fn parse_blocks(
+    text: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<HttpRequestBlock>> {
+    Ok(parse_cancellable(text, cancel)?
         .entries
         .into_iter()
         .map(|entry| match entry {
