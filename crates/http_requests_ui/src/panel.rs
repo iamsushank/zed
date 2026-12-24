@@ -1031,7 +1031,7 @@ impl Panel for HttpClientPanel {
     }
 
     fn activation_priority(&self) -> u32 {
-        17
+        18
     }
 }
 
