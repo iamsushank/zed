@@ -13,6 +13,8 @@ use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
+use crate::shelf_tab::ShelfTab;
+use crate::shelf_ui;
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
 use crate::stash_picker::{self, StashList};
@@ -106,6 +108,7 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
+use zed_actions::shelf::{ShelveChanges, ShelveSilently, ShowShelf};
 use zed_actions::{
     DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize,
     git_panel::ToggleFocus,
@@ -353,8 +356,30 @@ struct PanelMenuState {
     has_new_changes: bool,
     has_untracked_files: bool,
     has_stash_items: bool,
+    shelve_disabled_reason: Option<&'static str>,
     group_by: GitPanelGroupBy,
     focus_handle: FocusHandle,
+}
+
+fn shelve_menu_items(
+    context_menu: ContextMenu,
+    has_changes: bool,
+    disabled_reason: Option<&'static str>,
+) -> ContextMenu {
+    let entry = |label: &'static str, action: Box<dyn Action>| {
+        let entry = ContextMenuEntry::new(label)
+            .action(action)
+            .disabled(!has_changes || disabled_reason.is_some());
+        match disabled_reason {
+            Some(reason) => entry.documentation_aside(DocumentationSide::Left, move |_| {
+                Label::new(reason).into_any_element()
+            }),
+            None => entry,
+        }
+    };
+    context_menu
+        .item(entry("Shelve Changes…", ShelveChanges.boxed_clone()))
+        .item(entry("Shelve Silently", ShelveSilently.boxed_clone()))
 }
 
 fn git_panel_context_menu(
@@ -365,6 +390,7 @@ fn git_panel_context_menu(
     has_new_changes: bool,
     has_untracked_files: bool,
     has_stash_items: bool,
+    shelve_disabled_reason: Option<&'static str>,
     group_by: GitPanelGroupBy,
     include_copy_paths: bool,
     full_menu_panel: Option<WeakEntity<GitPanel>>,
@@ -410,6 +436,15 @@ fn git_panel_context_menu(
             })
             .action_disabled_when(!has_stash_items, "Stash Pop", StashPop.boxed_clone())
             .action("View Stash", zed_actions::git::ViewStash.boxed_clone())
+            .separator()
+            .map(|context_menu| {
+                shelve_menu_items(
+                    context_menu,
+                    has_new_changes || has_tracked_changes,
+                    shelve_disabled_reason,
+                )
+            })
+            .action("Show Shelf", ShowShelf.boxed_clone())
             .when(include_copy_paths, |context_menu| {
                 context_menu
                     .separator()
@@ -683,6 +718,7 @@ enum GitPanelTab {
     Changes,
     History,
     Stash,
+    Shelf,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -1370,6 +1406,7 @@ pub struct GitPanel {
     bulk_staging: Option<BulkStaging>,
     stash_entries: GitStash,
     stash_list: Option<Entity<StashList>>,
+    shelf_tab: Option<Entity<ShelfTab>>,
     include_tracked_by_default: bool,
     active_tab: GitPanelTab,
     commit_history_scroll_handle: UniformListScrollHandle,
@@ -1791,6 +1828,7 @@ impl GitPanel {
                 bulk_staging: None,
                 stash_entries: Default::default(),
                 stash_list: None,
+                shelf_tab: None,
                 include_tracked_by_default: GitPanelSettings::get_global(cx)
                     .include_tracked_by_default,
                 active_tab: GitPanelTab::Changes,
@@ -2446,6 +2484,7 @@ impl GitPanel {
             GitPanelTab::Changes => dispatch_context.add("ChangesList"),
             GitPanelTab::History => dispatch_context.add("HistoryList"),
             GitPanelTab::Stash => dispatch_context.add("StashList"),
+            GitPanelTab::Shelf => dispatch_context.add("ShelfList"),
         }
         dispatch_context
     }
@@ -8145,7 +8184,8 @@ impl GitPanel {
                         GitPanelTab::Changes,
                         Some(ActivateChangesTab.boxed_clone()),
                     ))
-                    .child(pill("stash-tab", "Stash", GitPanelTab::Stash, None)),
+                    .child(pill("stash-tab", "Stash", GitPanelTab::Stash, None))
+                    .child(pill("shelf-tab", "Shelf", GitPanelTab::Shelf, None)),
             )
             .child(
                 h_flex().gap_0p5().child(self.render_panel_menu(cx)).child(
@@ -8189,6 +8229,7 @@ impl GitPanel {
             has_new_changes: self.new_count > 0,
             has_untracked_files: self.has_untracked_files(),
             has_stash_items: !self.stash_entries.entries.is_empty(),
+            shelve_disabled_reason: self.shelve_disabled_reason(cx),
             group_by: GitPanelSettings::get_global(cx).group_by,
             focus_handle: self.list_focus_handle.clone(),
         }
@@ -8208,6 +8249,7 @@ impl GitPanel {
             state.has_new_changes,
             state.has_untracked_files,
             state.has_stash_items,
+            state.shelve_disabled_reason,
             state.group_by,
             false,
             Some(panel),
@@ -8403,6 +8445,11 @@ impl GitPanel {
         }
         self.active_tab = tab;
         self.activation_focus_handle(cx).focus(window, cx);
+        if let Some(shelf_tab) = &self.shelf_tab {
+            shelf_tab.update(cx, |shelf_tab, cx| {
+                shelf_tab.set_visible(tab == GitPanelTab::Shelf, window, cx)
+            });
+        }
         match tab {
             GitPanelTab::History => {
                 self.cancel_pending_branch_changes();
@@ -8418,8 +8465,96 @@ impl GitPanel {
                 self._repo_subscriptions.clear();
                 self.ensure_stash_list(window, cx);
             }
+            GitPanelTab::Shelf => {
+                self.cancel_pending_branch_changes();
+                self.set_commit_history(CommitHistory::Loading, cx);
+                self._repo_subscriptions.clear();
+                self.ensure_shelf_tab(window, cx);
+            }
         }
         cx.notify();
+    }
+
+    pub(crate) fn activate_shelf_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active_tab(GitPanelTab::Shelf, window, cx);
+    }
+
+    fn ensure_shelf_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ShelfTab> {
+        if let Some(shelf_tab) = &self.shelf_tab {
+            return shelf_tab.clone();
+        }
+        let project = self.project.clone();
+        let workspace = self.workspace.clone();
+        let focus_handle = self.list_focus_handle.clone();
+        let key_context = Self::list_key_context(GitPanelTab::Shelf, cx);
+        let shelf_tab = cx.new(|cx| {
+            let mut shelf_tab =
+                ShelfTab::new(project, workspace, focus_handle, key_context, window, cx);
+            shelf_tab.set_visible(true, window, cx);
+            shelf_tab
+        });
+        self.shelf_tab = Some(shelf_tab.clone());
+        shelf_tab
+    }
+
+    /// The selected files, or none to let the operation choose.
+    fn paths_to_shelve(&self) -> Vec<RepoPath> {
+        // The rows of a branch are committed changes.
+        if self.active_tab != GitPanelTab::Changes || self.is_branch_mode() {
+            return Vec::new();
+        }
+        self.effective_status_entries()
+            .into_iter()
+            .map(|entry| entry.repo_path)
+            .collect()
+    }
+
+    fn shelve_changes(&mut self, _: &ShelveChanges, window: &mut Window, cx: &mut Context<Self>) {
+        self.shelve_selection(shelf_ui::open_shelve_dialog, window, cx);
+    }
+
+    fn shelve_silently(&mut self, _: &ShelveSilently, window: &mut Window, cx: &mut Context<Self>) {
+        self.shelve_selection(shelf_ui::shelve_silently, window, cx);
+    }
+
+    fn shelve_selection(
+        &mut self,
+        shelve: fn(
+            &mut Workspace,
+            Entity<Repository>,
+            Vec<RepoPath>,
+            &mut Window,
+            &mut Context<Workspace>,
+        ),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let paths = self.paths_to_shelve();
+        let workspace = self.workspace.clone();
+        // The dialog takes the focus, which the workspace cannot move while the panel is in use.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    shelve(workspace, repository, paths, window, cx)
+                })
+                .log_err();
+        });
+    }
+
+    /// Why nothing can be shelved from here.
+    fn shelve_disabled_reason(&self, cx: &App) -> Option<&'static str> {
+        let project = self.project.read(cx);
+        shelf::unsupported_reason(project, cx).or_else(|| {
+            (project.is_read_only(cx) || !self.has_write_access(cx))
+                .then_some("The project is read-only")
+        })
     }
 
     fn ensure_stash_list(
@@ -9469,6 +9604,10 @@ impl GitPanel {
                 .action("Unstaged Changes", ViewUnstagedChanges.boxed_clone())
                 .action("Staged Changes", ViewStagedChanges.boxed_clone())
                 .separator()
+                .map(|context_menu| {
+                    shelve_menu_items(context_menu, true, self.shelve_disabled_reason(cx))
+                })
+                .separator()
                 .action(titles.copy_path, CopyPath.boxed_clone())
                 .action(titles.copy_relative_path, CopyRelativePath.boxed_clone())
                 .separator()
@@ -9600,6 +9739,7 @@ impl GitPanel {
             has_new_changes,
             has_untracked_files,
             has_stash_items,
+            self.shelve_disabled_reason(cx),
             GitPanelSettings::get_global(cx).group_by,
             include_copy_paths,
             None,
@@ -10474,6 +10614,28 @@ impl GitPanel {
     }
 }
 
+#[cfg(test)]
+impl GitPanel {
+    pub(crate) fn shelf_tab(&self) -> Option<&Entity<ShelfTab>> {
+        self.shelf_tab.as_ref()
+    }
+
+    pub(crate) fn select_file(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.selected_entry = self.entries.iter().position(|entry| {
+            entry
+                .status_entry()
+                .is_some_and(|entry| entry.repo_path.as_unix_str() == path)
+        });
+        self.list_focus_handle.focus(window, cx);
+        self.selected_entry.is_some()
+    }
+}
+
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.project.read(cx);
@@ -10519,6 +10681,8 @@ impl Render for GitPanel {
                     .on_action(cx.listener(Self::stash_tracked))
                     .on_action(cx.listener(Self::stash_staged))
                     .on_action(cx.listener(Self::stash_pop))
+                    .on_action(cx.listener(Self::shelve_changes))
+                    .on_action(cx.listener(Self::shelve_silently))
             })
             .when(can_stage_rows, |this| {
                 this.on_action(cx.listener(Self::toggle_staged_for_selected))
@@ -10623,6 +10787,13 @@ impl Render for GitPanel {
                                     .child(stash_list),
                             )
                         }
+                        GitPanelTab::Shelf => this.child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(self.ensure_shelf_tab(window, cx)),
+                        ),
                     })
                     .into_any_element(),
             )

@@ -1,0 +1,777 @@
+//! The dialogs and the tab with real files and the real Git.
+
+use crate::{
+    git_panel::GitPanel,
+    shelf_tab::ShelfTab,
+    shelf_tree::DiffPreview,
+    shelf_ui::{RenameShelfDialog, ShelveDialog, UnshelveDialog},
+};
+use fs::RealFs;
+use gpui::{
+    ClipboardItem, Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext,
+};
+use merge_editor::{ConflictsDialog, SideBySideDiffView};
+use project::Project;
+use settings::SettingsStore;
+use shelf::{ShelfList, ShelfStore};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::TempDir;
+use workspace::{Item as _, MultiWorkspace, Workspace};
+use zed_actions::shelf::{
+    CompareWithLocal, CopyAsPatch, CreatePatch, Delete, ImportPatches, Rename, ShelveChanges,
+    ShelveSilently, ShowDiff, ShowShelf, Unshelve, UnshelveSilently,
+};
+
+struct Fixture {
+    _directory: TempDir,
+    root: PathBuf,
+    project: Entity<Project>,
+    workspace: Entity<Workspace>,
+    panel: Entity<GitPanel>,
+}
+
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = gpui::block_on(
+        util::command::new_command("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(arguments)
+            .current_dir(directory)
+            .output(),
+    )
+    .unwrap();
+    assert!(output.status.success(), "{arguments:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+async fn wait_until(
+    what: &str,
+    cx: &mut VisualTestContext,
+    mut is_done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if is_done(cx) {
+            return;
+        }
+        cx.background_executor
+            .timer(Duration::from_millis(50))
+            .await;
+    }
+    panic!("timed out: {what}");
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), Default::default());
+}
+
+/// Opens a repository with the committed `files` and then writes `changes`.
+async fn open(
+    files: &[(&str, &str)],
+    changes: &[(&str, &str)],
+    cx: &mut TestAppContext,
+) -> (Fixture, VisualTestContext) {
+    zlog::init_test();
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap().join("repo");
+    let write = |files: &[(&str, &str)]| {
+        for (path, content) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+    };
+    write(files);
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "one"]);
+    write(changes);
+
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        project::trusted_worktrees::init(Default::default(), cx);
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.session.get_or_insert_default().trust_all_worktrees = Some(true);
+                content.workspace.use_system_path_prompts = Some(true);
+            });
+        });
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        language_model::init(cx);
+        editor::init(cx);
+        merge_editor::init(cx);
+        crate::init(cx);
+        shelf::init(directory.path().join("shelf"), cx);
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        )
+        .unwrap();
+        cx.bind_keys(bindings);
+    });
+    let project = Project::test(RealFs::new(None, cx.executor()), [root.as_path()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(&mut cx, GitPanel::new_test);
+    cx.update(|window, _| window.activate_window());
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.open_panel::<GitPanel>(window, cx);
+    });
+    let fixture = Fixture {
+        _directory: directory,
+        root,
+        project,
+        workspace,
+        panel,
+    };
+    let count = changes.len();
+    wait_until("the status", &mut cx, |cx| {
+        fixture.changed_files(cx).len() == count
+    })
+    .await;
+    (fixture, cx)
+}
+
+impl Fixture {
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root.join(path)).unwrap()
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        std::fs::write(self.root.join(path), content).unwrap();
+    }
+
+    fn changed_files(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        self.project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .map(|repository| {
+                    repository
+                        .read(cx)
+                        .cached_status()
+                        .map(|entry| entry.repo_path.as_unix_str().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn store(&self, cx: &mut VisualTestContext) -> ShelfStore {
+        self.project.read_with(cx, |project, cx| {
+            let repository = project.active_repository(cx).unwrap();
+            shelf::store_of(repository.read(cx), cx).unwrap()
+        })
+    }
+
+    fn shelves(&self, cx: &mut VisualTestContext) -> ShelfList {
+        self.store(cx).list().unwrap()
+    }
+
+    /// The names of the shelves, and of the files on them.
+    fn shelved(&self, cx: &mut VisualTestContext) -> Vec<(String, Vec<String>)> {
+        self.shelves(cx)
+            .shelves
+            .into_iter()
+            .map(|shelf| {
+                let files = shelf.files.into_iter().map(|file| file.path).collect();
+                (shelf.name, files)
+            })
+            .collect()
+    }
+
+    /// Everything that was shown in a message.
+    fn messages(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        self.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .session_notifications()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.title.to_string())
+                .collect()
+        })
+    }
+
+    async fn wait_for_message(&self, text: &str, cx: &mut VisualTestContext) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if self
+                .messages(cx)
+                .iter()
+                .any(|message| message.contains(text))
+            {
+                return;
+            }
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        panic!("no message “{text}” in {:?}", self.messages(cx));
+    }
+
+    async fn modal<V: workspace::ModalView>(&self, cx: &mut VisualTestContext) -> Entity<V> {
+        wait_until(std::any::type_name::<V>(), cx, |cx| {
+            self.workspace.read_with(cx, |workspace, cx| {
+                workspace.active_modal::<V>(cx).is_some()
+            })
+        })
+        .await;
+        self.workspace
+            .read_with(cx, |workspace, cx| workspace.active_modal::<V>(cx).unwrap())
+    }
+
+    fn has_modal(&self, cx: &mut VisualTestContext) -> bool {
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.has_active_modal(window, cx)
+        })
+    }
+
+    async fn shelve_everything(&self, cx: &mut VisualTestContext) {
+        let count = self.messages(cx).len();
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_handle(cx).focus(window, cx);
+        });
+        let repository = self
+            .project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .unwrap();
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            crate::shelf_ui::shelve_silently(workspace, repository, Vec::new(), window, cx);
+        });
+        wait_until("shelving", cx, |cx| self.messages(cx).len() > count).await;
+        self.wait_for_message("Shelved ", cx).await;
+        wait_until("a clean status", cx, |cx| self.changed_files(cx).is_empty()).await;
+    }
+
+    /// Opens the tab and waits for the rows.
+    async fn show_tab(&self, rows: usize, cx: &mut VisualTestContext) -> Entity<ShelfTab> {
+        cx.dispatch_action(ShowShelf);
+        cx.run_until_parked();
+        let tab = self
+            .panel
+            .read_with(cx, |panel, _| panel.shelf_tab().cloned())
+            .unwrap();
+        wait_until("the rows of the shelf", cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.row_labels().len() == rows)
+        })
+        .await;
+        tab
+    }
+}
+
+#[gpui::test]
+async fn the_dialog_shelves_the_checked_files(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("src/ui/a.txt", "one\n"), ("src/ui/b.txt", "one\n")],
+        &[
+            ("src/ui/a.txt", "two\n"),
+            ("src/ui/b.txt", "two\n"),
+            ("new.txt", "new\n"),
+        ],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_handle(cx).focus(window, cx);
+    });
+    cx.dispatch_action(ShelveChanges);
+    let dialog = fixture.modal::<ShelveDialog>(cx).await;
+
+    // Untracked files are listed but not checked.
+    dialog.read_with(cx, |dialog, cx| {
+        assert_eq!(
+            dialog.summary(cx),
+            "2 of 3 files will be shelved and reverted in the working tree."
+        );
+        assert_eq!(dialog.name_editor.read(cx).text(cx), "Uncommitted changes");
+    });
+    let checklist = dialog.read_with(cx, |dialog, _| dialog.checklist.clone());
+    // The rows are the root, "src/ui", its two files, and the new file.
+    click("shelf-checkbox-3", cx);
+    checklist.read_with(cx, |checklist, _| {
+        assert_eq!(checklist.checked_paths(), ["src/ui/a.txt"]);
+    });
+    click("shelf-checkbox-1", cx);
+    checklist.read_with(cx, |checklist, _| {
+        assert_eq!(checklist.checked_paths(), ["src/ui/a.txt", "src/ui/b.txt"]);
+    });
+    checklist.update(cx, |checklist, cx| checklist.toggle_row(3, cx));
+
+    // Only outside of the list does Enter close the dialog.
+    cx.simulate_keystrokes("tab");
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog
+            .name_editor
+            .update(cx, |editor, cx| editor.set_text("  ", window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(fixture.has_modal(cx), "a shelf needs a name");
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog
+            .name_editor
+            .update(cx, |editor, cx| editor.set_text("half", window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    fixture.wait_for_message("Shelved 1 file: half", cx).await;
+
+    assert!(!fixture.has_modal(cx));
+    assert_eq!(fixture.read("src/ui/a.txt"), "one\n");
+    assert_eq!(fixture.read("src/ui/b.txt"), "two\n");
+    assert_eq!(fixture.read("new.txt"), "new\n");
+    assert_eq!(
+        fixture.shelved(cx),
+        [("half".to_string(), vec!["src/ui/a.txt".to_string()])]
+    );
+}
+
+#[gpui::test]
+async fn the_dialog_shows_a_diff_and_can_be_used_with_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_handle(cx).focus(window, cx);
+    });
+    cx.dispatch_action(ShelveChanges);
+    let dialog = fixture.modal::<ShelveDialog>(cx).await;
+    let (checklist, previewer) = dialog.read_with(cx, |dialog, _| {
+        (dialog.checklist.clone(), dialog.previewer.clone())
+    });
+
+    cx.simulate_keystrokes("tab down space");
+    checklist.read_with(cx, |checklist, _| {
+        assert_eq!(checklist.checked_paths(), ["b.txt"]);
+    });
+    cx.simulate_keystrokes("enter");
+    wait_until("the diff", cx, |cx| {
+        previewer.read_with(cx, |previewer, _| {
+            matches!(previewer.content, DiffPreview::Diff { .. })
+        })
+    })
+    .await;
+    assert!(
+        fixture.has_modal(cx),
+        "Enter only shows the diff in the list"
+    );
+
+    cx.simulate_keystrokes("tab");
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert!(dialog.name_editor.focus_handle(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!fixture.has_modal(cx));
+    assert_eq!(fixture.read("a.txt"), "two\n");
+    assert!(fixture.shelves(cx).shelves.is_empty());
+}
+
+#[gpui::test]
+async fn silent_shelving_takes_unsaved_but_no_untracked_files(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[
+            ("a.txt", "one\n"),
+            ("b.txt", "one\n"),
+            (".gitignore", "ignored.txt\n"),
+        ],
+        &[("a.txt", "two\n"), ("new.txt", "new\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.write("ignored.txt", "ignored\n");
+    let mut open_buffers = Vec::new();
+    for path in ["b.txt", "ignored.txt"] {
+        let buffer = fixture
+            .project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(fixture.root.join(path), cx)
+            })
+            .await
+            .unwrap();
+        buffer.update(cx, |buffer, cx| buffer.set_text("unsaved\n", cx));
+        open_buffers.push(buffer);
+    }
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_handle(cx).focus(window, cx);
+    });
+    cx.dispatch_action(ShelveSilently);
+    fixture
+        .wait_for_message("Shelved 2 files: Uncommitted changes", cx)
+        .await;
+
+    assert_eq!(
+        fixture.shelved(cx),
+        [(
+            "Uncommitted changes".to_string(),
+            vec!["a.txt".to_string(), "b.txt".to_string()]
+        )]
+    );
+    assert_eq!(fixture.read("a.txt"), "one\n");
+    assert_eq!(fixture.read("b.txt"), "one\n");
+    assert_eq!(fixture.read("new.txt"), "new\n");
+    assert_eq!(fixture.read("ignored.txt"), "ignored\n");
+    open_buffers[1].read_with(cx, |buffer, _| assert!(buffer.is_dirty()));
+
+    wait_until("the status", cx, |cx| {
+        fixture.changed_files(cx) == ["new.txt"]
+    })
+    .await;
+    cx.dispatch_action(ShelveSilently);
+    fixture.wait_for_message("No changes to shelve", cx).await;
+    assert_eq!(fixture.shelves(cx).shelves.len(), 1);
+}
+
+#[gpui::test]
+async fn the_commit_list_shelves_its_selection(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n"), ("new.txt", "new\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until("the list of changes", cx, |cx| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.select_file("new.txt", window, cx)
+        })
+    })
+    .await;
+    cx.dispatch_action(ShelveSilently);
+    fixture.wait_for_message("Shelved 1 file", cx).await;
+    assert!(!fixture.root.join("new.txt").exists());
+    assert_eq!(fixture.read("a.txt"), "two\n");
+    assert_eq!(
+        fixture.shelved(cx),
+        [(
+            "Uncommitted changes".to_string(),
+            vec!["new.txt".to_string()]
+        )]
+    );
+}
+
+#[gpui::test]
+async fn the_tab_lists_and_unshelves(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("src/ui/a.txt", "one\n"), ("src/ui/b.txt", "one\n")],
+        &[("src/ui/a.txt", "two\n"), ("src/ui/b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    let tab = fixture.show_tab(3, cx).await;
+    tab.read_with(cx, |tab, _| {
+        assert_eq!(
+            tab.row_labels(),
+            ["Uncommitted changes", "src/ui/a.txt", "src/ui/b.txt"]
+        );
+    });
+
+    // The diff is only loaded for the selected file.
+    let previewer = tab.read_with(cx, |tab, _| tab.previewer().clone());
+    previewer.read_with(cx, |previewer, _| {
+        assert!(matches!(previewer.content, DiffPreview::Message(_)));
+    });
+    click("shelf-row-1", cx);
+    wait_until("the preview", cx, |cx| {
+        previewer.read_with(cx, |previewer, _| {
+            matches!(previewer.content, DiffPreview::Diff { .. })
+        })
+    })
+    .await;
+
+    tab.update(cx, |tab, cx| tab.set_grouped(true, cx));
+    tab.read_with(cx, |tab, _| {
+        assert_eq!(
+            tab.row_labels(),
+            [
+                "Uncommitted changes",
+                "src/ui",
+                "src/ui/a.txt",
+                "src/ui/b.txt"
+            ]
+        );
+    });
+    // The selected file keeps being selected, and can be collapsed with its folder.
+    cx.simulate_keystrokes("up left");
+    tab.read_with(cx, |tab, _| {
+        assert_eq!(tab.row_labels(), ["Uncommitted changes", "src/ui"]);
+    });
+    cx.dispatch_action(Unshelve);
+    cx.run_until_parked();
+    assert!(!fixture.has_modal(cx), "a folder cannot be unshelved");
+    cx.simulate_keystrokes("right");
+    tab.update(cx, |tab, cx| tab.set_grouped(false, cx));
+
+    // One file, which stays on the shelf.
+    click("shelf-row-2", cx);
+    cx.dispatch_action(Unshelve);
+    let dialog = fixture.modal::<UnshelveDialog>(cx).await;
+    dialog.read_with(cx, |dialog, cx| {
+        assert_eq!(dialog.checklist.read(cx).checked_paths(), ["src/ui/b.txt"]);
+        assert!(!dialog.is_applied_removed);
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    fixture
+        .wait_for_message("Unshelved “Uncommitted changes”: 1 file changed", cx)
+        .await;
+    assert_eq!(fixture.read("src/ui/a.txt"), "one\n");
+    assert_eq!(fixture.read("src/ui/b.txt"), "two\n");
+    assert_eq!(fixture.shelved(cx)[0].1.len(), 2);
+
+    // The other one is removed from the shelf, which the tab notices.
+    cx.dispatch_action(ShowShelf);
+    click("shelf-row-1", cx);
+    cx.dispatch_action(Unshelve);
+    let dialog = fixture.modal::<UnshelveDialog>(cx).await;
+    dialog.update(cx, |dialog, _| dialog.is_applied_removed = true);
+    cx.dispatch_action(menu::SecondaryConfirm);
+    wait_until("the removed file", cx, |cx| {
+        tab.read_with(cx, |tab, _| {
+            tab.row_labels() == ["Uncommitted changes", "src/ui/b.txt"]
+        })
+    })
+    .await;
+    assert_eq!(fixture.read("src/ui/a.txt"), "two\n");
+    assert_eq!(fixture.shelved(cx)[0].1, ["src/ui/b.txt"]);
+}
+
+#[gpui::test]
+async fn silent_unshelving_follows_the_setting(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.shelf.get_or_insert_default().remove_applied_files = Some(true);
+            });
+        });
+    });
+    let tab = fixture.show_tab(2, cx).await;
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(UnshelveSilently);
+    wait_until("an empty shelf", cx, |cx| {
+        tab.read_with(cx, |tab, _| tab.row_labels().is_empty())
+    })
+    .await;
+    assert_eq!(fixture.read("a.txt"), "two\n");
+    assert!(fixture.shelves(cx).shelves.is_empty());
+}
+
+#[gpui::test]
+async fn conflicts_open_the_list_for_merging(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "shelved\n")], cx).await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    fixture.write("a.txt", "local\n");
+    git(&fixture.root, &["commit", "-qam", "two"]);
+    let _tab = fixture.show_tab(2, cx).await;
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(UnshelveSilently);
+    fixture
+        .wait_for_message(
+            "Unshelved “Uncommitted changes”: 1 file with conflicts (a.txt)",
+            cx,
+        )
+        .await;
+    fixture.modal::<ConflictsDialog>(cx).await;
+    let text = fixture.read("a.txt");
+    assert!(text.contains("local") && text.contains("shelved"), "{text}");
+    assert_eq!(fixture.shelves(cx).shelves.len(), 1);
+}
+
+#[gpui::test]
+async fn a_failed_unshelve_says_why_and_changes_nothing(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "shelved\n")], cx).await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    fixture.write("a.txt", "local\n");
+    let _tab = fixture.show_tab(2, cx).await;
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(UnshelveSilently);
+    fixture
+        .wait_for_message("Cannot unshelve changes: ", cx)
+        .await;
+    assert_eq!(fixture.read("a.txt"), "local\n");
+    assert_eq!(fixture.shelves(cx).shelves.len(), 1);
+}
+
+#[gpui::test]
+async fn shelves_are_renamed_and_deleted(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    let tab = fixture.show_tab(3, cx).await;
+
+    cx.simulate_keystrokes("down down f2");
+    cx.run_until_parked();
+    assert!(!fixture.has_modal(cx), "only shelves have a name");
+    cx.simulate_keystrokes("up");
+    cx.dispatch_action(Rename);
+    let dialog = fixture.modal::<RenameShelfDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog
+            .name_editor
+            .update(cx, |editor, cx| editor.set_text("renamed", window, cx));
+    });
+    cx.dispatch_action(menu::Confirm);
+    wait_until("the new name", cx, |cx| {
+        tab.read_with(cx, |tab, _| {
+            tab.row_labels().first().map(String::as_str) == Some("renamed")
+        })
+    })
+    .await;
+
+    click("shelf-row-1", cx);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Delete Shelved Changes".into(),
+            "Delete “a.txt” from the shelf? This cannot be undone.".into()
+        ))
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fixture.shelved(cx)[0].1, ["a.txt", "b.txt"]);
+    cx.dispatch_action(Delete);
+    cx.simulate_prompt_answer("Delete");
+    wait_until("the deleted file", cx, |cx| {
+        tab.read_with(cx, |tab, _| tab.row_labels() == ["renamed", "b.txt"])
+    })
+    .await;
+
+    click("shelf-row-0", cx);
+    cx.dispatch_action(Delete);
+    assert_eq!(
+        cx.pending_prompt().unwrap().1,
+        "Delete “renamed” from the shelf? This cannot be undone."
+    );
+    cx.simulate_prompt_answer("Delete");
+    wait_until("the deleted shelf", cx, |cx| {
+        tab.read_with(cx, |tab, _| tab.row_labels().is_empty())
+    })
+    .await;
+    assert!(fixture.shelves(cx).shelves.is_empty());
+    assert_eq!(fixture.read("a.txt"), "one\n");
+}
+
+#[gpui::test]
+async fn patches_are_copied_created_and_imported(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    let _tab = fixture.show_tab(3, cx).await;
+
+    cx.simulate_keystrokes("down down");
+    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    cx.dispatch_action(CopyAsPatch);
+    fixture
+        .wait_for_message("Patch copied to the clipboard", cx)
+        .await;
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("+two") && copied.contains("a.txt"));
+    assert!(!copied.contains("b.txt"));
+
+    cx.simulate_keystrokes("up");
+    cx.dispatch_action(CreatePatch);
+    cx.run_until_parked();
+    let patch = fixture.root.parent().unwrap().join("both.patch");
+    cx.simulate_new_path_selection(|_| Some(patch.clone()));
+    fixture.wait_for_message("Created ", cx).await;
+    git(
+        &fixture.root,
+        &["apply", "--check", patch.to_str().unwrap()],
+    );
+    assert_eq!(fixture.read("a.txt"), "one\n");
+
+    cx.dispatch_action(ImportPatches);
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![patch.clone()]));
+    fixture
+        .wait_for_message("Imported 1 patch to the shelf", cx)
+        .await;
+    let files = vec!["a.txt".to_string(), "b.txt".to_string()];
+    assert_eq!(
+        fixture.shelved(cx),
+        [
+            ("both".to_string(), files.clone()),
+            ("Uncommitted changes".to_string(), files)
+        ]
+    );
+    assert_eq!(fixture.read("a.txt"), "one\n");
+}
+
+#[gpui::test]
+async fn diffs_open_in_the_editor_area(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("image.bin", "\0one")],
+        &[("a.txt", "two\n"), ("image.bin", "\0two")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.shelve_everything(cx).await;
+    let _tab = fixture.show_tab(3, cx).await;
+    let diffs = |cx: &mut VisualTestContext| {
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<SideBySideDiffView>(cx).count()
+        })
+    };
+
+    cx.simulate_keystrokes("down down");
+    cx.dispatch_action(ShowDiff);
+    wait_until("the diff", cx, |cx| diffs(cx) == 1).await;
+    fixture.show_tab(3, cx).await;
+    cx.dispatch_action(CompareWithLocal);
+    wait_until("the comparison", cx, |cx| {
+        diffs(cx) == 1
+            && fixture.workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .active_item_as::<SideBySideDiffView>(cx)
+                    .is_some_and(|diff| {
+                        diff.read(cx).tab_content_text(0, cx) == "Shelf and Local: a.txt"
+                    })
+            })
+    })
+    .await;
+
+    fixture.show_tab(3, cx).await;
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(ShowDiff);
+    fixture
+        .wait_for_message("No diff available for image.bin", cx)
+        .await;
+    assert_eq!(diffs(cx), 1);
+}

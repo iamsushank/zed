@@ -1340,6 +1340,30 @@
     },
   },
   {
+    "context": "GitPanel && ShelfList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "shift-up": "menu::SelectPrevious",
+      "shift-down": "menu::SelectNext",
+      "ctrl-d": "shelf::ShowDiff",
+      "ctrl-alt-u": "shelf::UnshelveSilently",
+      "f2": "shelf::Rename",
+      "shift-f6": "shelf::Rename",
+      "delete": "shelf::Delete",
+      "backspace": "shelf::Delete",
+      "ctrl-backspace": "shelf::Delete",
+    },
+  },
+  {
+    "context": "ShelfFiles",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": null,
+      "shift-tab": null,
+      "ctrl-d": "shelf::ShowDiff",
+    },
+  },
+  {
     "context": "Terminal",
     "use_key_equivalents": true,
     "bindings": {

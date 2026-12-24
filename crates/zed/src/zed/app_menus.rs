@@ -297,10 +297,16 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         Menu {
             name: "Git".into(),
             disabled: false,
-            items: vec![MenuItem::submenu(Menu::new("Current File").items([
-                MenuItem::action("Local History", local_history::ShowHistory),
-                MenuItem::action("Put Label…", local_history::PutLabel),
-            ]))],
+            items: vec![
+                MenuItem::submenu(Menu::new("Current File").items([
+                    MenuItem::action("Local History", local_history::ShowHistory),
+                    MenuItem::action("Put Label…", local_history::PutLabel),
+                ])),
+                MenuItem::submenu(Menu::new("Uncommitted Changes").items([
+                    MenuItem::action("Shelve Changes…", zed_actions::shelf::ShelveChanges),
+                    MenuItem::action("Show Shelf", zed_actions::shelf::ShowShelf),
+                ])),
+            ],
         },
         Menu {
             name: "Run".into(),

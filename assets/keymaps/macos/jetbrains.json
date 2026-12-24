@@ -252,6 +252,7 @@
     },
   },
   { "context": "GitPanel", "bindings": { "cmd-0": "workspace::CloseActiveDock", "cmd-9": "workspace::CloseActiveDock" } },
+  { "context": "(GitPanel && !ShelfList && !StashList) || GitToolWindow", "bindings": { "cmd-shift-h": "shelf::ShelveSilently" } },
   { "context": "ProjectPanel", "bindings": { "cmd-1": "workspace::CloseActiveDock" } },
   { "context": "DebugPanel", "bindings": { "cmd-5": "workspace::CloseActiveDock" } },
   { "context": "ServicesPanel", "bindings": { "cmd-8": "workspace::CloseActiveDock" } },

@@ -738,6 +738,7 @@ fn main() {
         recent_files::init(cx);
         local_history::init(local_history::default_store_dir(), cx);
         local_history_ui::init(cx);
+        shelf::init(paths::data_dir().join("shelf"), cx);
         run_configurations::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);

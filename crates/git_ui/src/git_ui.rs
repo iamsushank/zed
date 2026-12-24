@@ -59,6 +59,11 @@ pub mod picker_prompt;
 pub mod project_diff;
 pub(crate) mod remote_output;
 pub mod repository_selector;
+mod shelf_tab;
+#[cfg(all(test, unix))]
+mod shelf_tests;
+mod shelf_tree;
+mod shelf_ui;
 pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
@@ -119,6 +124,7 @@ pub fn init(cx: &mut App) {
         branch_diff::BranchDiff::register(workspace, cx);
         CommitModal::register(workspace);
         git_panel::register(workspace);
+        shelf_ui::register(workspace);
         git_tool_window::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
