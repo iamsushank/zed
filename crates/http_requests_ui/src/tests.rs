@@ -545,13 +545,14 @@ async fn the_parts_of_a_response_are_shown(cx: &mut TestAppContext) {
     click_run_button(&editor, 0, cx);
     fixture.wait_for_responses(1, cx);
     assert_eq!(fixture.shown(cx), "{\n  \"a\": [\n    1,\n    2\n  ]\n}");
-    assert!(
-        fixture
-            .panel
-            .read_with(cx, |panel, cx| panel.notices_for_test(cx))
-            .iter()
-            .any(|notice| notice.contains("scripts are not supported"))
-    );
+    fixture.panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.tests_label_for_test(cx).as_deref(), Some("Tests"));
+        let notices = panel.notices_for_test(cx);
+        assert!(
+            !notices.iter().any(|notice| notice.contains("script")),
+            "{notices:?}"
+        );
+    });
 
     cx.focus(&fixture.panel);
     cx.dispatch_action(crate::panel::ToggleRawResponse);
@@ -810,4 +811,133 @@ async fn request_files_are_colored_completed_and_formatted(cx: &mut TestAppConte
     let other = fixture.open("body.json", cx).await;
     assert_eq!(highlighted(&other, cx), 0);
     assert!(cx.update(|_, cx| RequestFile::of(&other, cx)).is_none());
+}
+
+#[gpui::test]
+async fn the_results_of_scripts_are_shown(cx: &mut TestAppContext) {
+    let server = Server::responding("application/json", br#"{"id":7}"#);
+    let text = format!(
+        r#"< {{%
+client.log("signing");
+%}}
+GET {url}/a
+
+> {{%
+client.test("the status", () => client.assert(response.status === 200));
+client.test("the id", () => client.assert(response.body.id === 8, "it is " + response.body.id));
+client.log("read");
+%}}
+###
+GET {url}/b
+
+> {{% throw new Error("no such field"); %}}
+###
+GET {url}/c
+"#,
+        url = server.url
+    );
+    let (fixture, cx) = Fixture::new(&[("api.http", &text)], true, cx).await;
+    let editor = fixture.open("api.http", cx).await;
+    click_run_button(&editor, 0, cx);
+    fixture.wait_for_responses(1, cx);
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        assert_eq!(
+            panel.tests_label_for_test(cx).as_deref(),
+            Some("Tests (1/2)")
+        );
+        let notices = panel.notices_for_test(cx);
+        assert!(
+            notices.iter().any(|notice| notice == "1 test failed"),
+            "{notices:?}"
+        );
+        panel.show_tests_for_test(window, cx)
+    });
+    assert_eq!(
+        fixture.shown(cx),
+        "Pre-request script\nsigning\n\nTests\nPassed  the status\nFailed  the id: it is 7\n\nLog\nread\n"
+    );
+
+    click_run_button(&editor, 1, cx);
+    fixture.wait_for_responses(2, cx);
+    fixture.panel.read_with(cx, |panel, cx| {
+        let notices = panel.notices_for_test(cx);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice == "Response handler error: no such field"),
+            "{notices:?}"
+        );
+    });
+
+    click_run_button(&editor, 2, cx);
+    fixture.wait_for_responses(3, cx);
+    fixture.panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.tests_label_for_test(cx), None);
+    });
+}
+
+#[gpui::test]
+async fn a_token_from_a_response_is_used_by_the_next_request(cx: &mut TestAppContext) {
+    let server = Server::responding("application/json", br#"{"token":"secret-1"}"#);
+    let login = format!(
+        "POST {}/login\n\n> {{%\nconst name = \"token\";\nclient.global.set(name, response.body.token);\n%}}\n",
+        server.url
+    );
+    let items = format!("GET {}/items?t={{{{token}}}}\n", server.url);
+    let (fixture, cx) =
+        Fixture::new(&[("login.http", &login), ("items.http", &items)], true, cx).await;
+    let items = fixture.open("items.http", cx).await;
+    let file = request_file(&items, cx);
+    fixture.wait_until("the variable is unknown", cx, |_, cx| {
+        file.read_with(cx, |file, _| !file.unresolved().is_empty())
+    });
+    let login = fixture.open("login.http", cx).await;
+    click_run_button(&login, 0, cx);
+    fixture.wait_for_responses(1, cx);
+    fixture.wait_until("the variable is known", cx, |_, cx| {
+        file.read_with(cx, |file, _| file.unresolved().is_empty())
+    });
+    let items = fixture.open("items.http", cx).await;
+    click_run_button(&items, 0, cx);
+    fixture.wait_for_responses(2, cx);
+    assert_eq!(
+        server.seen(),
+        ["POST /login HTTP/1.1", "GET /items?t=secret-1 HTTP/1.1"]
+    );
+}
+
+#[gpui::test]
+async fn no_script_runs_in_a_project_without_trust(cx: &mut TestAppContext) {
+    let server = Server::responding("text/plain", b"ok");
+    let text = format!(
+        "< {{% client.global.set(\"ran\", \"yes\"); %}}\nGET {}/a\n",
+        server.url
+    );
+    let (fixture, cx) = Fixture::new(&[("api.http", &text)], false, cx).await;
+    let editor = fixture.open("api.http", cx).await;
+    click_run_button(&editor, 0, cx);
+    settle(cx);
+    std::thread::sleep(Duration::from_millis(100));
+    settle(cx);
+    assert!(server.seen().is_empty());
+    fixture.client.read_with(cx, |client, _| {
+        assert!(client.running().is_none());
+        assert!(client.globals().snapshot().is_empty());
+    });
+}
+
+#[gpui::test]
+async fn a_failed_script_sends_nothing_and_says_why(cx: &mut TestAppContext) {
+    let server = Server::responding("text/plain", b"ok");
+    let text = format!(
+        "< {{% throw new Error(\"no key\"); %}}\nGET {}/a\n",
+        server.url
+    );
+    let (fixture, cx) = Fixture::new(&[("api.http", &text)], true, cx).await;
+    let editor = fixture.open("api.http", cx).await;
+    click_run_button(&editor, 0, cx);
+    fixture.wait_until("the script failed", cx, |this, cx| {
+        this.has_notification(cx)
+    });
+    assert!(server.seen().is_empty());
 }

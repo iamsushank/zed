@@ -12,7 +12,8 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use http_requests::{
-    CancellationToken, ErrorKind, History, HistoryEntry, HttpExchange, Launch, Progress, Source,
+    CancellationToken, ErrorKind, Globals, History, HistoryEntry, HttpExchange, Launch, Progress,
+    Source,
 };
 use language::Buffer;
 use project::{Project, WorktreeId, trusted_worktrees::TrustedWorktrees};
@@ -23,12 +24,14 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_trailoff};
 
 const ENVIRONMENTS_NAMESPACE: &str = "http_client_environments";
 /// Responses that are shown again without reading them from the history.
 const MAX_RECENT_EXCHANGES: usize = 4;
 const MAX_RECENT_BYTES: usize = 32 << 20;
+/// The message of a failed script includes what it logged.
+const MAX_MESSAGE_CHARACTERS: usize = 2000;
 
 /// Which requests of a file to send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +91,7 @@ pub struct HttpClient {
     environments: HashMap<PathBuf, Option<String>>,
     running: Option<Running>,
     next_launch_id: usize,
+    globals: Globals,
     client: Option<(Option<String>, reqwest::Client)>,
 }
 
@@ -125,6 +129,7 @@ impl HttpClient {
             environments: HashMap::default(),
             running: None,
             next_launch_id: 0,
+            globals: Globals::default(),
             client: None,
         }
     }
@@ -137,6 +142,11 @@ impl HttpClient {
 
     pub fn running(&self) -> Option<&Running> {
         self.running.as_ref()
+    }
+
+    /// The variables that scripts set for the requests after them, until the project is closed.
+    pub fn globals(&self) -> &Globals {
+        &self.globals
     }
 
     /// Newest first.
@@ -318,6 +328,7 @@ impl HttpClient {
             .save_history
             .then(|| self.history(cx))
             .flatten();
+        let globals = self.globals.clone();
         let cancel = CancellationToken::new();
         let id = self.next_launch_id;
         self.next_launch_id += 1;
@@ -345,6 +356,7 @@ impl HttpClient {
                     index,
                     environment,
                     history,
+                    globals,
                     cancel: &cancel,
                 }
                 .run(|progress| send(Update::Progress(progress)))
@@ -420,7 +432,7 @@ impl HttpClient {
         }
         cx.emit(HttpClientEvent::Failed {
             title,
-            message: format!("{error:#}"),
+            message: truncate_and_trailoff(&format!("{error:#}"), MAX_MESSAGE_CHARACTERS),
         });
     }
 
@@ -578,10 +590,13 @@ fn folder_of(worktree: &project::Worktree) -> PathBuf {
 }
 
 fn size_of(exchange: &HttpExchange) -> usize {
-    exchange.response.as_ref().map_or(0, |response| {
+    let response = exchange.response.as_ref().map_or(0, |response| {
         response.body.as_ref().map_or(0, String::len)
             + response.bytes.as_ref().map_or(0, |bytes| bytes.len())
-    })
+    });
+    let logs = exchange.pre_script.iter().flat_map(|script| &script.logs);
+    let logs = logs.chain(exchange.script.iter().flat_map(|script| &script.logs));
+    response + logs.map(String::len).sum::<usize>()
 }
 
 /// The index and the row of the request that `target` means.

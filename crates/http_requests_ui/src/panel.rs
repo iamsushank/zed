@@ -23,7 +23,7 @@ use ui::{
     Button, Icon, IconButton, IconName, IconSize, Label, LabelSize, ListItem, SpinnerLabel,
     ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
 };
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
     Toast, ToggleWorktreeSecurity, ToolbarItemView as _, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -49,6 +49,7 @@ const HISTORY_WIDTH: f32 = 300.;
 const MAX_SHOWN_BYTES: usize = 4 << 20;
 /// Longer texts have no colors.
 const MAX_HIGHLIGHTED_BYTES: usize = 2 << 20;
+const MAX_NOTICE_CHARACTERS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -56,6 +57,8 @@ enum Tab {
     Response,
     Headers,
     Request,
+    /// What the scripts of the request reported.
+    Tests,
 }
 
 /// What the tab shows of the selected exchange.
@@ -192,9 +195,14 @@ impl HttpClientPanel {
             self.set_content(Content::None, cx);
             return;
         };
-        if self.tab == Tab::Response
-            && let Some(content) = content_without_text(&exchange)
-        {
+        let content = match self.tab {
+            Tab::Response => content_without_text(&exchange),
+            Tab::Tests if script_report(&exchange).is_empty() => {
+                Some(Content::Message("No tests".into()))
+            }
+            _ => None,
+        };
+        if let Some(content) = content {
             self.set_content(content, cx);
             return;
         }
@@ -247,6 +255,30 @@ impl HttpClientPanel {
             })
             .ok();
         });
+    }
+
+    fn render_tabs<const COUNT: usize>(
+        &self,
+        tabs: [(String, Tab); COUNT],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let selected_tab = tabs
+            .iter()
+            .position(|(_, tab)| *tab == self.tab)
+            .unwrap_or_default();
+        ToggleButtonGroup::single_row(
+            "http-client-tabs",
+            tabs.map(|(label, tab)| {
+                ToggleButtonSimple::new(
+                    label,
+                    cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)),
+                )
+            }),
+        )
+        .style(ToggleButtonGroupStyle::Outlined)
+        .selected_index(selected_tab)
+        .auto_width()
+        .into_any_element()
     }
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,15 +550,16 @@ impl HttpClientPanel {
             Some(response) => format!("Headers ({})", response.headers.len()),
             None => "Headers".to_owned(),
         };
-        let tabs = [
-            ("Response".to_owned(), Tab::Response),
-            (header_label, Tab::Headers),
-            ("Request".to_owned(), Tab::Request),
-        ];
-        let selected_tab = tabs
-            .iter()
-            .position(|(_, tab)| *tab == self.tab)
-            .unwrap_or_default();
+        let response_tab = ("Response".to_owned(), Tab::Response);
+        let header_tab = (header_label, Tab::Headers);
+        let request_tab = ("Request".to_owned(), Tab::Request);
+        let tabs = match tests_label(exchange) {
+            Some(label) => self.render_tabs(
+                [response_tab, header_tab, request_tab, (label, Tab::Tests)],
+                cx,
+            ),
+            None => self.render_tabs([response_tab, header_tab, request_tab], cx),
+        };
         let is_text = matches!(self.content, Content::Text { .. });
         let search_bar = self
             .search_bar
@@ -581,22 +614,7 @@ impl HttpClientPanel {
                     .gap_1()
                     .border_b_1()
                     .border_color(cx.theme().colors().border)
-                    .child(
-                        ToggleButtonGroup::single_row(
-                            "http-client-tabs",
-                            tabs.map(|(label, tab)| {
-                                ToggleButtonSimple::new(
-                                    label,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.set_tab(tab, window, cx)
-                                    }),
-                                )
-                            }),
-                        )
-                        .style(ToggleButtonGroupStyle::Outlined)
-                        .selected_index(selected_tab)
-                        .auto_width(),
-                    )
+                    .child(tabs)
                     .child(div().flex_1())
                     .when(can_format, |this| {
                         this.child(
@@ -780,8 +798,18 @@ fn notices(exchange: &HttpExchange, tab: Tab, content: &Content) -> Vec<SharedSt
             notices.push(format!("{} redirects were followed", response.redirects.len()).into());
         }
     }
-    if exchange.skipped_handlers {
-        notices.push("The response handler script was not run: scripts are not supported".into());
+    if let Some(script) = &exchange.script {
+        if let Some(error) = &script.error {
+            let error = error.lines().next().unwrap_or_default();
+            let error = truncate_and_trailoff(error, MAX_NOTICE_CHARACTERS);
+            notices.push(format!("Response handler error: {error}").into());
+        }
+        let failed = script.tests.iter().filter(|test| !test.passed).count();
+        match failed {
+            0 => {}
+            1 => notices.push("1 test failed".into()),
+            _ => notices.push(format!("{failed} tests failed").into()),
+        }
     }
     if tab == Tab::Response && matches!(content, Content::Text { is_cut: true, .. }) {
         notices.push(
@@ -889,6 +917,7 @@ fn shown_text(exchange: &HttpExchange, tab: Tab, is_raw: bool) -> ShownText {
             }
             (text, None)
         }
+        Tab::Tests => (script_report(exchange), None),
     };
     let is_cut = text.len() > MAX_SHOWN_BYTES;
     if is_cut {
@@ -900,6 +929,53 @@ fn shown_text(exchange: &HttpExchange, tab: Tab, is_raw: bool) -> ShownText {
         language,
         is_cut,
     }
+}
+
+/// The label of the tab with the results of scripts. `None` when the request has no script.
+fn tests_label(exchange: &HttpExchange) -> Option<String> {
+    if exchange.script.is_none() && exchange.pre_script.is_none() {
+        return None;
+    }
+    let tests = exchange
+        .script
+        .as_ref()
+        .map(|script| script.tests.as_slice())
+        .unwrap_or_default();
+    if tests.is_empty() {
+        return Some("Tests".to_owned());
+    }
+    let passed = tests.iter().filter(|test| test.passed).count();
+    Some(format!("Tests ({passed}/{})", tests.len()))
+}
+
+/// The error, the tests and the logs of the scripts of a request, as text. Empty when they
+/// reported nothing.
+fn script_report(exchange: &HttpExchange) -> String {
+    let mut sections = Vec::new();
+    if let Some(script) = &exchange.pre_script
+        && !script.logs.is_empty()
+    {
+        sections.push(format!("Pre-request script\n{}\n", script.logs.join("\n")));
+    }
+    if let Some(script) = &exchange.script {
+        if let Some(error) = &script.error {
+            sections.push(format!("Response handler error\n{error}\n"));
+        }
+        if !script.tests.is_empty() {
+            let tests = script.tests.iter().map(|test| {
+                let result = if test.passed { "Passed" } else { "Failed" };
+                match &test.message {
+                    Some(message) => format!("{result}  {}: {message}\n", test.name),
+                    None => format!("{result}  {}\n", test.name),
+                }
+            });
+            sections.push(format!("Tests\n{}", tests.collect::<String>()));
+        }
+        if !script.logs.is_empty() {
+            sections.push(format!("Log\n{}\n", script.logs.join("\n")));
+        }
+    }
+    sections.join("\n")
 }
 
 fn suggested_file_name(exchange: &HttpExchange) -> String {
@@ -1060,6 +1136,14 @@ impl HttpClientPanel {
 
     pub fn show_headers_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_tab(Tab::Headers, window, cx);
+    }
+
+    pub fn show_tests_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Tests, window, cx);
+    }
+
+    pub fn tests_label_for_test(&self, cx: &App) -> Option<String> {
+        tests_label(&*self.exchange(cx)?)
     }
 
     pub fn show_request_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
