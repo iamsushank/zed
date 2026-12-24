@@ -197,6 +197,7 @@ members = [
     "crates/settings_macros",
     "crates/settings_profile_selector",
     "crates/settings_ui",
+    "crates/shelf",
     "crates/shell_command_parser",
     "crates/sidebar",
     "crates/snippet",
@@ -472,6 +473,7 @@ settings_json = { path = "crates/settings_json", default-features = false }
 settings_macros = { path = "crates/settings_macros" }
 settings_profile_selector = { path = "crates/settings_profile_selector" }
 settings_ui = { path = "crates/settings_ui" }
+shelf = { path = "crates/shelf" }
 shell_command_parser = { path = "crates/shell_command_parser" }
 sidebar = { path = "crates/sidebar" }
 snippet = { path = "crates/snippet" }
