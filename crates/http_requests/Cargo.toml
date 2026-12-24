@@ -18,11 +18,16 @@ base64.workspace = true
 encoding_rs.workspace = true
 file_content.workspace = true
 futures.workspace = true
+hmac = "0.13"
 http_client_tls.workspace = true
+md-5 = "0.11"
 parking_lot.workspace = true
 reqwest.workspace = true
+rquickjs = { version = "0.14", default-features = false, features = ["std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha1 = "0.11"
+sha2 = "0.11"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tokio-util.workspace = true

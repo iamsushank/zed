@@ -5,12 +5,19 @@
 //! { "$shared": { "version": "v1" }, "dev": { "host": "localhost:8080" } }
 //! ```
 //!
-//! Lookup order for `{{name}}` with an environment selected: `run` overrides, the private
-//! environment, the public environment, private `$shared`, public `$shared`, file variables
-//! (`@name = …`), then dynamic variables. Without one, file variables come before `$shared`.
-//! `{{var}}` inside an override value is resolved without the override layer.
+//! Lookup order for `{{name}}` with an environment selected: `run` overrides,
+//! the private environment, the public environment, private `$shared`, public
+//! `$shared`, `client.global`, file variables (`@name = …`), `request.variables`,
+//! then dynamic variables. Without one: `run` overrides, `client.global`, file
+//! variables, private `$shared`, public `$shared`, `request.variables`, then
+//! dynamic variables. `{{var}}` inside an override value is resolved without the
+//! override layer.
+//! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
+//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`) are cached only for requests
+//! with pre-request scripts.
 
 use crate::{Error, Result};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -391,6 +398,8 @@ fn iso8601(secs: u64) -> String {
     )
 }
 
+type DynamicCache = Rc<RefCell<HashMap<String, String>>>;
+
 /// Resolves `{{name}}` references. File variables may reference other
 /// variables; unresolved names are collected in `missing` and left as written.
 pub struct Resolver<'a> {
@@ -399,8 +408,16 @@ pub struct Resolver<'a> {
     pub overrides: &'a [(String, String)],
     pub file_vars: &'a [(String, String)],
     pub env: Rc<HashMap<String, String>>,
+    /// Session variables from `client.global.set`.
+    pub globals: &'a HashMap<String, String>,
+    /// `request.variables.set` for this request. A script cannot override env,
+    /// `$shared`, `client.global`, or file variables.
+    pub request_vars: &'a HashMap<String, String>,
     /// An environment is selected: its values override file variables.
     pub env_first: bool,
+    /// Plain requests generate a fresh value per occurrence. Scripts share this cache with
+    /// `tryGetSubstituted` so the body that is signed is the body that is sent.
+    pub dynamic: Option<DynamicCache>,
     pub(crate) budget: Rc<crate::budget::Budget>,
 }
 
@@ -431,12 +448,26 @@ impl Resolver<'_> {
                 .map(|(_, v)| v)
         };
         let env = || self.env.get(name);
+        let global = || self.globals.get(name);
         let value = if self.env_first {
-            env().or_else(file)
+            env().or_else(global).or_else(file)
         } else {
-            file().or_else(env)
-        }?;
+            global().or_else(file).or_else(env)
+        }
+        .or_else(|| self.request_vars.get(name))?;
         Some((value, allow_overrides))
+    }
+
+    fn cached_dynamic(&self, name: &str) -> Option<String> {
+        let Some(cache) = &self.dynamic else {
+            return dynamic(name);
+        };
+        if let Some(v) = cache.borrow().get(name).cloned() {
+            return Some(v);
+        }
+        let v = dynamic(name)?;
+        cache.borrow_mut().insert(name.to_owned(), v.clone());
+        Some(v)
     }
 
     // Append directly into one output, even across recursive references. Charge
@@ -467,7 +498,7 @@ impl Resolver<'_> {
                 } else {
                     self.push(out, value);
                 }
-            } else if let Some(value) = dynamic(name) {
+            } else if let Some(value) = self.cached_dynamic(name) {
                 self.push(out, &value);
             } else {
                 missing.insert(name.to_owned());
@@ -522,11 +553,15 @@ mod tests {
             let envs = Environments::from_json(&json, "").unwrap();
             let vars = envs.variables(Some("dev"));
             assert_eq!(vars["value"], token);
+            let empty = HashMap::new();
             let resolver = Resolver {
                 overrides: &[],
                 file_vars: &[],
                 env: Rc::new(vars),
+                globals: &empty,
+                request_vars: &empty,
                 env_first: true,
+                dynamic: None,
                 budget: Default::default(),
             };
             let mut missing = BTreeSet::new();
@@ -734,11 +769,15 @@ mod tests {
             ("base".to_owned(), "https://{{host}}".to_owned()),
         ];
         let env = HashMap::from([("host".to_owned(), "example.com".to_owned())]);
+        let empty = HashMap::new();
         let r = Resolver {
             overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(env.clone()),
+            globals: &empty,
+            request_vars: &empty,
             env_first: true,
+            dynamic: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -751,7 +790,10 @@ mod tests {
             overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(env),
+            globals: &empty,
+            request_vars: &empty,
             env_first: false,
+            dynamic: None,
             budget: Default::default(),
         };
         assert_eq!(
@@ -770,13 +812,53 @@ mod tests {
     }
 
     #[test]
+    fn globals_resolve_between_env_and_file() {
+        let file_vars = vec![("token".to_owned(), "file".to_owned())];
+        let env = HashMap::from([("token".to_owned(), "env".to_owned())]);
+        let globals = HashMap::from([("token".to_owned(), "global".to_owned())]);
+        let request_vars = HashMap::new();
+        let with_env = Resolver {
+            overrides: &[],
+            file_vars: &file_vars,
+            env: Rc::new(env),
+            globals: &globals,
+            request_vars: &request_vars,
+            env_first: true,
+            dynamic: None,
+            budget: Default::default(),
+        };
+        assert_eq!(
+            with_env.substitute("{{token}}", &mut BTreeSet::new()),
+            "env"
+        );
+        let no_env = Resolver {
+            overrides: &[],
+            file_vars: &file_vars,
+            env: Rc::new(HashMap::new()),
+            globals: &globals,
+            request_vars: &request_vars,
+            env_first: false,
+            dynamic: None,
+            budget: Default::default(),
+        };
+        assert_eq!(
+            no_env.substitute("{{token}}", &mut BTreeSet::new()),
+            "global"
+        );
+    }
+
+    #[test]
     fn self_reference_terminates() {
         let file_vars = vec![("a".to_owned(), "{{a}}".to_owned())];
+        let empty = HashMap::new();
         let r = Resolver {
             overrides: &[],
             file_vars: &file_vars,
             env: Rc::new(HashMap::new()),
+            globals: &empty,
+            request_vars: &empty,
             env_first: true,
+            dynamic: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -827,11 +909,15 @@ mod tests {
 
     #[test]
     fn random_integer_with_bounds_is_substituted_and_bad_bounds_are_reported_missing() {
+        let empty = HashMap::new();
         let r = Resolver {
             overrides: &[],
             file_vars: &[],
             env: Rc::new(HashMap::new()),
+            globals: &empty,
+            request_vars: &empty,
             env_first: true,
+            dynamic: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -944,8 +1030,181 @@ mod tests {
         );
     }
 
+    fn layer<'a>(
+        file_vars: &'a [(String, String)],
+        env: HashMap<String, String>,
+        globals: &'a HashMap<String, String>,
+        request_vars: &'a HashMap<String, String>,
+        env_first: bool,
+        dynamic: Rc<RefCell<HashMap<String, String>>>,
+    ) -> Resolver<'a> {
+        Resolver {
+            overrides: &[],
+            file_vars,
+            env: Rc::new(env),
+            globals,
+            request_vars,
+            env_first,
+            dynamic: Some(dynamic),
+            budget: Default::default(),
+        }
+    }
+
     #[test]
-    fn override_wins_over_private_and_public_env_shared_and_file_variables() {
+    fn request_variables_come_after_file_variables_when_an_environment_is_selected() {
+        // private env, public env, private $shared and public $shared are already
+        // merged into `env` by `Environments::variables` (first wins).
+        let file_vars = vec![
+            ("only_file".into(), "file".into()),
+            ("file_and_request".into(), "file".into()),
+            ("global_and_file".into(), "file".into()),
+        ];
+        let env = HashMap::from([
+            ("only_env".into(), "env".into()),
+            ("env_and_global".into(), "env".into()),
+            ("env_and_request".into(), "env".into()),
+        ]);
+        let globals = HashMap::from([
+            ("env_and_global".into(), "global".into()),
+            ("global_and_file".into(), "global".into()),
+            ("only_global".into(), "global".into()),
+        ]);
+        let request_vars = HashMap::from([
+            ("only_env".into(), "request".into()),
+            ("env_and_request".into(), "request".into()),
+            ("only_global".into(), "request".into()),
+            ("only_file".into(), "request".into()),
+            ("file_and_request".into(), "request".into()),
+            ("only_request".into(), "request".into()),
+        ]);
+        let r = layer(
+            &file_vars,
+            env,
+            &globals,
+            &request_vars,
+            true,
+            Rc::new(RefCell::new(HashMap::new())),
+        );
+        let got = |name: &str| r.substitute(&format!("{{{{{name}}}}}"), &mut BTreeSet::new());
+        assert_eq!(got("only_env"), "env");
+        assert_eq!(got("env_and_global"), "env");
+        assert_eq!(got("env_and_request"), "env");
+        assert_eq!(got("only_global"), "global");
+        assert_eq!(got("global_and_file"), "global");
+        assert_eq!(got("only_file"), "file");
+        assert_eq!(got("file_and_request"), "file");
+        assert_eq!(got("only_request"), "request");
+    }
+
+    #[test]
+    fn without_an_environment_shared_comes_after_file_and_before_request_variables() {
+        let file_vars = vec![
+            ("only_file".into(), "file".into()),
+            ("file_and_shared".into(), "file".into()),
+            ("global_and_file".into(), "file".into()),
+        ];
+        let shared = HashMap::from([
+            ("only_shared".into(), "shared".into()),
+            ("file_and_shared".into(), "shared".into()),
+            ("shared_and_request".into(), "shared".into()),
+        ]);
+        let globals = HashMap::from([
+            ("only_global".into(), "global".into()),
+            ("global_and_file".into(), "global".into()),
+        ]);
+        let request_vars = HashMap::from([
+            ("only_shared".into(), "request".into()),
+            ("shared_and_request".into(), "request".into()),
+            ("only_file".into(), "request".into()),
+            ("only_request".into(), "request".into()),
+            ("only_global".into(), "request".into()),
+        ]);
+        let r = layer(
+            &file_vars,
+            shared,
+            &globals,
+            &request_vars,
+            false,
+            Rc::new(RefCell::new(HashMap::new())),
+        );
+        let got = |name: &str| r.substitute(&format!("{{{{{name}}}}}"), &mut BTreeSet::new());
+        assert_eq!(got("only_global"), "global");
+        assert_eq!(got("global_and_file"), "global");
+        assert_eq!(got("only_file"), "file");
+        assert_eq!(got("file_and_shared"), "file");
+        assert_eq!(got("only_shared"), "shared");
+        assert_eq!(got("shared_and_request"), "shared");
+        assert_eq!(got("only_request"), "request");
+    }
+
+    #[test]
+    fn two_uuid_placeholders_in_one_scripted_request_are_equal() {
+        let empty = HashMap::new();
+        let dynamic = Rc::new(RefCell::new(HashMap::new()));
+        let r = layer(
+            &[],
+            HashMap::new(),
+            &empty,
+            &empty,
+            false,
+            Rc::clone(&dynamic),
+        );
+        let both = r.substitute("{{$uuid}} {{$uuid}} {{$random.uuid}}", &mut BTreeSet::new());
+        let mut parts = both.split_whitespace();
+        let first = parts.next().unwrap();
+        let second = parts.next().unwrap();
+        let other = parts.next().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 36);
+        assert_eq!(other.len(), 36);
+        assert!(dynamic.borrow().contains_key("$uuid"));
+        assert!(dynamic.borrow().contains_key("$random.uuid"));
+        assert_eq!(r.substitute("{{$uuid}}", &mut BTreeSet::new()), first);
+    }
+
+    #[test]
+    fn substituted_body_with_uuid_matches_the_sent_body() {
+        let text =
+            "< {% %}\nPOST https://example.com/x\nContent-Type: text/plain\n\nid={{$uuid}}\n";
+        let parsed = crate::parse::parse(text).unwrap();
+        let raw = parsed.request(0).unwrap();
+        let envs = Environments::default();
+        let empty = HashMap::new();
+        let dynamic = Rc::new(RefCell::new(HashMap::new()));
+        let resolver = layer(
+            &[],
+            envs.variables(None),
+            &empty,
+            &empty,
+            false,
+            Rc::clone(&dynamic),
+        );
+        let seen =
+            crate::exec::preview_substituted_body(&raw.body, &raw.headers, &resolver, None, None)
+                .unwrap();
+        let prepared = crate::exec::prepare_with(
+            raw,
+            &crate::exec::Substitution {
+                budget: Default::default(),
+                file_vars: &[],
+                envs: &envs,
+                env: None,
+                globals: &empty,
+                base_dir: None,
+                request_vars: &empty,
+                dynamic: &dynamic,
+                overrides: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared.body.unwrap().display(), seen);
+        assert!(seen.starts_with("id="), "{seen}");
+        assert!(!seen.contains("{{"));
+        assert_eq!(seen, format!("id={}", dynamic.borrow()["$uuid"]));
+    }
+
+    #[test]
+    fn override_wins_over_private_and_public_env_shared_client_global_file_and_request_variables() {
         let envs = Environments::from_json(
             r#"{"$shared":{"host":"public-shared","only_public_shared":"ps"},"dev":{"host":"public","only_public":"public"}}"#,
             r#"{"$shared":{"host":"private-shared","only_private_shared":"prs"},"dev":{"host":"private","only_private":"private"}}"#,
@@ -959,11 +1218,23 @@ mod tests {
             ("host".to_owned(), "file".to_owned()),
             ("only_file".to_owned(), "file".to_owned()),
         ];
+        let globals = HashMap::from([
+            ("host".to_owned(), "global".to_owned()),
+            ("only_global".to_owned(), "global".to_owned()),
+        ]);
+        let request_vars = HashMap::from([
+            ("host".to_owned(), "request".to_owned()),
+            ("only_request".to_owned(), "request".to_owned()),
+        ]);
+        let dynamic = Rc::new(RefCell::new(HashMap::new()));
         let resolver = Resolver {
             overrides: &overrides,
             file_vars: &file_vars,
             env: Rc::new(envs.variables(Some("dev"))),
+            globals: &globals,
+            request_vars: &request_vars,
             env_first: true,
+            dynamic: Some(dynamic),
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -988,8 +1259,104 @@ mod tests {
             resolver.substitute("{{only_public_shared}}", &mut missing),
             "ps"
         );
+        assert_eq!(
+            resolver.substitute("{{only_global}}", &mut missing),
+            "global"
+        );
         assert_eq!(resolver.substitute("{{only_file}}", &mut missing), "file");
+        assert_eq!(
+            resolver.substitute("{{only_request}}", &mut missing),
+            "request"
+        );
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn precedence_unchanged_without_override() {
+        let file_vars = vec![
+            ("only_file".into(), "file".into()),
+            ("file_and_request".into(), "file".into()),
+            ("global_and_file".into(), "file".into()),
+            ("host".into(), "file".into()),
+        ];
+        let env = HashMap::from([
+            ("only_env".into(), "env".into()),
+            ("env_and_global".into(), "env".into()),
+            ("host".into(), "env".into()),
+        ]);
+        let globals = HashMap::from([
+            ("only_global".into(), "global".into()),
+            ("global_and_file".into(), "global".into()),
+            ("env_and_global".into(), "global".into()),
+            ("host".into(), "global".into()),
+        ]);
+        let request_vars = HashMap::from([
+            ("only_request".into(), "request".into()),
+            ("file_and_request".into(), "request".into()),
+            ("host".into(), "request".into()),
+        ]);
+        let dynamic = Rc::new(RefCell::new(HashMap::new()));
+        let with_env = layer(
+            &file_vars,
+            env,
+            &globals,
+            &request_vars,
+            true,
+            Rc::clone(&dynamic),
+        );
+        assert_eq!(with_env.substitute("{{host}}", &mut BTreeSet::new()), "env");
+        assert_eq!(
+            with_env.substitute("{{only_env}}", &mut BTreeSet::new()),
+            "env"
+        );
+        assert_eq!(
+            with_env.substitute("{{env_and_global}}", &mut BTreeSet::new()),
+            "env"
+        );
+        assert_eq!(
+            with_env.substitute("{{only_global}}", &mut BTreeSet::new()),
+            "global"
+        );
+        assert_eq!(
+            with_env.substitute("{{global_and_file}}", &mut BTreeSet::new()),
+            "global"
+        );
+        assert_eq!(
+            with_env.substitute("{{only_file}}", &mut BTreeSet::new()),
+            "file"
+        );
+        assert_eq!(
+            with_env.substitute("{{file_and_request}}", &mut BTreeSet::new()),
+            "file"
+        );
+        assert_eq!(
+            with_env.substitute("{{only_request}}", &mut BTreeSet::new()),
+            "request"
+        );
+        let no_env = layer(
+            &file_vars,
+            HashMap::new(),
+            &globals,
+            &request_vars,
+            false,
+            dynamic,
+        );
+        assert_eq!(
+            no_env.substitute("{{host}}", &mut BTreeSet::new()),
+            "global"
+        );
+        assert_eq!(
+            no_env.substitute("{{only_file}}", &mut BTreeSet::new()),
+            "file"
+        );
+        assert_eq!(
+            no_env.substitute("{{file_and_request}}", &mut BTreeSet::new()),
+            "file"
+        );
+        assert_eq!(
+            no_env.substitute("{{only_request}}", &mut BTreeSet::new()),
+            "request"
+        );
     }
 
     #[test]
@@ -999,11 +1366,15 @@ mod tests {
             ("base".to_owned(), "from-override".to_owned()),
         ];
         let env = HashMap::from([("base".to_owned(), "from-env".to_owned())]);
+        let empty = HashMap::new();
         let resolver = Resolver {
             overrides: &overrides,
             file_vars: &[],
             env: Rc::new(env),
+            globals: &empty,
+            request_vars: &empty,
             env_first: true,
+            dynamic: None,
             budget: Default::default(),
         };
         assert_eq!(
@@ -1013,7 +1384,7 @@ mod tests {
     }
 
     #[test]
-    fn environment_resolves_from_env_file_while_bodies_resolve_from_file() {
+    fn environment_resolves_from_env_file_while_bodies_handlers_and_script_js_resolve_from_file() {
         let tmp = tempfile::tempdir().unwrap();
         let caller = tmp.path().join("orders.http");
         std::fs::write(&caller, "GET https://example.test/\n").unwrap();
@@ -1026,10 +1397,12 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(nested.join(PUBLIC_FILE), r#"{"dev":{"host":"from-leaf"}}"#).unwrap();
         std::fs::write(nested.join("body.txt"), "BODY").unwrap();
+        std::fs::write(nested.join("sign.js"), "client.log(\"signed\");\n").unwrap();
+        std::fs::write(nested.join("handler.js"), "client.log(\"handled\");\n").unwrap();
         let leaf = nested.join("leaf.http");
-        let text = "GET https://{{host}}/x\n\n< ./body.txt\n";
+        let text = "< ./sign.js\nGET https://{{host}}/x\n\n< ./body.txt\n\n> ./handler.js\n";
         std::fs::write(&leaf, text).unwrap();
-        let prepared = crate::prepare(
+        let prepared = crate::prepare_run(
             &crate::RunInput {
                 text,
                 index: 0,
@@ -1039,11 +1412,23 @@ mod tests {
                 overrides: &[],
                 env_file: Some(&caller),
             },
+            &HashMap::new(),
             &crate::CancellationToken::new(),
         )
         .unwrap();
-        assert!(prepared.url.contains("from-caller"), "{}", prepared.url);
-        assert!(!prepared.url.contains("from-leaf"), "{}", prepared.url);
-        assert_eq!(prepared.body.unwrap().display(), "BODY");
+        assert!(
+            prepared.request.url.contains("from-caller"),
+            "{}",
+            prepared.request.url
+        );
+        assert!(
+            !prepared.request.url.contains("from-leaf"),
+            "{}",
+            prepared.request.url
+        );
+        assert_eq!(prepared.request.body.unwrap().display(), "BODY");
+        let logs = prepared.pre_result.expect("pre-request ran").logs;
+        assert_eq!(logs, vec!["signed".to_owned()]);
+        assert_eq!(prepared.handlers, ["client.log(\"handled\");\n"]);
     }
 }

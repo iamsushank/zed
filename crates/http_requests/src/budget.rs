@@ -4,6 +4,7 @@ use crate::{CancellationToken, Error, Result};
 use std::cell::Cell;
 use std::io::Read;
 use std::path::Path;
+use std::time::Instant;
 
 pub(crate) const MAX_BYTES: usize = 64 << 20;
 
@@ -12,6 +13,8 @@ pub(crate) const MAX_REQUEST_BYTES: usize = 256 << 20;
 
 pub(crate) struct Budget {
     pub cancel: CancellationToken,
+    /// By when the running script has to end.
+    pub deadline: Cell<Option<Instant>>,
     limit: usize,
     remaining: Cell<usize>,
     exhausted: Cell<bool>,
@@ -35,6 +38,7 @@ impl Budget {
     fn with_limit(cancel: &CancellationToken, limit: usize) -> Self {
         Self {
             cancel: cancel.clone(),
+            deadline: Cell::new(None),
             limit,
             remaining: Cell::new(limit),
             exhausted: Cell::new(false),
@@ -50,12 +54,21 @@ impl Budget {
     }
 
     pub fn active(&self) -> bool {
-        !self.exhausted.get() && !self.cancel.is_cancelled()
+        !self.exhausted.get() && !self.cancel.is_cancelled() && !self.is_late()
+    }
+
+    fn is_late(&self) -> bool {
+        self.deadline
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     pub fn check(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Err(Error::cancelled());
+        }
+        if self.is_late() {
+            return Err(Error::invalid("pre-request script: timed out after 500 ms"));
         }
         if self.exhausted.get() {
             return Err(Error::invalid(format!(

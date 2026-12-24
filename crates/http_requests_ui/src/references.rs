@@ -224,6 +224,22 @@ fn run_target(written: &str) -> &str {
     }
 }
 
+/// The names of the variables that a script sets, where they are written as plain strings.
+pub fn script_variables(source: &str) -> impl Iterator<Item = &str> {
+    ["request.variables.set(", "client.global.set("]
+        .into_iter()
+        .flat_map(move |call| source.split(call).skip(1))
+        .filter_map(|rest| {
+            let rest = rest.trim_start();
+            let quote = rest
+                .chars()
+                .next()
+                .filter(|quote| matches!(quote, '"' | '\'' | '`'))?;
+            let (name, _) = rest.get(1..)?.split_once(quote)?;
+            (!name.contains(['\\', '\n', '$'])).then_some(name)
+        })
+}
+
 /// The `@name = value` lines that define `name`: the row and the columns of the name.
 pub fn file_variable_definitions(text: &str, name: &str) -> Vec<(u32, Range<u32>)> {
     text.lines()
@@ -243,6 +259,15 @@ pub fn file_variable_definitions(text: &str, name: &str) -> Vec<(u32, Range<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_variables_of_a_script() {
+        let source = "request.variables.set('sig', x);\nclient.global.set( \"token\", 1);\nclient.global.set(name, 1);\nclient.global.set(`a${b}`, 1);\nclient.global.set('open";
+        assert_eq!(
+            script_variables(source).collect::<Vec<_>>(),
+            ["sig", "token"]
+        );
+    }
 
     fn complete(before: &str) -> Option<(usize, bool)> {
         header_completion(before).map(|found| (found.prefix_length, found.is_name))

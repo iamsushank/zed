@@ -2,9 +2,11 @@
 //! in the project, newest first. The number of entries and their size are limited.
 //!
 //! Credentials do not reach the disk: the values of [`SECRET_HEADERS`], of the private environment
-//! file and the password in a URL are replaced. The body of a response is saved as received.
+//! file, the values that scripts set and the password in a URL are replaced. The body of a response
+//! is saved as received.
 
 use crate::exec::{HttpResponse, PreparedRequest};
+use crate::script::{HttpPreScriptResult, HttpScriptResult};
 use crate::{Error, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -53,9 +55,14 @@ pub struct HttpExchange {
     pub entry: HistoryEntry,
     pub request: PreparedRequest,
     pub response: Option<HttpResponse>,
-    /// The request has response handlers, which were not run.
-    #[serde(default)]
-    pub skipped_handlers: bool,
+    /// Response-handler script outcome; absent when the request had no handlers
+    /// or when reading history written before scripts existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<HttpScriptResult>,
+    /// Pre-request script logs. Absent when the request had no pre-request script,
+    /// or when reading history written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_script: Option<HttpPreScriptResult>,
 }
 
 pub struct History {
@@ -239,6 +246,22 @@ fn redacted(exchange: &HttpExchange) -> HttpExchange {
             redirect.location = url(&redirect.location);
         }
     }
+    let texts = |texts: &mut Vec<String>| {
+        for line in texts {
+            *line = text(line);
+        }
+    };
+    if let Some(script) = &mut exchange.pre_script {
+        texts(&mut script.logs);
+    }
+    if let Some(script) = &mut exchange.script {
+        texts(&mut script.logs);
+        script.error = script.error.as_deref().map(text);
+        for test in &mut script.tests {
+            test.name = text(&test.name);
+            test.message = test.message.as_deref().map(text);
+        }
+    }
     exchange
 }
 
@@ -321,7 +344,8 @@ mod tests {
                 secrets: vec![],
             },
             response: None,
-            skipped_handlers: false,
+            script: None,
+            pre_script: None,
         }
     }
 
@@ -353,6 +377,42 @@ mod tests {
         assert!(h.get("../x").is_err());
         h.clear().unwrap();
         assert!(h.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_without_pre_script_reads_as_none() {
+        let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"GET","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"GET","url":"http://x","headers":[],"body":null},"response":null,"skippedHandlers":true}"#;
+        let exchange: HttpExchange = serde_json::from_str(json).unwrap();
+        assert!(exchange.pre_script.is_none() && exchange.script.is_none());
+        assert!(!serde_json::to_string(&exchange).unwrap().contains("cript"));
+    }
+
+    #[test]
+    fn the_output_of_scripts_is_saved_without_the_values_they_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = History::new(tmp.path().join("h"));
+        let mut saved = exchange("p1");
+        saved.request.secrets = vec!["token-1".into()];
+        saved.pre_script = Some(HttpPreScriptResult {
+            logs: vec!["signed".into(), "with token-1".into()],
+        });
+        saved.script = Some(HttpScriptResult {
+            tests: vec![crate::HttpScriptTest {
+                name: "has token-1".into(),
+                passed: false,
+                message: Some("not token-1".into()),
+            }],
+            logs: vec!["got token-1".into()],
+            error: Some("no token-1".into()),
+        });
+        h.add(&saved).unwrap();
+        let loaded = h.get("p1").unwrap();
+        assert_eq!(loaded.pre_script.unwrap().logs, ["signed", "with ***"]);
+        let script = loaded.script.unwrap();
+        assert_eq!(script.logs, ["got ***"]);
+        assert_eq!(script.error.as_deref(), Some("no ***"));
+        assert_eq!(script.tests[0].name, "has ***");
+        assert_eq!(script.tests[0].message.as_deref(), Some("not ***"));
     }
 
     fn response(bytes: &[u8]) -> HttpResponse {

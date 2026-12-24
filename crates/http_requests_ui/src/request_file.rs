@@ -6,7 +6,7 @@ use crate::{
     client::{self, Target},
     completion::RequestCompletions,
     navigation::RequestNavigation,
-    show_error, show_message,
+    references, show_error, show_message,
     syntax::{self, Token},
 };
 use anyhow::Context as _;
@@ -212,7 +212,7 @@ struct Analysis {
     highlights: Vec<Vec<Range<Anchor>>>,
     /// `{{name}}` in the text, without the ones that are computed.
     variables: Vec<(String, Range<Anchor>)>,
-    /// The names of `@name = value` lines.
+    /// The names of `@name = value` lines, and the ones that the scripts in the text set.
     defined: HashSet<String>,
     error: Option<SharedString>,
 }
@@ -236,6 +236,14 @@ impl Analysis {
             Ok(file) => {
                 this.defined = file.variables.into_iter().map(|(name, _)| name).collect();
                 for entry in file.entries {
+                    if let parse::Entry::Request(request) = &entry {
+                        for script in request.pre_scripts.iter().chain(&request.handlers) {
+                            if let parse::Script::Inline(source) = script {
+                                let names = references::script_variables(source);
+                                this.defined.extend(names.map(str::to_owned));
+                            }
+                        }
+                    }
                     let block = match entry {
                         parse::Entry::Request(request) => request.block,
                         parse::Entry::Run(run) => run.block,
@@ -285,6 +293,8 @@ pub struct RequestFile {
     /// The variables of the selected environment.
     environment_variables: HashSet<String>,
     environment_error: Option<SharedString>,
+    /// The variables that scripts have set in this project.
+    global_names: HashSet<String>,
     unresolved: Vec<SharedString>,
     shown_run: Option<Option<u32>>,
     update_task: Task<()>,
@@ -305,6 +315,7 @@ impl RequestFile {
         cx: &mut Context<Self>,
     ) -> Self {
         let client = HttpClient::for_project(project, cx);
+        let global_names = client.read(cx).globals().names().into_iter().collect();
         let subscriptions = vec![
             cx.subscribe(&buffer, |this, _, event, cx| {
                 if matches!(event, BufferEvent::Edited { .. }) {
@@ -320,7 +331,14 @@ impl RequestFile {
                     this.load_environments(cx);
                 }
             }),
-            cx.observe(&client, |this, _, cx| this.show_run_buttons(cx)),
+            cx.observe(&client, |this, client, cx| {
+                this.show_run_buttons(cx);
+                let names = client.read(cx).globals().names().into_iter().collect();
+                if this.global_names != names {
+                    this.global_names = names;
+                    this.show_highlights(cx);
+                }
+            }),
             cx.observe_global::<SettingsStore>(|this, cx| this.show_highlights(cx)),
             cx.observe_global::<theme::GlobalTheme>(|this, cx| this.show_highlights(cx)),
         ];
@@ -332,6 +350,7 @@ impl RequestFile {
             environments: Vec::new(),
             environment_variables: HashSet::default(),
             environment_error: None,
+            global_names,
             unresolved: Vec::new(),
             shown_run: None,
             update_task: Task::ready(()),
@@ -364,6 +383,7 @@ impl RequestFile {
             .flat_map(|analysis| analysis.defined.iter());
         let mut names: Vec<String> = defined
             .chain(&self.environment_variables)
+            .chain(&self.global_names)
             .cloned()
             .chain(DYNAMIC_VARIABLES.map(str::to_owned))
             .collect();
@@ -522,7 +542,10 @@ impl RequestFile {
         let mut unresolved_ranges = Vec::new();
         self.unresolved.clear();
         for (name, range) in &analysis.variables {
-            if analysis.defined.contains(name) || self.environment_variables.contains(name) {
+            if analysis.defined.contains(name)
+                || self.environment_variables.contains(name)
+                || self.global_names.contains(name)
+            {
                 continue;
             }
             unresolved_ranges.push(range.clone());
@@ -602,6 +625,7 @@ impl RequestFile {
         };
         let source = self.source(cx);
         let environment = self.environment(cx);
+        let globals = self.client.read(cx).globals().snapshot();
         cx.spawn(async move |_, cx| {
             let result = async {
                 let source = source?;
@@ -614,7 +638,11 @@ impl RequestFile {
                         source.root.as_deref(),
                         environment.as_deref(),
                     );
-                    anyhow::Ok(http_requests::curl(&input, &CancellationToken::new())?)
+                    anyhow::Ok(http_requests::curl(
+                        &input,
+                        &globals,
+                        &CancellationToken::new(),
+                    )?)
                 })
                 .await
             }

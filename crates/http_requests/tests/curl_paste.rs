@@ -127,10 +127,11 @@ async fn sent_by_the_client(dir: &Path, text: &str, listener: &TcpListener) -> O
     let file = dir.join("requests.http");
     let client = client();
     let cancel = CancellationToken::new();
+    let globals = Default::default();
     let input = RunInput::new(text, 0, Some(&file), Some(dir), None);
     let both = async {
         tokio::join!(
-            http_requests::run(&client, input, &cancel),
+            http_requests::run(&client, input, &globals, &cancel),
             receive(listener)
         )
         .1

@@ -1,7 +1,8 @@
 This crate contains code from OpenIDEA, used under the
 Apache License, Version 2.0 (see LICENSE-APACHE). The files were changed: they
-use the error type, the HTTP client and the storage of this application, and the
-parts that run JavaScript and read proxy auto-configuration were removed.
+use the error type, the HTTP client and the storage of this application, scripts
+run on threads of their own with more limits, and the parts that read proxy
+auto-configuration were removed.
 
 OpenIDEA
 Copyright 2026 OpenIDEA contributors
