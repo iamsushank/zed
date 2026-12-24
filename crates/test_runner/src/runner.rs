@@ -453,9 +453,11 @@ pub fn spawn_test_process(
             return None;
         };
         let args = prepare_test_args(framework, &command_name, &task.args);
-        let builder = ShellBuilder::new(&task.shell, cfg!(windows))
-            .non_interactive()
-            .redirect_stdin_to_dev_null();
+        let builder = ShellBuilder::new(&task.shell, cfg!(windows)).non_interactive();
+        let builder = match &task.input_file {
+            Some(input_file) => builder.redirect_stdin_from_file(&input_file.to_string_lossy()),
+            None => builder.redirect_stdin_to_dev_null(),
+        };
         let (program, built_args) = builder.build_no_quote(Some(command_name), &args);
 
         let mut command = util::command::new_std_command(program);
@@ -748,6 +750,35 @@ echo 'diagnostic on stderr' >&2
         std::fs::write(&path, script).expect("write script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_process_reads_the_redirected_input() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let input_file = directory.path().join("the input.txt");
+        std::fs::write(&input_file, "from the file\n").expect("write input");
+        let task = SpawnInTerminal {
+            command: Some(fake_executable(
+                directory.path(),
+                "go",
+                "#!/bin/sh\ncat >&2\n",
+            )),
+            cwd: Some(directory.path().to_path_buf()),
+            input_file: Some(input_file),
+            ..Default::default()
+        };
+        let (sender, receiver) = async_channel::unbounded();
+        let (_handle, process) =
+            spawn_test_process(task, TestFramework::Go, HashMap::default(), sender);
+        smol::block_on(process).expect("exit result").expect("exit");
+        let mut lines = Vec::new();
+        while let Ok(message) = receiver.try_recv() {
+            if let RunnerMessage::RawLine { line, .. } = message {
+                lines.push(line);
+            }
+        }
+        assert_eq!(lines, ["from the file"]);
     }
 
     #[cfg(unix)]

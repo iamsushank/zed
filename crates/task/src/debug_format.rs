@@ -279,6 +279,17 @@ pub struct DebugScenario {
     /// that is already running or is started by another process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp_connection: Option<TcpArgumentsTemplate>,
+    /// The task that this scenario debugs, if something has to happen before it starts.
+    #[serde(skip)]
+    pub launched_task: Option<Box<TaskTemplate>>,
+}
+
+impl DebugScenario {
+    /// Keeps what `task` needs before it starts, which the scenario itself has no place for.
+    pub fn launched_from(mut self, task: &TaskTemplate) -> Self {
+        self.launched_task = task.needs_preparation().then(|| Box::new(task.clone()));
+        self
+    }
 }
 
 /// A group of Debug Tasks defined in a JSON file.

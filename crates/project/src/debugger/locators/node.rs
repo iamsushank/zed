@@ -60,6 +60,7 @@ impl DapLocator for NodeLocator {
             build: None,
             config,
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

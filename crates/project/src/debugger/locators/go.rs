@@ -183,6 +183,7 @@ impl DapLocator for GoLocator {
                     build: None,
                     config,
                     tcp_connection: None,
+                    launched_task: None,
                 })
             }
             "run" => {
@@ -227,6 +228,7 @@ impl DapLocator for GoLocator {
                     build: None,
                     config,
                     tcp_connection: None,
+                    launched_task: None,
                 })
             }
             _ => None,

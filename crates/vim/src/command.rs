@@ -2471,6 +2471,7 @@ impl ShellExec {
                     show_command: false,
                     show_rerun: false,
                     save: SaveStrategy::default(),
+                    input_file: None,
                 };
 
                 let task_status = workspace.spawn_in_terminal(spawn_in_terminal, window, cx);

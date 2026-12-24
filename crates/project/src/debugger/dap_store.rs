@@ -425,7 +425,7 @@ impl DapStore {
         cx.background_spawn(async move {
             for locator in locators.values() {
                 if let Some(scenario) = locator.create_scenario(&build, &label, &adapter).await {
-                    return Some(scenario);
+                    return Some(scenario.launched_from(&build));
                 }
             }
             None

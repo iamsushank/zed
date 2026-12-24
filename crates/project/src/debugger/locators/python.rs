@@ -88,6 +88,7 @@ impl DapLocator for PythonLocator {
             build: None,
             config,
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

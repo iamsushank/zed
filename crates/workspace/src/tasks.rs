@@ -1,19 +1,21 @@
-use std::process::ExitStatus;
+use std::{path::PathBuf, process::ExitStatus};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashSet;
+use futures::{FutureExt as _, future::LocalBoxFuture};
 use gpui::{
     App, AppContext, AsyncWindowContext, Context, Entity, Global, Task, TaskExt, WeakEntity,
 };
 use language::Buffer;
-use project::{Project, TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
+use project::{Project, TaskSourceKind, Worktree, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
 use task::{
-    DebugScenario, ResolvedTask, SaveStrategy, SharedTaskContext, SpawnInTerminal, TaskContext,
-    TaskHook, TaskTemplate, TaskVariables, VariableName,
+    BeforeLaunchTask, DebugScenario, LaunchPreparation, ResolvedTask, SaveStrategy,
+    SharedTaskContext, SpawnInTerminal, TaskContext, TaskHook, TaskTemplate, TaskVariables,
+    VariableName,
 };
 use ui::{IconName, Window};
-use util::TryFutureExt;
+use util::{ResultExt as _, TryFutureExt};
 
 use crate::{SaveIntent, Toast, Workspace, notifications::NotificationId};
 
@@ -162,7 +164,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let spawn_in_terminal = resolved_task.resolved.clone();
+        let task_to_spawn = resolved_task.clone();
         if !omit_history {
             if let Some(debugger_provider) = self.debugger_provider.as_ref() {
                 debugger_provider.task_scheduled(cx);
@@ -181,35 +183,9 @@ impl Workspace {
 
         if self.terminal_provider.is_some() || self.test_runner_provider.is_some() {
             let task = cx.spawn_in(window, async move |workspace, cx| {
-                Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
-
-                // The provider reads and updates the workspace itself, so it has to be called
-                // while the workspace isn't being updated.
-                let test_runner_task = workspace
-                    .read_with(cx, |workspace, _| workspace.test_runner_provider.clone())
-                    .ok()
-                    .flatten()
-                    .and_then(|provider| {
-                        cx.update(|window, cx| provider.try_run(&spawn_in_terminal, window, cx))
-                            .ok()
-                            .flatten()
-                    });
-                let spawn_task = test_runner_task.or_else(|| {
-                    workspace
-                        .update_in(cx, |workspace, window, cx| {
-                            workspace
-                                .terminal_provider
-                                .as_ref()
-                                .map(|terminal_provider| {
-                                    terminal_provider.spawn(spawn_in_terminal, window, cx)
-                                })
-                        })
-                        .ok()
-                        .flatten()
-                });
-                if let Some(spawn_task) = spawn_task {
-                    let res = cx.background_spawn(spawn_task).await;
-                    let result = match res {
+                Self::save_for_task(&workspace, task_to_spawn.resolved.save, cx).await;
+                let result = match Self::prepare_task_launch(&workspace, task_to_spawn, cx).await {
+                    Ok(task) => match Self::spawn_saved_task(&workspace, task.resolved, cx).await {
                         Some(Ok(status)) => {
                             if status.success() {
                                 log::debug!("Task spawn succeeded");
@@ -231,16 +207,213 @@ impl Workspace {
                             log::debug!("Task spawn got cancelled");
                             ScheduledTaskResult::Cancelled
                         }
-                    };
-                    if let Some(on_complete) = on_complete {
-                        on_complete(result, cx);
-                    }
-                } else if let Some(on_complete) = on_complete {
-                    on_complete(ScheduledTaskResult::Cancelled, cx);
+                    },
+                    Err(_) => ScheduledTaskResult::SpawnFailed,
+                };
+                if let Some(on_complete) = on_complete {
+                    on_complete(result, cx);
                 }
             });
             self.scheduled_tasks.push(task);
         }
+    }
+
+    /// Starts a task in the test runner or a terminal, and waits for its end.
+    async fn spawn_saved_task(
+        workspace: &WeakEntity<Self>,
+        spawn_in_terminal: SpawnInTerminal,
+        cx: &mut AsyncWindowContext,
+    ) -> Option<Result<ExitStatus>> {
+        // The provider reads and updates the workspace itself, so it has to be called
+        // while the workspace isn't being updated.
+        let test_runner_task = workspace
+            .read_with(cx, |workspace, _| workspace.test_runner_provider.clone())
+            .ok()
+            .flatten()
+            .and_then(|provider| {
+                cx.update(|window, cx| provider.try_run(&spawn_in_terminal, window, cx))
+                    .ok()
+                    .flatten()
+            });
+        let spawn_task = test_runner_task.or_else(|| {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace
+                        .terminal_provider
+                        .as_ref()
+                        .map(|terminal_provider| {
+                            terminal_provider.spawn(spawn_in_terminal, window, cx)
+                        })
+                })
+                .ok()
+                .flatten()
+        })?;
+        cx.background_spawn(spawn_task).await
+    }
+
+    /// Runs what `task` wants to run first, and reads its environment files. If it fails, the
+    /// task must not start; the user has been told why.
+    pub async fn prepare_task_launch(
+        workspace: &WeakEntity<Self>,
+        task: ResolvedTask,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<ResolvedTask> {
+        let label = task.resolved.label.clone();
+        let result = Self::prepare_launch(workspace, task, Vec::new(), cx).await;
+        if let Err(error) = &result {
+            workspace
+                .update(cx, |workspace, cx| {
+                    let id = NotificationId::unique::<LaunchPreparation>();
+                    let message = format!("'{label}' was not started. {error:#}");
+                    workspace.show_toast(Toast::new(id, message), cx);
+                })
+                .log_err();
+        }
+        result
+    }
+
+    /// `callers` are the labels of the tasks that wait for this one.
+    fn prepare_launch<'a>(
+        workspace: &'a WeakEntity<Self>,
+        mut task: ResolvedTask,
+        mut callers: Vec<String>,
+        cx: &'a mut AsyncWindowContext,
+    ) -> LocalBoxFuture<'a, Result<ResolvedTask>> {
+        async move {
+            let Some(preparation) = task.preparation.take() else {
+                return Ok(task);
+            };
+            let (root, fs) = workspace.read_with(cx, |workspace, cx| {
+                let project = workspace.project.read(cx);
+                ensure!(
+                    !TrustedWorktrees::has_restricted_worktrees(&project.worktree_store(), cx),
+                    "Trust this project first"
+                );
+                ensure!(
+                    project.is_local()
+                        || (preparation.env_files.is_empty() && preparation.input_file.is_none()),
+                    "Environment files and input files are not available in remote and shared projects"
+                );
+                let worktree = workspace.worktree_for_task(&task, cx);
+                let root = worktree.map(|worktree| {
+                    let worktree = worktree.read(cx);
+                    worktree
+                        .root_dir()
+                        .unwrap_or_else(|| worktree.abs_path())
+                        .to_path_buf()
+                });
+                anyhow::Ok((root, project.fs().clone()))
+            })??;
+
+            callers.push(task.original_task().label.clone());
+            for step in &preparation.before_launch {
+                let name = match step {
+                    BeforeLaunchTask::Run(name) | BeforeLaunchTask::Command(name) => name,
+                };
+                Self::run_before_launch(workspace, step, &task, &preparation, &callers, cx)
+                    .await
+                    .with_context(|| format!("Before launch: '{name}'"))?;
+            }
+
+            // A step before the launch may have written the files.
+            let resolve = |path: &String| match &root {
+                Some(root) => root.join(path),
+                None => PathBuf::from(path),
+            };
+            let mut texts = Vec::new();
+            for path in preparation.env_files.iter().map(resolve) {
+                let text = fs.load(&path).await;
+                texts.push(text.with_context(|| format!("Cannot read {}", path.display()))?);
+            }
+            task.add_env_files(&texts);
+            if let Some(path) = preparation.input_file.as_ref().map(resolve) {
+                ensure!(
+                    fs.is_file(&path).await,
+                    "Cannot redirect the input: {} is not a file",
+                    path.display()
+                );
+                task.resolved.input_file = Some(path);
+            }
+            Ok(task)
+        }
+        .boxed_local()
+    }
+
+    async fn run_before_launch(
+        workspace: &WeakEntity<Self>,
+        step: &BeforeLaunchTask,
+        task: &ResolvedTask,
+        preparation: &LaunchPreparation,
+        callers: &[String],
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let template = match step {
+            BeforeLaunchTask::Command(line) => {
+                ensure!(!line.trim().is_empty(), "The command is empty");
+                TaskTemplate {
+                    label: line.clone(),
+                    command: line.clone(),
+                    cwd: task.original_task().cwd.clone(),
+                    shell: task.original_task().shell.clone(),
+                    show_summary: true,
+                    show_command: true,
+                    ..TaskTemplate::default()
+                }
+            }
+            BeforeLaunchTask::Run(label) => {
+                ensure!(
+                    !callers.contains(label),
+                    "The configurations wait for each other"
+                );
+                let template = workspace.read_with(cx, |workspace, cx| {
+                    let worktree = workspace.worktree_for_task(task, cx);
+                    let inventory = workspace
+                        .project
+                        .read(cx)
+                        .task_store()
+                        .read(cx)
+                        .task_inventory()?;
+                    Some(inventory.read(cx).task_template_by_label(
+                        None,
+                        worktree.map(|worktree| worktree.read(cx).id()),
+                        label,
+                        cx,
+                    ))
+                })?;
+                match template {
+                    Some(template) => template.await,
+                    None => None,
+                }
+                .context("There is no such configuration")?
+            }
+        };
+        let mut step_task = template
+            .resolve_task("before-launch", &preparation.task_context)
+            .context("It uses a variable that has no value here")?;
+        // It is not in the history of tasks, where a rerun looks for it.
+        step_task.resolved.show_rerun = false;
+        Self::save_for_task(workspace, step_task.resolved.save, cx).await;
+        let step_task = Self::prepare_launch(workspace, step_task, callers.to_vec(), cx).await?;
+        match Self::spawn_saved_task(workspace, step_task.resolved, cx).await {
+            Some(Ok(status)) if status.success() => Ok(()),
+            Some(Ok(status)) => match status.code() {
+                Some(code) => bail!("Failed with exit code {code}"),
+                None => bail!("Was stopped"),
+            },
+            Some(Err(error)) => Err(error),
+            None => bail!("Was cancelled"),
+        }
+    }
+
+    /// The project folder that holds the working directory of `task`, else the first one.
+    fn worktree_for_task(&self, task: &ResolvedTask, cx: &App) -> Option<Entity<Worktree>> {
+        let project = self.project.read(cx);
+        task.resolved
+            .cwd
+            .as_deref()
+            .and_then(|cwd| project.find_worktree(cwd, cx))
+            .map(|(worktree, _)| worktree)
+            .or_else(|| project.visible_worktrees(cx).next())
     }
 
     pub async fn save_for_task(
@@ -429,7 +602,7 @@ mod tests {
     };
     use gpui::{App, TestAppContext};
     use parking_lot::Mutex;
-    use project::{FakeFs, Project, TaskSourceKind};
+    use project::{FakeFs, Fs as _, Project, TaskSourceKind};
     use serde_json::json;
     use std::sync::Arc;
     use task::TaskTemplate;
@@ -672,6 +845,266 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.read(|cx| !fixture.item.read(cx).is_dirty));
         assert!(cx.read(|cx| inactive.read(cx).is_dirty));
+    }
+
+    /// Records what is started, and fails what contains "fail".
+    struct RecordingProvider(Arc<Mutex<Vec<task::SpawnInTerminal>>>);
+
+    impl TerminalProvider for RecordingProvider {
+        fn spawn(
+            &self,
+            task: task::SpawnInTerminal,
+            _window: &mut ui::Window,
+            _cx: &mut App,
+        ) -> Task<Option<Result<ExitStatus>>> {
+            let fails = task
+                .command
+                .as_ref()
+                .is_some_and(|line| line.contains("fail"));
+            self.0.lock().push(task);
+            Task::ready(Some(if fails {
+                Err(anyhow::anyhow!("it failed"))
+            } else {
+                Ok(ExitStatus::default())
+            }))
+        }
+    }
+
+    struct LaunchFixture {
+        workspace: Entity<Workspace>,
+        started: Arc<Mutex<Vec<task::SpawnInTerminal>>>,
+        fs: Arc<FakeFs>,
+    }
+
+    impl LaunchFixture {
+        fn run(
+            &self,
+            template: TaskTemplate,
+            cx: &mut gpui::VisualTestContext,
+        ) -> Option<ScheduledTaskResult> {
+            self.started.lock().clear();
+            let result = Arc::new(Mutex::new(None));
+            let task = template
+                .resolve_task("test", &task::TaskContext::default())
+                .unwrap();
+            self.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.schedule_resolved_task_with_completion(
+                    TaskSourceKind::UserInput,
+                    task,
+                    false,
+                    {
+                        let result = result.clone();
+                        move |status, _| *result.lock() = Some(status)
+                    },
+                    window,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            result.lock().take()
+        }
+
+        fn started(&self) -> Vec<String> {
+            self.started
+                .lock()
+                .iter()
+                .map(|task| task.command.clone().unwrap_or_default())
+                .collect()
+        }
+
+        fn toast(&self, cx: &mut gpui::VisualTestContext) -> String {
+            self.workspace.read_with(cx, |workspace, cx| {
+                let log = workspace.session_notifications().read(cx);
+                log.entries()
+                    .first()
+                    .map(|entry| entry.title.to_string())
+                    .unwrap_or_default()
+            })
+        }
+    }
+
+    async fn launch_fixture(
+        tasks: serde_json::Value,
+        trusts_worktrees: bool,
+        cx: &mut TestAppContext,
+    ) -> (LaunchFixture, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            if !trusts_worktrees {
+                project::trusted_worktrees::init(Default::default(), cx);
+            }
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/root",
+            json!({
+                ".env": "TOKEN='pa$$word'\nBOTH=first\nOWN=file",
+                "local.env": "BOTH=second",
+                "in.txt": "input",
+                ".zed": { "tasks.json": tasks.to_string() }
+            }),
+        )
+        .await;
+        let project = if trusts_worktrees {
+            Project::test(fs.clone(), ["/root".as_ref()], cx).await
+        } else {
+            Project::test_with_worktree_trust(fs.clone(), ["/root".as_ref()], cx).await
+        };
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let started = Arc::default();
+        workspace.update(cx, |workspace, _| {
+            workspace.terminal_provider = Some(Box::new(RecordingProvider(Arc::clone(&started))));
+        });
+        cx.run_until_parked();
+        let fixture = LaunchFixture {
+            workspace,
+            started,
+            fs,
+        };
+        (fixture, cx)
+    }
+
+    fn app(before_launch: &[BeforeLaunchTask]) -> TaskTemplate {
+        TaskTemplate {
+            label: "App".into(),
+            command: "app".into(),
+            before_launch: before_launch.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    async fn runs_what_comes_before_the_launch_in_order(cx: &mut TestAppContext) {
+        let tasks = json!([
+            {
+                "label": "Build",
+                "command": "build",
+                "before_launch": [{ "kind": "command", "target": "generate" }]
+            }
+        ]);
+        let (fixture, cx) = launch_fixture(tasks, true, cx).await;
+        let result = fixture.run(
+            app(&[
+                BeforeLaunchTask::Run("Build".into()),
+                BeforeLaunchTask::Command("make x".into()),
+            ]),
+            cx,
+        );
+        assert_eq!(result, Some(ScheduledTaskResult::Success));
+        assert_eq!(fixture.started(), ["generate", "build", "make x", "app"]);
+    }
+
+    #[gpui::test]
+    async fn a_failing_step_stops_the_launch(cx: &mut TestAppContext) {
+        let (fixture, cx) = launch_fixture(json!([]), true, cx).await;
+        let result = fixture.run(
+            app(&[
+                BeforeLaunchTask::Command("fail".into()),
+                BeforeLaunchTask::Command("next".into()),
+            ]),
+            cx,
+        );
+        assert_eq!(result, Some(ScheduledTaskResult::SpawnFailed));
+        assert_eq!(fixture.started(), ["fail"]);
+        assert_eq!(
+            fixture.toast(cx),
+            "'App' was not started. Before launch: 'fail': it failed"
+        );
+
+        fixture.run(app(&[BeforeLaunchTask::Run("Gone".into())]), cx);
+        assert_eq!(fixture.started(), Vec::<String>::new());
+        assert_eq!(
+            fixture.toast(cx),
+            "'App' was not started. Before launch: 'Gone': There is no such configuration"
+        );
+    }
+
+    #[gpui::test]
+    async fn configurations_that_wait_for_each_other_do_not_start(cx: &mut TestAppContext) {
+        let tasks = json!([
+            {
+                "label": "App",
+                "command": "app",
+                "before_launch": [{ "kind": "run", "target": "Build" }]
+            },
+            {
+                "label": "Build",
+                "command": "build",
+                "before_launch": [{ "kind": "run", "target": "App" }]
+            }
+        ]);
+        let (fixture, cx) = launch_fixture(tasks, true, cx).await;
+        fixture.run(app(&[BeforeLaunchTask::Run("Build".into())]), cx);
+        assert_eq!(fixture.started(), Vec::<String>::new());
+        assert!(
+            fixture
+                .toast(cx)
+                .ends_with("The configurations wait for each other")
+        );
+    }
+
+    #[gpui::test]
+    async fn loads_env_files_and_the_input_file(cx: &mut TestAppContext) {
+        let (fixture, cx) = launch_fixture(json!([]), true, cx).await;
+        let mut template = app(&[]);
+        template.env.insert("OWN".into(), "template".into());
+        template.env_files = vec![".env".into(), "local.env".into()];
+        template.input_file = Some("in.txt".into());
+        assert_eq!(
+            fixture.run(template.clone(), cx),
+            Some(ScheduledTaskResult::Success)
+        );
+        {
+            let started = fixture.started.lock();
+            let env = &started[0].env;
+            assert_eq!(env["TOKEN"], "pa$$word");
+            assert_eq!(env["BOTH"], "second");
+            assert_eq!(env["OWN"], "template");
+            assert_eq!(
+                started[0].input_file.as_deref(),
+                Some(std::path::Path::new("/root/in.txt"))
+            );
+        }
+
+        // A rerun reads the files again, so the history must not keep their values.
+        let last = fixture.workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let inventory = project
+                .task_store()
+                .read(cx)
+                .task_inventory()
+                .cloned()
+                .unwrap();
+            inventory.read(cx).last_scheduled_task(None).unwrap().1
+        });
+        assert!(!format!("{last:?}").contains("pa$$word"));
+
+        fixture
+            .fs
+            .remove_file("/root/local.env".as_ref(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.run(template, cx),
+            Some(ScheduledTaskResult::SpawnFailed)
+        );
+        assert_eq!(fixture.started(), Vec::<String>::new());
+        assert!(fixture.toast(cx).contains("Cannot read /root/local.env"));
+    }
+
+    #[gpui::test]
+    async fn an_untrusted_project_runs_nothing_before_a_launch(cx: &mut TestAppContext) {
+        let (fixture, cx) = launch_fixture(json!([]), false, cx).await;
+        let result = fixture.run(app(&[BeforeLaunchTask::Command("make".into())]), cx);
+        assert_eq!(result, Some(ScheduledTaskResult::SpawnFailed));
+        assert_eq!(fixture.started(), Vec::<String>::new());
+        assert_eq!(
+            fixture.toast(cx),
+            "'App' was not started. Trust this project first"
+        );
     }
 
     struct TestTerminalProvider {

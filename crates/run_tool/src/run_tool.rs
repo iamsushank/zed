@@ -138,20 +138,27 @@ pub fn run_task_with_tool<Report: Send + 'static>(
         prepare,
         finished,
     } = run;
-    let spawn = task.resolved.clone();
-    let prepared = cx.background_spawn(async move {
-        let Some(config) = RunConfig::from_task(&spawn, &root) else {
-            return anyhow::Ok(Prepared::Unsupported {
-                reason: format!(
-                    "'{}' uses shell syntax, so no other tool can start it.",
-                    spawn.label
-                ),
-            });
-        };
-        let output = wrap::new_output_dir(&output_directory(kind), KEPT_OUTPUTS)?;
-        Ok(prepare(&root, &config, &output))
-    });
     cx.spawn_in(window, async move |workspace, cx| {
+        // Before the tool gets the task, which may need its environment and the files built first.
+        if task.preparation.is_some() {
+            Workspace::save_for_task(&workspace, task.resolved.save, cx).await;
+        }
+        let Ok(task) = Workspace::prepare_task_launch(&workspace, task, cx).await else {
+            return anyhow::Ok(());
+        };
+        let spawn = task.resolved.clone();
+        let prepared = cx.background_spawn(async move {
+            let Some(config) = RunConfig::from_task(&spawn, &root) else {
+                return anyhow::Ok(Prepared::Unsupported {
+                    reason: format!(
+                        "'{}' uses shell syntax, so no other tool can start it.",
+                        spawn.label
+                    ),
+                });
+            };
+            let output = wrap::new_output_dir(&output_directory(kind), KEPT_OUTPUTS)?;
+            Ok(prepare(&root, &config, &output))
+        });
         let prepared = prepared.await;
         workspace.update_in(cx, |workspace, window, cx| {
             let (launch, report) = match prepared {
@@ -293,7 +300,7 @@ mod tests {
     use project::{FakeFs, Project};
     use std::cell::RefCell;
     use std::rc::Rc;
-    use task::{TaskContext, TaskTemplate};
+    use task::{BeforeLaunchTask, TaskContext, TaskTemplate};
 
     pub(crate) fn run_config(command: &str, args: &[&str]) -> RunConfig {
         RunConfig {
@@ -374,7 +381,10 @@ mod tests {
         cx.executor().allow_parking();
         let file_system = FakeFs::new(cx.executor());
         file_system
-            .insert_tree("/project", serde_json::json!({"a.go": ""}))
+            .insert_tree(
+                "/project",
+                serde_json::json!({"a.go": "", "local.env": "TOKEN=secret"}),
+            )
             .await;
         let project = Project::test(file_system, ["/project".as_ref()], cx).await;
         let (workspace, cx) =
@@ -453,6 +463,51 @@ mod tests {
         assert_eq!(spawned[0].label, "the task with Tool");
         assert_eq!(spawned[0].args, ["test", "./...", "'-cover profile'"]);
         assert!(!spawned[0].show_rerun);
+    }
+
+    #[gpui::test]
+    async fn honours_the_preparation_of_the_launch(cx: &mut TestAppContext) {
+        let (workspace, spawned, cx) = workspace(cx).await;
+        let run = |before_launch: Vec<BeforeLaunchTask>, cx: &mut VisualTestContext| {
+            let task = TaskTemplate {
+                label: "the task".into(),
+                command: "go test".into(),
+                env_files: vec!["local.env".into()],
+                input_file: Some("a.go".into()),
+                before_launch,
+                ..Default::default()
+            }
+            .resolve_task("test", &TaskContext::default())
+            .unwrap();
+            let run = ToolRun {
+                kind: "run-tool-test",
+                label: |label| label.to_owned(),
+                prepare: Box::new(|_, config, _| Prepared::Ready {
+                    launch: Box::new(config.clone()),
+                    report: PathBuf::new(),
+                }),
+                finished: Box::new(|_, _, _| {}),
+            };
+            workspace.update_in(cx, |workspace, window, cx| {
+                run_task_with_tool(workspace, TaskSourceKind::UserInput, task, run, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        run(vec![BeforeLaunchTask::Command("generate".into())], cx);
+        {
+            let mut spawned = spawned.borrow_mut();
+            assert_eq!(spawned.len(), 2);
+            assert_eq!(spawned[0].command.as_deref(), Some("generate"));
+            assert_eq!(spawned[1].command.as_deref(), Some("go"));
+            assert_eq!(spawned[1].env["TOKEN"], "secret");
+            assert_eq!(
+                spawned[1].input_file.as_deref(),
+                Some(Path::new("/project/a.go"))
+            );
+            spawned.clear();
+        }
+        run(vec![BeforeLaunchTask::Run("Gone".into())], cx);
+        assert!(spawned.borrow().is_empty());
     }
 
     #[gpui::test]

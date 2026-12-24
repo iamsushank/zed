@@ -1374,7 +1374,10 @@ pub fn prepare_task_for_spawn(
     shell: &Shell,
     is_windows: bool,
 ) -> SpawnInTerminal {
-    let builder = ShellBuilder::new(shell, is_windows);
+    let mut builder = ShellBuilder::new(shell, is_windows);
+    if let Some(input_file) = &task.input_file {
+        builder = builder.redirect_stdin_from_file(&input_file.to_string_lossy());
+    }
     let command_label = builder.command_label(task.command.as_deref().unwrap_or(""));
     let (command, args) = builder.build_no_quote(task.command.clone(), &task.args);
 
@@ -2012,6 +2015,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn test_prepare_task_with_redirected_input() {
+        let input = SpawnInTerminal {
+            command: Some("cat".into()),
+            input_file: Some("/a b/in.txt".into()),
+            ..SpawnInTerminal::default()
+        };
+        let shell = Shell::Program("zsh".into());
+        let result = prepare_task_for_spawn(&input, &shell, false);
+        assert_eq!(result.args, ["-i", "-c", "exec <'/a b/in.txt'\ncat"]);
+    }
+
     #[test]
     fn test_prepare_script_like_task() {
         let user_command = r#"REPO_URL=$(git remote get-url origin | sed -e \"s/^git@\\(.*\\):\\(.*\\)\\.git$/https:\\/\\/\\1\\/\\2/\"); COMMIT_SHA=$(git log -1 --format=\"%H\" -- \"${ZED_RELATIVE_FILE}\"); echo \"${REPO_URL}/blob/${COMMIT_SHA}/${ZED_RELATIVE_FILE}#L${ZED_ROW}-$(echo $(($(wc -l <<< \"$ZED_SELECTED_TEXT\") + $ZED_ROW - 1)))\" | xclip -selection clipboard"#.to_string();

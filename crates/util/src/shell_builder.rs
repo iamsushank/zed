@@ -3,6 +3,11 @@ use std::borrow::Cow;
 use crate::shell::get_system_shell;
 use crate::shell::{Shell, ShellKind};
 
+enum StdinSource {
+    Null,
+    File(String),
+}
+
 /// ShellBuilder is used to turn a user-requested task into a
 /// program that can be executed by the shell.
 pub struct ShellBuilder {
@@ -10,8 +15,8 @@ pub struct ShellBuilder {
     program: String,
     args: Vec<String>,
     interactive: bool,
-    /// Whether to redirect stdin to /dev/null for the spawned command as a subshell.
-    redirect_stdin: bool,
+    /// What the spawned command, as a subshell, reads instead of the terminal.
+    redirect_stdin: Option<StdinSource>,
     substitute_variables: bool,
     kind: ShellKind,
 }
@@ -31,7 +36,7 @@ impl ShellBuilder {
             args,
             interactive: true,
             kind,
-            redirect_stdin: false,
+            redirect_stdin: None,
             substitute_variables: true,
         }
     }
@@ -76,8 +81,67 @@ impl ShellBuilder {
     }
 
     pub fn redirect_stdin_to_dev_null(mut self) -> Self {
-        self.redirect_stdin = true;
+        self.redirect_stdin = Some(StdinSource::Null);
         self
+    }
+
+    pub fn redirect_stdin_from_file(mut self, path: &str) -> Self {
+        self.redirect_stdin = Some(StdinSource::File(path.to_owned()));
+        self
+    }
+
+    fn with_redirected_stdin(&self, mut command: String) -> String {
+        let source = match &self.redirect_stdin {
+            None => return command,
+            Some(StdinSource::Null) => None,
+            Some(StdinSource::File(path)) => Some(
+                self.kind
+                    .try_quote(path)
+                    .unwrap_or(Cow::Borrowed(path.as_str())),
+            ),
+        };
+        let file = source.as_deref().unwrap_or("/dev/null");
+        match self.kind {
+            ShellKind::Posix => {
+                // Perform the STDIN redirection prior to the actual
+                // command on a separate line, so that it is already
+                // active if the command contains a syntax error.
+                // Otherwise, with -i, dash will fall back to an
+                // interactive shell in this case.
+                command.insert_str(0, &format!("exec <{file}\n"));
+            }
+            ShellKind::Fish => {
+                command.insert_str(0, "begin; ");
+                command.push_str(&format!("; end <{file}"));
+            }
+            ShellKind::Nushell
+            | ShellKind::Csh
+            | ShellKind::Tcsh
+            | ShellKind::Rc
+            | ShellKind::Xonsh
+            | ShellKind::Elvish => {
+                command.insert(0, '(');
+                command.push_str(&format!("\n) <{file}"));
+            }
+            ShellKind::PowerShell | ShellKind::Pwsh => match source {
+                None => {
+                    command.insert_str(0, "$null | & {");
+                    command.push('}');
+                }
+                Some(file) => {
+                    command.insert_str(
+                        0,
+                        &format!("Get-Content -LiteralPath {file} | & {{$input | "),
+                    );
+                    command.push('}');
+                }
+            },
+            ShellKind::Cmd => match source {
+                None => command.push_str("< NUL"),
+                Some(file) => command.push_str(&format!(" < {file}")),
+            },
+        }
+        command
     }
 
     /// Returns the program and arguments to run this task in a shell.
@@ -108,38 +172,7 @@ impl ShellBuilder {
                 });
                 command
             });
-            if self.redirect_stdin {
-                match self.kind {
-                    ShellKind::Posix => {
-                        // Perform the STDIN redirection prior to the actual
-                        // command on a separate line, so that it is already
-                        // active if the command contains a syntax error.
-                        // Otherwise, with -i, dash will fall back to an
-                        // interactive shell in this case.
-                        combined_command.insert_str(0, "exec </dev/null\n");
-                    }
-                    ShellKind::Fish => {
-                        combined_command.insert_str(0, "begin; ");
-                        combined_command.push_str("; end </dev/null");
-                    }
-                    ShellKind::Nushell
-                    | ShellKind::Csh
-                    | ShellKind::Tcsh
-                    | ShellKind::Rc
-                    | ShellKind::Xonsh
-                    | ShellKind::Elvish => {
-                        combined_command.insert(0, '(');
-                        combined_command.push_str("\n) </dev/null");
-                    }
-                    ShellKind::PowerShell | ShellKind::Pwsh => {
-                        combined_command.insert_str(0, "$null | & {");
-                        combined_command.push_str("}");
-                    }
-                    ShellKind::Cmd => {
-                        combined_command.push_str("< NUL");
-                    }
-                }
-            }
+            combined_command = self.with_redirected_stdin(combined_command);
 
             self.args
                 .extend(self.kind.args_for_shell(self.interactive, combined_command));
@@ -161,33 +194,7 @@ impl ShellBuilder {
                 command.push_str(&self.kind.to_shell_variable(arg));
                 command
             });
-            if self.redirect_stdin {
-                match self.kind {
-                    ShellKind::Posix => {
-                        combined_command.insert_str(0, "exec </dev/null\n");
-                    }
-                    ShellKind::Fish => {
-                        combined_command.insert_str(0, "begin; ");
-                        combined_command.push_str("; end </dev/null");
-                    }
-                    ShellKind::Nushell
-                    | ShellKind::Csh
-                    | ShellKind::Tcsh
-                    | ShellKind::Rc
-                    | ShellKind::Xonsh
-                    | ShellKind::Elvish => {
-                        combined_command.insert(0, '(');
-                        combined_command.push_str("\n) </dev/null");
-                    }
-                    ShellKind::PowerShell | ShellKind::Pwsh => {
-                        combined_command.insert_str(0, "$null | & {");
-                        combined_command.push_str("}");
-                    }
-                    ShellKind::Cmd => {
-                        combined_command.push_str("< NUL");
-                    }
-                }
-            }
+            combined_command = self.with_redirected_stdin(combined_command);
 
             self.args
                 .extend(self.kind.args_for_shell(self.interactive, combined_command));
@@ -332,6 +339,19 @@ mod test {
 
         assert_eq!(program, "fish");
         assert_eq!(args, vec!["-i", "-c", "begin; echo test; end </dev/null"]);
+    }
+
+    #[test]
+    fn redirect_stdin_from_file_quotes_the_path() {
+        for (shell, expected) in [
+            ("zsh", "exec <'/a b/in.txt'\ncat | wc"),
+            ("fish", "begin; cat | wc; end <'/a b/in.txt'"),
+        ] {
+            let (_, args) = ShellBuilder::new(&Shell::Program(shell.to_owned()), false)
+                .redirect_stdin_from_file("/a b/in.txt")
+                .build_no_quote(Some("cat | wc".into()), &[]);
+            assert_eq!(args, vec!["-i", "-c", expected]);
+        }
     }
 
     #[test]

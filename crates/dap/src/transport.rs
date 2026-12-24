@@ -17,6 +17,7 @@ use smol::{
     net::{TcpListener, TcpStream},
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
     process::Stdio,
@@ -153,6 +154,40 @@ impl PendingRequests {
         self.flush(anyhow!("transport shutdown"));
         self.inner = None;
     }
+}
+
+/// The environment of the debugged program can come from `.env` files, whose values must not get
+/// into logs.
+fn hide_env_values<'a>(command: Option<&str>, message: &'a str) -> Cow<'a, str> {
+    fn hide(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (name, value) in fields {
+                    match value {
+                        serde_json::Value::Object(env) if name == "env" => {
+                            for value in env.values_mut().filter(|value| value.is_string()) {
+                                *value = "[hidden]".into();
+                            }
+                        }
+                        value => hide(value),
+                    }
+                }
+            }
+            serde_json::Value::Array(values) => values.iter_mut().for_each(hide),
+            _ => {}
+        }
+    }
+    if !matches!(
+        command,
+        Some("launch" | "restart" | "runInTerminal" | "startDebugging")
+    ) {
+        return Cow::Borrowed(message);
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(message) else {
+        return Cow::Borrowed(message);
+    };
+    hide(&mut value);
+    Cow::Owned(value.to_string())
 }
 
 pub(crate) struct TransportDelegate {
@@ -308,6 +343,7 @@ impl TransportDelegate {
                     };
 
                     if let Some(log_handlers) = log_handlers.as_ref() {
+                        let message = hide_env_values(command, &message);
                         for (kind, log_handler) in log_handlers.lock().iter_mut() {
                             if matches!(kind, LogKind::Rpc) {
                                 log_handler(IoKind::StdIn, command, &message);
@@ -469,9 +505,10 @@ impl TransportDelegate {
                 _ => None,
             };
 
+            let message_str = hide_env_values(command, message_str);
             for (kind, log_handler) in log_handlers.lock().iter_mut() {
                 if matches!(kind, LogKind::Rpc) {
-                    log_handler(IoKind::StdOut, command, message_str);
+                    log_handler(IoKind::StdOut, command, &message_str);
                 }
             }
         }
@@ -1153,6 +1190,16 @@ impl Transport for FakeTransport {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn logged_messages_do_not_contain_values_of_the_environment() {
+        let message = r#"{"seq":1,"arguments":{"program":"app","env":{"TOKEN":"secret"}}}"#;
+        assert_eq!(
+            hide_env_values(Some("launch"), message),
+            r#"{"seq":1,"arguments":{"program":"app","env":{"TOKEN":"[hidden]"}}}"#
+        );
+        assert_eq!(hide_env_values(Some("evaluate"), message), message);
+    }
 
     #[test]
     fn test_interpolate_message() {

@@ -432,6 +432,7 @@ impl DebugAdapter for GoDebugAdapter {
             build: None,
             config: args,
             tcp_connection: None,
+            launched_task: None,
         })
     }
 

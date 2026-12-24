@@ -5,6 +5,7 @@ use collections::HashMap;
 use fs::Fs;
 use gpui::App;
 use project::{Inventory, Project, TaskSourceKind};
+use serde_json::json;
 use settings_json::{
     append_top_level_array_value_in_json_text, infer_json_indent_size, parse_json_with_comments,
     replace_top_level_array_value_in_json_text, to_pretty_json,
@@ -52,29 +53,28 @@ pub fn load_from_inventory(
         .find(|worktree| worktree.read(cx).root_entry().is_some_and(|e| e.is_dir()));
     let worktree_id = worktree.as_ref().map(|wt| wt.read(cx).id());
 
-    let resolve_source = |source: &TaskSourceKind, file_name: &str| -> (ConfigurationScope, Option<PathBuf>) {
-        match source {
-            TaskSourceKind::Worktree {
-                id,
-                directory_in_worktree,
-                ..
-            } => {
-                let path = project
-                    .worktree_for_id(*id, cx)
-                    .map(|wt| {
+    let resolve_source =
+        |source: &TaskSourceKind, file_name: &str| -> (ConfigurationScope, Option<PathBuf>) {
+            match source {
+                TaskSourceKind::Worktree {
+                    id,
+                    directory_in_worktree,
+                    ..
+                } => {
+                    let path = project.worktree_for_id(*id, cx).map(|wt| {
                         wt.read(cx)
                             .abs_path()
                             .join(directory_in_worktree.as_std_path())
                             .join(file_name)
                     });
-                (ConfigurationScope::Project, path)
+                    (ConfigurationScope::Project, path)
+                }
+                TaskSourceKind::AbsPath { abs_path, .. } => {
+                    (ConfigurationScope::Global, Some(abs_path.clone()))
+                }
+                _ => (ConfigurationScope::Project, None),
             }
-            TaskSourceKind::AbsPath { abs_path, .. } => {
-                (ConfigurationScope::Global, Some(abs_path.clone()))
-            }
-            _ => (ConfigurationScope::Project, None),
-        }
-    };
+        };
 
     let mut next_id = 1usize;
     let mut configs = Vec::new();
@@ -164,7 +164,10 @@ pub async fn save_configurations(
 
     for config in original_tasks.values() {
         let path = target_path(config)?;
-        original_by_file.entry(path.clone()).or_default().push(config);
+        original_by_file
+            .entry(path.clone())
+            .or_default()
+            .push(config);
         push_touched(&mut touched_files, &path);
     }
 
@@ -176,7 +179,10 @@ pub async fn save_configurations(
                 .context("No project directory is open to store .zed/tasks.json")?,
             ConfigurationScope::Global => global_tasks_path.to_path_buf(),
         };
-        updated_by_file.entry(path.clone()).or_default().push(config);
+        updated_by_file
+            .entry(path.clone())
+            .or_default()
+            .push(config);
         push_touched(&mut touched_files, &path);
     }
 
@@ -539,7 +545,39 @@ fn update_entry_fields(
         text.replace_range(range, &replacement);
     }
 
+    for ((key, original), (_, value)) in launch_fields(orig).into_iter().zip(launch_fields(next)) {
+        if original != value {
+            let (range, replacement) = replace_top_level_array_value_in_json_text(
+                &text,
+                &[key],
+                value.as_ref(),
+                None,
+                entry_index,
+                tab_size,
+            );
+            text.replace_range(range, &replacement);
+        }
+    }
+
     text
+}
+
+/// The fields that say what happens before the command starts; `None` leaves a field out.
+fn launch_fields(template: &TaskTemplate) -> [(&'static str, Option<serde_json::Value>); 3] {
+    [
+        (
+            "env_files",
+            (!template.env_files.is_empty()).then(|| json!(template.env_files)),
+        ),
+        (
+            "input_file",
+            template.input_file.as_ref().map(|path| json!(path)),
+        ),
+        (
+            "before_launch",
+            (!template.before_launch.is_empty()).then(|| json!(template.before_launch)),
+        ),
+    ]
 }
 
 fn apply_template_fields_to_value(target: &mut serde_json::Value, template: &TaskTemplate) {
@@ -593,6 +631,12 @@ fn apply_template_fields_to_value(target: &mut serde_json::Value, template: &Tas
     } else {
         map.remove("allow_concurrent_runs");
     }
+    for (key, value) in launch_fields(template) {
+        match value {
+            Some(value) => map.insert(key.to_string(), value),
+            None => map.remove(key),
+        };
+    }
 }
 
 fn minimal_template_value(template: &TaskTemplate) -> serde_json::Value {
@@ -635,6 +679,11 @@ fn minimal_template_value(template: &TaskTemplate) -> serde_json::Value {
             serde_json::Value::Bool(true),
         );
     }
+    for (key, value) in launch_fields(template) {
+        if let Some(value) = value {
+            map.insert(key.to_string(), value);
+        }
+    }
     if !template.tags.is_empty() {
         map.insert(
             "tags".to_string(),
@@ -657,6 +706,7 @@ mod tests {
     use fs::FakeFs;
     use gpui::TestAppContext;
     use pretty_assertions::assert_eq;
+    use task::BeforeLaunchTask;
 
     fn parse_tasks(text: &str) -> Vec<TaskTemplate> {
         parse_json_with_comments(text).expect("valid tasks.json")
@@ -736,6 +786,85 @@ mod tests {
         assert_eq!(parsed[0].label, "Build Release");
         assert_eq!(parsed[0].args, vec!["build", "--release"]);
         assert_eq!(parsed[1], templates[1]);
+    }
+
+    #[gpui::test]
+    async fn preparation_is_written_only_where_it_was_changed(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        let project_tasks = PathBuf::from("/project/.zed/tasks.json");
+        let global_tasks = PathBuf::from("/config/tasks.json");
+        let other = r#"  {
+    // Untouched
+    "label": "Other",   "command": "make",
+    "env_files": [ "a.env" ],
+  }"#;
+        let initial = format!(
+            "[\n  {{\n    // Mine\n    \"label\": \"App\",\n    \"command\": \"app\"\n  }},\n{other}\n]\n"
+        );
+        fs.insert_tree(
+            "/project",
+            serde_json::json!({ ".zed": { "tasks.json": initial } }),
+        )
+        .await;
+        let load = |text: &str| {
+            parse_tasks(text)
+                .into_iter()
+                .enumerate()
+                .map(|(index, template)| {
+                    RunConfiguration::from_template(
+                        index,
+                        template,
+                        ConfigurationScope::Project,
+                        Some(project_tasks.clone()),
+                        Some(index),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = load(&initial);
+
+        let mut updated = original.clone();
+        updated[0].env_files = vec![".env".into(), "local.env".into()];
+        updated[0].input_file = Some("in.txt".into());
+        updated[0].before_launch = vec![BeforeLaunchTask::Run("Other".into())];
+        save_configurations(
+            fs.as_ref(),
+            Some(&project_tasks),
+            &global_tasks,
+            &original,
+            &updated,
+        )
+        .await
+        .unwrap();
+        let saved = fs.load(&project_tasks).await.unwrap();
+        assert!(saved.contains("// Mine"));
+        assert!(saved.contains(other), "{saved}");
+        let template = &parse_tasks(&saved)[0];
+        assert_eq!(template.env_files, [".env", "local.env"]);
+        assert_eq!(template.input_file.as_deref(), Some("in.txt"));
+        assert_eq!(
+            template.before_launch,
+            [BeforeLaunchTask::Run("Other".into())]
+        );
+
+        let original = load(&saved);
+        let mut updated = original.clone();
+        updated[0].env_files.clear();
+        updated[0].input_file = None;
+        updated[0].before_launch.clear();
+        save_configurations(
+            fs.as_ref(),
+            Some(&project_tasks),
+            &global_tasks,
+            &original,
+            &updated,
+        )
+        .await
+        .unwrap();
+        let saved = fs.load(&project_tasks).await.unwrap();
+        assert!(!saved.contains("input_file") && !saved.contains("before_launch"));
+        assert!(!parse_tasks(&saved)[0].needs_preparation());
+        assert!(saved.contains(other));
     }
 
     #[gpui::test]
@@ -900,7 +1029,11 @@ mod tests {
 
         let scripts = load_npm_scripts(fs.as_ref(), Path::new("/web")).await;
         assert_eq!(scripts, vec!["build", "dev"]);
-        assert!(load_npm_scripts(fs.as_ref(), Path::new("/missing")).await.is_empty());
+        assert!(
+            load_npm_scripts(fs.as_ref(), Path::new("/missing"))
+                .await
+                .is_empty()
+        );
     }
 
     #[test]
@@ -929,8 +1062,8 @@ mod tests {
         assert!(after_append.contains("// keep"));
         assert_eq!(parse_tasks(&after_append).len(), 2);
 
-        let after_remove = apply_file_changes(Some(initial), &[&orig_one], &[])
-            .expect("remove succeeds");
+        let after_remove =
+            apply_file_changes(Some(initial), &[&orig_one], &[]).expect("remove succeeds");
         assert!(after_remove.contains("// keep"));
         assert!(parse_tasks(&after_remove).is_empty());
     }
