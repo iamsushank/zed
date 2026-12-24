@@ -87,7 +87,12 @@ pub fn tokens(text: &str) -> Vec<(Range<usize>, Token)> {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let content = line.trim_end_matches(['\n', '\r']);
-        lexer.line(content, offset);
+        let mark = if offset == 0 && content.starts_with('\u{feff}') {
+            '\u{feff}'.len_utf8()
+        } else {
+            0
+        };
+        lexer.line(content.get(mark..).unwrap_or_default(), offset + mark);
         offset += line.len();
     }
     lexer.tokens

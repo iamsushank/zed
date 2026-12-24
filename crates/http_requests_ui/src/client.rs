@@ -253,12 +253,14 @@ impl HttpClient {
     }
 
     fn is_trusted(&self, worktree_id: Option<WorktreeId>, cx: &mut App) -> bool {
-        let (Some(worktree_id), Some(trusted_worktrees), Some(project)) = (
-            worktree_id,
-            TrustedWorktrees::try_get_global(cx),
-            self.project.upgrade(),
-        ) else {
+        let Some(worktree_id) = worktree_id else {
+            // An unsaved text in a window without a folder: the user wrote all of it.
             return true;
+        };
+        let (Some(trusted_worktrees), Some(project)) =
+            (TrustedWorktrees::try_get_global(cx), self.project.upgrade())
+        else {
+            return false;
         };
         let worktree_store = project.read(cx).worktree_store();
         trusted_worktrees.update(cx, |trusted_worktrees, cx| {
@@ -598,6 +600,12 @@ pub fn find_request(text: &str, target: Target) -> Result<(u32, u32)> {
                     !path.contains(char::is_whitespace)
                         && (path.ends_with(".http") || path.ends_with(".rest"))
                 });
+            // The line that separates two requests names the one below it.
+            let row = if line.starts_with("###") {
+                row + 1
+            } else {
+                row
+            };
             let around = blocks
                 .iter()
                 .find(|block| (block.start_line..=block.end_line.max(block.line)).contains(&row));

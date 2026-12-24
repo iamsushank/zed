@@ -232,3 +232,6 @@ pub(crate) fn show_error<T>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -135,39 +135,44 @@ impl HttpClientPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = match event {
-            HttpClientEvent::Started => self.workspace.update(cx, |workspace, cx| {
-                workspace.open_panel::<Self>(window, cx);
-            }),
+        match event {
+            // Opening the panel updates it, which has to wait for the end of this update.
+            HttpClientEvent::Started => {
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.open_panel::<Self>(window, cx);
+                        })
+                        .log_err();
+                });
+            }
             HttpClientEvent::SelectionChanged => {
                 self.tab = Tab::Response;
                 self.is_raw = false;
                 self.update_content(window, cx);
-                Ok(())
             }
             HttpClientEvent::Failed { title, message } => {
-                show_error::<()>(
-                    &self.workspace,
-                    title,
-                    Err(anyhow::anyhow!("{message}")),
-                    cx,
-                );
-                Ok(())
+                let error = anyhow::anyhow!("{message}");
+                show_error::<()>(&self.workspace, title, Err(error), cx);
             }
-            HttpClientEvent::NotTrusted => self.workspace.update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    Toast::new(
-                        NotificationId::unique::<ToggleWorktreeSecurity>(),
-                        "The request was not sent: trust this project first, as its files decide what is sent and where",
-                    )
-                    .on_click("Manage Trust…", |window, cx| {
-                        window.dispatch_action(ToggleWorktreeSecurity.boxed_clone(), cx);
-                    }),
-                    cx,
-                );
-            }),
-        };
-        result.log_err();
+            HttpClientEvent::NotTrusted => {
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_toast(
+                            Toast::new(
+                                NotificationId::unique::<ToggleWorktreeSecurity>(),
+                                "The request was not sent: trust this project first, as its files decide what is sent and where",
+                            )
+                            .on_click("Manage Trust…", |window, cx| {
+                                window.dispatch_action(ToggleWorktreeSecurity.boxed_clone(), cx);
+                            }),
+                            cx,
+                        );
+                    })
+                    .log_err();
+            }
+        }
     }
 
     fn exchange(&self, cx: &App) -> Option<Arc<HttpExchange>> {
@@ -1027,5 +1032,37 @@ impl Panel for HttpClientPanel {
 
     fn activation_priority(&self) -> u32 {
         17
+    }
+}
+
+#[cfg(test)]
+impl HttpClientPanel {
+    pub fn shown_for_test(&self, cx: &App) -> String {
+        match &self.content {
+            Content::None => String::new(),
+            Content::Text { editor, .. } => editor.read(cx).text(cx),
+            Content::Image(_) => "<image>".to_owned(),
+            Content::Message(message) => message.to_string(),
+        }
+    }
+
+    pub fn notices_for_test(&self, cx: &App) -> Vec<SharedString> {
+        self.exchange(cx)
+            .map(|exchange| notices(&exchange, self.tab, &self.content))
+            .unwrap_or_default()
+    }
+
+    pub fn is_searching_for_test(&self, cx: &App) -> bool {
+        self.search_bar
+            .as_ref()
+            .is_some_and(|search_bar| !search_bar.read(cx).is_dismissed())
+    }
+
+    pub fn show_headers_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Headers, window, cx);
+    }
+
+    pub fn show_request_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Request, window, cx);
     }
 }

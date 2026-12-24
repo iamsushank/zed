@@ -34,7 +34,11 @@ impl RequestCompletions {
         {
             let prefix = prefix.trim_start();
             let names = self.file.upgrade()?.read(cx).variable_names();
-            let is_closed = snapshot.chars_at(offset).take(2).eq(['}', '}']);
+            let rest: String = snapshot
+                .chars_at(offset)
+                .take_while(|character| !matches!(character, '\n' | '{'))
+                .collect();
+            let is_closed = rest.contains("}}");
             return Some(Proposals {
                 prefix_length: prefix.len(),
                 items: names

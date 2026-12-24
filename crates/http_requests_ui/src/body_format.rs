@@ -85,6 +85,14 @@ pub fn pretty_body(kind: BodyKind, body: &str) -> String {
     }
 }
 
+/// Deeper levels are not indented further: a server could ask for any amount of indentation.
+const MAX_INDENT: usize = 50;
+
+/// How long indented text may get. Beyond it the text is left as it is.
+fn max_formatted_length(text: &str) -> usize {
+    text.len().saturating_mul(8).saturating_add(16 << 20)
+}
+
 /// `text` as indented JSON, or `None` when it is not one JSON value. Numbers and `{{variables}}`
 /// stay as written.
 pub fn format_json(text: &str, indent: &str) -> Option<String> {
@@ -100,18 +108,22 @@ pub fn format_json(text: &str, indent: &str) -> Option<String> {
     }
 
     let mut output = String::with_capacity(text.len() + text.len() / 4);
+    let max_length = max_formatted_length(text);
     let mut closers: Vec<char> = Vec::new();
     let mut expected = Expected::Value;
     let mut at = 0;
     let new_line = |output: &mut String, depth: usize| {
         output.push('\n');
-        for _ in 0..depth {
+        for _ in 0..depth.min(MAX_INDENT) {
             output.push_str(indent);
         }
     };
     while let Some(rest) = text.get(at..)
         && let Some(first) = rest.chars().next()
     {
+        if output.len() > max_length {
+            return None;
+        }
         if first.is_whitespace() {
             at += first.len_utf8();
             continue;
@@ -346,16 +358,19 @@ fn preserves_space(tag: &str) -> bool {
 /// Indents XML or HTML by the nesting of its tags. An element with only text stays on one line;
 /// comments, `xml:space="preserve"` and what HTML shows as written are kept.
 pub fn format_markup(text: &str, is_html: bool) -> String {
-    /// Deeper levels are not indented further, so that the output cannot outgrow the text.
-    const MAX_INDENT: usize = 50;
-
     let tokens = markup_tokens(text, is_html);
     if tokens.is_empty() {
         return text.to_owned();
     }
     let mut output = String::with_capacity(text.len() + text.len() / 4);
     let mut depth = 0usize;
+    let max_length = max_formatted_length(text);
+    let mut is_too_long = false;
     let mut line = |depth: usize, parts: &[&str]| {
+        if is_too_long || output.len() > max_length {
+            is_too_long = true;
+            return;
+        }
         if !output.is_empty() {
             output.push('\n');
         }
@@ -429,6 +444,9 @@ pub fn format_markup(text: &str, is_html: bool) -> String {
                 depth += 1;
             }
         }
+    }
+    if is_too_long {
+        return text.to_owned();
     }
     output
 }
@@ -582,7 +600,14 @@ mod tests {
         }
         // Nesting is not limited by the stack.
         let deep = "[".repeat(100_000);
-        assert_eq!(format_json(&deep, ""), None);
+        assert_eq!(format_json(&deep, "  "), None);
+        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(format_json(&deep, "  ").unwrap().len() < deep.len() * 102);
+        // Short items, each on an indented line, make the text many times longer.
+        let wide = format!("{}{}1", "[".repeat(60), "1,".repeat(1 << 20));
+        assert_eq!(format_json(&wide, "  "), None);
+        let wide = format!("{}{}", "<a>".repeat(60), "<b/>".repeat(1 << 20));
+        assert_eq!(format_markup(&wide, false), wide);
     }
 
     #[test]
