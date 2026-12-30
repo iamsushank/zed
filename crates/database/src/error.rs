@@ -72,6 +72,10 @@ impl From<sqlx::Error> for Error {
                 // A wrong password: PostgreSQL 28P01, MySQL 1045 (SQLSTATE 28000).
                 let kind = match code.as_deref() {
                     Some("28P01" | "28000" | "1045") => ErrorKind::Authentication,
+                    // The server says why it ends the connection: class 08, and PostgreSQL's
+                    // shutdowns and dropped databases.
+                    Some("57P01" | "57P02" | "57P03" | "57P04") => ErrorKind::Connection,
+                    Some(code) if code.starts_with("08") => ErrorKind::Connection,
                     _ => ErrorKind::Invalid,
                 };
                 let message = match code {

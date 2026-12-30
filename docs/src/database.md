@@ -7,6 +7,8 @@ description: Browse PostgreSQL, MySQL, MariaDB and SQLite databases, run SQL, an
 
 The Database tool window shows the schemas, tables and other objects of your databases. From there you open SQL consoles and tables. PostgreSQL, MySQL, MariaDB and SQLite are supported.
 
+MySQL and MariaDB support is experimental: it has not been tested with a real server yet. Do not use it to change important data.
+
 One IDE connects only when you open a data source, test it, or run something. Opening a project or an empty console connects to nothing.
 
 ## Add a data source {#add}

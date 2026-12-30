@@ -89,6 +89,9 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
 
 /// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
 /// comment on the engines that keep one (PostgreSQL, MySQL).
+///
+/// PostgreSQL's types come from `format_type`, as edits cast values to them: `information_schema`
+/// only says `ARRAY` or `USER-DEFINED` for some, and leaves out materialized views.
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -97,15 +100,13 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
-             CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc \
-               JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
-               AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
-               WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema \
-               AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END, \
-             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) \
-             FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
-             ORDER BY c.ordinal_position"
+            "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, \
+             CASE WHEN COALESCE(a.attgenerated::text, '') = '' THEN pg_get_expr(d.adbin, d.adrelid) END, \
+             CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conrelid = a.attrelid AND con.contype = 'p' \
+               AND a.attnum = ANY (con.conkey)) THEN 1 ELSE 0 END, col_description(a.attrelid, a.attnum) \
+             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE n.nspname = {s} AND c.relname = {t} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
         ),
         DbDriver::Mysql => format!(
             "SELECT column_name, column_type, is_nullable, column_default, \
@@ -130,13 +131,14 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              JOIN pragma_index_info(il.name, {s}) ii ORDER BY il.name, ii.seqno"
         ),
         DbDriver::Postgres => format!(
-            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, a.attname, \
+            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, \
+             COALESCE(a.attname, pg_get_indexdef(ix.indexrelid, k.ord + 1, true)), \
              CASE WHEN ix.indisprimary THEN 'p' WHEN EXISTS (SELECT 1 FROM pg_constraint con \
              WHERE con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid AND con.contype = 'u') THEN 'u' END \
              FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              JOIN generate_series(0, current_setting('max_index_keys')::int - 1) AS k(ord) ON k.ord < ix.indnatts \
-             JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.ord] \
+             LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.ord] AND a.attnum <> 0 \
              WHERE n.nspname = {s} AND t.relname = {t} ORDER BY i.relname, k.ord"
         ),
         DbDriver::Mysql => format!(

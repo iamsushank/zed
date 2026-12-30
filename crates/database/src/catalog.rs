@@ -267,7 +267,7 @@ impl Session {
 
     pub async fn columns(&mut self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
         let rows = self
-            .rows(&sql::columns(self.driver(), schema, table), MAX_ROWS)
+            .catalog_rows(&sql::columns(self.driver(), schema, table))
             .await?;
         Ok(rows
             .into_iter()

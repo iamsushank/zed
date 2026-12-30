@@ -5,7 +5,7 @@
 //! rows are bound.
 
 use crate::{
-    CancellationToken, DataSource, DbDriver, DbRowEdit, Error, ErrorKind, Result, guard,
+    CancellationToken, DataSource, DbDriver, DbRowEdit, DbSslMode, Error, ErrorKind, Result, guard,
     setup::{self, Setup},
     split, sql,
     sql::BoundValue,
@@ -323,6 +323,18 @@ macro_rules! run_statement {
     }};
 }
 
+/// sqlx cannot skip the check of the host name alone with this version of rustls, so a mode that
+/// should not check it refuses such a server too.
+fn connect_error(error: sqlx::Error, ssl: DbSslMode) -> Error {
+    let mut error = Error::from(error);
+    if ssl == DbSslMode::VerifyCa && error.message.contains("not valid for name") {
+        error.message.push_str(
+            ". This version also checks the host name in this TLS mode: use the host that the certificate names",
+        );
+    }
+    error
+}
+
 /// `Some(true)`: `sql` opens a transaction, `Some(false)`: it ends the open one.
 fn transaction_control(text: &str, driver: DbDriver) -> Option<bool> {
     let lexed = crate::lexer::lex(text, driver);
@@ -351,6 +363,14 @@ fn transaction_control(text: &str, driver: DbDriver) -> Option<bool> {
         ],
     ) && !is_word(1, &["TEMPORARY"]);
     (driver == DbDriver::Mysql && changes_schema).then_some(false)
+}
+
+fn is_commit(text: &str, driver: DbDriver) -> bool {
+    let lexed = crate::lexer::lex(text, driver);
+    lexed
+        .tokens
+        .first()
+        .is_some_and(|token| token.is_any_word(&["COMMIT", "END"]))
 }
 
 fn is_savepoint(text: &str, driver: DbDriver) -> bool {
@@ -424,7 +444,10 @@ impl Session {
             DbDriver::Postgres => {
                 let options = setup::postgres_options(source, setup, password)?;
                 Connection::Postgres {
-                    connection: options.connect().await?,
+                    connection: options
+                        .connect()
+                        .await
+                        .map_err(|error| connect_error(error, source.ssl))?,
                     options,
                     backend: None,
                 }
@@ -432,7 +455,10 @@ impl Session {
             DbDriver::Mysql => {
                 let options = setup::mysql_options(source, setup, password)?;
                 Connection::Mysql {
-                    connection: options.connect().await?,
+                    connection: options
+                        .connect()
+                        .await
+                        .map_err(|error| connect_error(error, source.ssl))?,
                     options,
                     backend: None,
                 }
@@ -705,6 +731,9 @@ impl Session {
             return self.execute_read_only(text, limits, cancel).await;
         }
         let control = transaction_control(text, self.driver);
+        if is_commit(text, self.driver) {
+            self.require_unfailed_transaction().await?;
+        }
         if self.mode == TransactionMode::Manual && !self.is_in_transaction && control.is_none() {
             // With autocommit off, MySQL opens the next transaction itself, also after a
             // statement that commits, such as CREATE TABLE.
@@ -950,9 +979,29 @@ impl Session {
         Ok(())
     }
 
+    /// PostgreSQL answers COMMIT in a failed transaction with success, and rolls it back.
+    async fn require_unfailed_transaction(&mut self) -> Result<()> {
+        if self.driver != DbDriver::Postgres || !self.is_in_transaction {
+            return Ok(());
+        }
+        match self.command("SELECT 1").await {
+            Err(error) if error.kind == ErrorKind::Invalid => {
+                self.is_in_transaction = false;
+                self.command("ROLLBACK").await?;
+                Err(Error::invalid(
+                    "Nothing was committed: a statement of the transaction failed, so it was rolled back",
+                ))
+            }
+            result => result,
+        }
+    }
+
     pub async fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         if !self.is_in_transaction {
             return Ok(());
+        }
+        if commit {
+            self.require_unfailed_transaction().await?;
         }
         let result = self
             .command(if commit { "COMMIT" } else { "ROLLBACK" })
