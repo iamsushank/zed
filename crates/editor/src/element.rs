@@ -1581,6 +1581,8 @@ impl EditorElement {
                 // Git
                 (supports_git_diff_markers && scrollbar_settings.git_diff && snapshot.buffer_snapshot().has_diff_hunks())
                 ||
+                (scrollbar_settings.git_diff && !editor.scrollbar_change_markers.is_empty())
+                ||
                 // Buffer Search Results
                 (is_singleton && scrollbar_settings.search_results && editor.has_background_highlights(HighlightKey::BufferSearchHighlights))
                 ||
@@ -6500,7 +6502,12 @@ impl EditorElement {
             let scrollbar_settings = EditorSettings::get_global(cx).scrollbar;
             let show_git_diff_markers = scrollbar_settings.git_diff
                 && (is_singleton || editor.allow_git_diff_scrollbar_markers);
-            if !is_singleton && !show_git_diff_markers {
+            let change_markers = if scrollbar_settings.git_diff {
+                editor.scrollbar_change_markers.clone()
+            } else {
+                Arc::default()
+            };
+            if !is_singleton && !show_git_diff_markers && change_markers.is_empty() {
                 editor.scrollbar_marker_state.dirty = true;
                 editor.scrollbar_marker_state.markers = Default::default();
                 editor.scrollbar_marker_state.pending_refresh = None;
@@ -6526,36 +6533,55 @@ impl EditorElement {
                         .background_spawn(async move {
                             let max_point = snapshot.display_snapshot.buffer_snapshot().max_point();
                             let mut marker_quads = Vec::new();
+                            let change_rows =
+                                |start: MultiBufferPoint,
+                                 end: MultiBufferPoint,
+                                 kind: DiffHunkStatusKind| {
+                                    let start =
+                                        start.to_display_point(&snapshot.display_snapshot).row();
+                                    let mut end =
+                                        end.to_display_point(&snapshot.display_snapshot).row();
+                                    if end != start {
+                                        end.0 -= 1;
+                                    }
+                                    let color = match kind {
+                                        DiffHunkStatusKind::Added => {
+                                            theme.colors().version_control_added
+                                        }
+                                        DiffHunkStatusKind::Modified => {
+                                            theme.colors().version_control_modified
+                                        }
+                                        DiffHunkStatusKind::Deleted => {
+                                            theme.colors().version_control_deleted
+                                        }
+                                    };
+                                    ColoredRange { start, end, color }
+                                };
+                            if !change_markers.is_empty() {
+                                let buffer_snapshot = snapshot.buffer_snapshot();
+                                let marker_row_ranges = change_markers.iter().map(|marker| {
+                                    change_rows(
+                                        marker.range.start.to_point(buffer_snapshot),
+                                        marker.range.end.to_point(buffer_snapshot),
+                                        marker.kind,
+                                    )
+                                });
+                                let mut quads = scrollbar_layout
+                                    .marker_quads_for_ranges(marker_row_ranges, Some(0));
+                                for quad in &mut quads {
+                                    quad.bounds.size.width =
+                                        scrollbar_size.width - ScrollbarLayout::BORDER_WIDTH;
+                                }
+                                marker_quads.extend(quads);
+                            }
                             if show_git_diff_markers {
                                 let marker_row_ranges =
                                     snapshot.buffer_snapshot().diff_hunks().map(|hunk| {
-                                        let start_display_row =
-                                            MultiBufferPoint::new(hunk.row_range.start.0, 0)
-                                                .to_display_point(&snapshot.display_snapshot)
-                                                .row();
-                                        let mut end_display_row =
-                                            MultiBufferPoint::new(hunk.row_range.end.0, 0)
-                                                .to_display_point(&snapshot.display_snapshot)
-                                                .row();
-                                        if end_display_row != start_display_row {
-                                            end_display_row.0 -= 1;
-                                        }
-                                        let color = match &hunk.status().kind {
-                                            DiffHunkStatusKind::Added => {
-                                                theme.colors().version_control_added
-                                            }
-                                            DiffHunkStatusKind::Modified => {
-                                                theme.colors().version_control_modified
-                                            }
-                                            DiffHunkStatusKind::Deleted => {
-                                                theme.colors().version_control_deleted
-                                            }
-                                        };
-                                        ColoredRange {
-                                            start: start_display_row,
-                                            end: end_display_row,
-                                            color,
-                                        }
+                                        change_rows(
+                                            MultiBufferPoint::new(hunk.row_range.start.0, 0),
+                                            MultiBufferPoint::new(hunk.row_range.end.0, 0),
+                                            hunk.status().kind,
+                                        )
                                     });
 
                                 marker_quads.extend(

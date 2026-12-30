@@ -186,6 +186,26 @@ impl Editor {
         cx.notify();
     }
 
+    /// Marks changes in the scrollbar that do not come from the diffs of the buffers. They have to be
+    /// in the order of the text.
+    pub fn set_scrollbar_change_markers(
+        &mut self,
+        markers: Vec<ScrollbarChangeMarker>,
+        cx: &mut Context<Self>,
+    ) {
+        if markers.is_empty() && self.scrollbar_change_markers.is_empty() {
+            return;
+        }
+        self.scrollbar_change_markers = markers.into();
+        self.scrollbar_marker_state.dirty = true;
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scrollbar_marker_quads(&self) -> Arc<[gpui::PaintQuad]> {
+        self.scrollbar_marker_state.markers.clone()
+    }
+
     pub fn set_allow_git_diff_scrollbar_markers(&mut self, allow: bool, cx: &mut Context<Self>) {
         if self.allow_git_diff_scrollbar_markers != allow {
             self.allow_git_diff_scrollbar_markers = allow;

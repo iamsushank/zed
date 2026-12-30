@@ -1062,6 +1062,7 @@ pub struct Editor {
     navigation_overlays: HashMap<NavigationOverlayKey, Arc<[NavigationTargetOverlay]>>,
     gutter_highlights: TypeIdHashMap<GutterHighlight>,
     allow_git_diff_scrollbar_markers: bool,
+    scrollbar_change_markers: Arc<[ScrollbarChangeMarker]>,
     scrollbar_marker_state: ScrollbarMarkerState,
     active_indent_guides_state: ActiveIndentGuidesState,
     nav_history: Option<ItemNavHistory>,
@@ -1569,6 +1570,13 @@ impl Default for RowHighlightOptions {
             include_gutter: true,
         }
     }
+}
+
+/// A change that a view computed itself, for the scrollbar. An empty range marks where rows are missing.
+#[derive(Clone, Debug)]
+pub struct ScrollbarChangeMarker {
+    pub range: Range<Anchor>,
+    pub kind: buffer_diff::DiffHunkStatusKind,
 }
 
 struct RowHighlight {
@@ -2453,6 +2461,7 @@ impl Editor {
             navigation_overlays: HashMap::default(),
             gutter_highlights: Default::default(),
             allow_git_diff_scrollbar_markers: false,
+            scrollbar_change_markers: Arc::default(),
             scrollbar_marker_state: ScrollbarMarkerState::default(),
             active_indent_guides_state: ActiveIndentGuidesState::default(),
             nav_history: None,

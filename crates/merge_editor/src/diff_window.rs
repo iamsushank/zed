@@ -1,7 +1,10 @@
 use std::{ops::Range, path::PathBuf, pin::pin, time::Duration};
 
 use anyhow::Result;
-use editor::{Editor, EditorEvent, HighlightKey, MultiBuffer, RowHighlightOptions};
+use buffer_diff::DiffHunkStatusKind;
+use editor::{
+    Editor, EditorEvent, HighlightKey, MultiBuffer, RowHighlightOptions, ScrollbarChangeMarker,
+};
 use futures::{FutureExt as _, select_biased};
 use git::repository::RepoPath;
 use gpui::{
@@ -491,6 +494,11 @@ impl SideBySideDiffView {
         });
 
         if self.highlight_mode == HighlightMode::None {
+            for editor in [&self.left_editor, &self.right_editor] {
+                editor.update(cx, |editor, cx| {
+                    editor.set_scrollbar_change_markers(Vec::new(), cx)
+                });
+            }
             return;
         }
 
@@ -499,6 +507,8 @@ impl SideBySideDiffView {
         let left_buf = self.left_buffer.read(cx).snapshot();
         let right_buf = self.right_buffer.read(cx).snapshot();
 
+        let mut left_markers = Vec::new();
+        let mut right_markers = Vec::new();
         let mut left_word_anchors = Vec::new();
         let mut right_word_anchors = Vec::new();
         let mut left_row_highlights: Vec<(
@@ -532,24 +542,38 @@ impl SideBySideDiffView {
                 }
             };
 
-            if !hunk.left_rows.is_empty() {
-                let start = Point::new(hunk.left_rows.start.min(left_buf.max_point().row), 0);
-                let end = Point::new(hunk.left_rows.end.min(left_buf.max_point().row), 0);
-                if let (Some(sa), Some(ea)) = (
-                    left_mb.buffer_point_to_anchor(&self.left_buffer, start, cx),
-                    left_mb.buffer_point_to_anchor(&self.left_buffer, end, cx),
-                ) {
+            let marker_kind = match hunk.kind {
+                DiffHunkKind::Added => DiffHunkStatusKind::Added,
+                DiffHunkKind::Modified => DiffHunkStatusKind::Modified,
+                DiffHunkKind::Deleted => DiffHunkStatusKind::Deleted,
+            };
+
+            let start = Point::new(hunk.left_rows.start.min(left_buf.max_point().row), 0);
+            let end = Point::new(hunk.left_rows.end.min(left_buf.max_point().row), 0);
+            if let (Some(sa), Some(ea)) = (
+                left_mb.buffer_point_to_anchor(&self.left_buffer, start, cx),
+                left_mb.buffer_point_to_anchor(&self.left_buffer, end, cx),
+            ) {
+                left_markers.push(ScrollbarChangeMarker {
+                    range: sa..ea,
+                    kind: marker_kind,
+                });
+                if !hunk.left_rows.is_empty() {
                     left_row_highlights.push((sa..ea, left_color, hunk.kind));
                 }
             }
 
-            if !hunk.right_rows.is_empty() {
-                let start = Point::new(hunk.right_rows.start.min(right_buf.max_point().row), 0);
-                let end = Point::new(hunk.right_rows.end.min(right_buf.max_point().row), 0);
-                if let (Some(sa), Some(ea)) = (
-                    right_mb.buffer_point_to_anchor(&self.right_buffer, start, cx),
-                    right_mb.buffer_point_to_anchor(&self.right_buffer, end, cx),
-                ) {
+            let start = Point::new(hunk.right_rows.start.min(right_buf.max_point().row), 0);
+            let end = Point::new(hunk.right_rows.end.min(right_buf.max_point().row), 0);
+            if let (Some(sa), Some(ea)) = (
+                right_mb.buffer_point_to_anchor(&self.right_buffer, start, cx),
+                right_mb.buffer_point_to_anchor(&self.right_buffer, end, cx),
+            ) {
+                right_markers.push(ScrollbarChangeMarker {
+                    range: sa..ea,
+                    kind: marker_kind,
+                });
+                if !hunk.right_rows.is_empty() {
                     right_row_highlights.push((sa..ea, right_color, hunk.kind));
                 }
             }
@@ -577,6 +601,13 @@ impl SideBySideDiffView {
                 }
             }
         }
+
+        self.left_editor.update(cx, |editor, cx| {
+            editor.set_scrollbar_change_markers(left_markers, cx)
+        });
+        self.right_editor.update(cx, |editor, cx| {
+            editor.set_scrollbar_change_markers(right_markers, cx)
+        });
 
         let opts = RowHighlightOptions {
             autoscroll: false,
@@ -1486,6 +1517,67 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert!(!view.left_editor.read(cx).runnables_enabled());
             assert!(!view.right_editor.read(cx).runnables_enabled());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_scrollbars_mark_the_changes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let lines = |range: std::ops::Range<u32>| {
+            range.map(|row| format!("line {row}\n")).collect::<String>()
+        };
+        let left = lines(0..1000);
+        let right = format!(
+            "{}added 1\nadded 2\n{}{}",
+            lines(0..500),
+            lines(500..800),
+            lines(801..1000)
+        );
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            let request =
+                DiffRequest::from_texts("a.txt", None, "HEAD", "Working Copy", left, right, cx);
+            SideBySideDiffView::open_chain(vec![request], 0, workspace, window, cx)
+                .expect("diff view")
+        });
+        cx.run_until_parked();
+
+        let (added, deleted) = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            (colors.version_control_added, colors.version_control_deleted)
+        });
+        for is_left in [true, false] {
+            let quads = view.read_with(cx, |view, cx| {
+                let editor = if is_left {
+                    &view.left_editor
+                } else {
+                    &view.right_editor
+                };
+                editor.read(cx).scrollbar_marker_quads()
+            });
+            let colors = quads.iter().map(|quad| quad.background).collect::<Vec<_>>();
+            assert_eq!(colors, [added.into(), deleted.into()], "left: {is_left}");
+            assert!(quads[0].bounds.origin.y < quads[1].bounds.origin.y);
+            assert!(quads[0].bounds.origin.y > px(0.));
+        }
+
+        view.update_in(cx, |view, _, cx| {
+            view.highlight_mode = HighlightMode::None;
+            view.apply_highlights(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            for editor in [&view.left_editor, &view.right_editor] {
+                assert!(editor.read(cx).scrollbar_marker_quads().is_empty());
+            }
         });
     }
 }
