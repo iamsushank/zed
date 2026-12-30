@@ -25,6 +25,8 @@ actions!(
     ]
 );
 
+const WINDOW_TABBING_IDENTIFIER: &str = "zed";
+
 #[derive(Clone)]
 pub struct DraggedWindowTab {
     pub id: WindowId,
@@ -64,7 +66,7 @@ impl SystemWindowTabs {
             was_use_system_window_tabs = use_system_window_tabs;
 
             let tabbing_identifier = if use_system_window_tabs {
-                Some(String::from("zed"))
+                Some(String::from(WINDOW_TABBING_IDENTIFIER))
             } else {
                 None
             };
@@ -93,7 +95,22 @@ impl SystemWindowTabs {
         })
         .detach();
 
-        cx.observe_new(|workspace: &mut Workspace, _, _| {
+        cx.observe_new(|workspace: &mut Workspace, window, cx| {
+            if let Some(window) = window {
+                // Opening a window without a tabbing identifier, such as the settings window,
+                // turns window tabbing off for the whole app on macOS, which also removes
+                // "Merge All Windows" from the Window menu.
+                cx.observe_window_activation(window, |_, window, cx| {
+                    if window.is_window_active()
+                        && WorkspaceSettings::get_global(cx).use_system_window_tabs
+                    {
+                        window
+                            .set_tabbing_identifier(Some(String::from(WINDOW_TABBING_IDENTIFIER)));
+                    }
+                })
+                .detach();
+            }
+
             workspace.register_action_renderer(|div, _, window, cx| {
                 let window_id = window.window_handle().window_id();
                 let controller = cx.global::<SystemWindowTabController>();

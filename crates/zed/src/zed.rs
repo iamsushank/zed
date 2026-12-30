@@ -3307,6 +3307,25 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_project_windows_can_be_merged_into_tabs(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let tabbing_identifier = |cx: &mut TestAppContext| {
+            cx.update(|cx| build_window_options(None, cx).tabbing_identifier)
+        };
+        assert!(tabbing_identifier(cx).is_some());
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.use_system_window_tabs = Some(false);
+                });
+            });
+        });
+        assert_eq!(tabbing_identifier(cx), None);
+    }
+
+    #[gpui::test]
     async fn test_each_project_opens_in_its_own_window(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         app_state

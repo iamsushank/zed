@@ -131,7 +131,7 @@ pub struct WorkspaceSettingsContent {
     pub close_on_file_delete: Option<bool>,
     /// Whether to allow windows to tab together based on the user's tabbing preference (macOS only).
     ///
-    /// Default: false
+    /// Default: true
     pub use_system_window_tabs: Option<bool>,
     /// Which fullscreen mode the `zed::ToggleFullScreen` action enters (macOS only).
     ///
