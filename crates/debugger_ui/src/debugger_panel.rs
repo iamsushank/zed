@@ -772,9 +772,13 @@ impl DebugPanel {
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _, _| {
-                    menu.entry("New Session", Some(crate::Start.boxed_clone()), |window, cx| {
-                        window.dispatch_action(crate::Start.boxed_clone(), cx);
-                    })
+                    menu.entry(
+                        "New Session",
+                        Some(crate::Start.boxed_clone()),
+                        |window, cx| {
+                            window.dispatch_action(crate::Start.boxed_clone(), cx);
+                        },
+                    )
                     .entry(
                         "Edit debug.json",
                         Some(zed_actions::OpenProjectDebugTasks.boxed_clone()),
@@ -860,10 +864,10 @@ impl DebugPanel {
             session_tabs.push(
                 h_flex()
                     .id(tab_element_id)
-                    .h(px(24.0))
+                    .h(rems(28. / 15.))
                     .px_2()
                     .gap_1p5()
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .when(is_active, |this| {
                         this.bg(tab_active_bg).text_color(tab_active_text)
@@ -886,7 +890,6 @@ impl DebugPanel {
                     )
                     .child(
                         Label::new(label)
-                            .size(LabelSize::Small)
                             .when(is_terminated, |this| this.italic().color(Color::Muted)),
                     )
                     .child(
@@ -909,8 +912,8 @@ impl DebugPanel {
 
         h_flex()
             .w_full()
-            .h(Tab::container_height(cx))
-            .px_1p5()
+            .h(rems(41. / 15.))
+            .px(rems(8. / 15.))
             .justify_between()
             .gap_1()
             .bg(tab_bar_bg)
@@ -1357,9 +1360,9 @@ impl DebugPanel {
                         "debug-content-tab-{}",
                         tab.to_shared_string()
                     )))
-                    .h(px(24.0))
+                    .h(rems(28. / 15.))
                     .px_2()
-                    .rounded_sm()
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .flex()
                     .items_center()

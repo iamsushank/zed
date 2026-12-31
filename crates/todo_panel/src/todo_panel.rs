@@ -981,9 +981,9 @@ impl TodoPanel {
         let current_file_name = self.current_file_name.as_deref();
 
         h_flex()
-            .h(px(32.))
-            .px_2()
-            .gap_1()
+            .h(rems(41. / 15.))
+            .px(rems(8. / 15.))
+            .gap(rems(2. / 15.))
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(self.render_tab(
@@ -1082,13 +1082,14 @@ impl TodoPanel {
             ListItem::new(("todo-file", index_prefix))
                 .inset(true)
                 .spacing(ListItemSpacing::Dense)
+                .height(rems(24. / 15.))
                 .indent_level(indent_level)
                 .start_slot(
                     h_flex()
                         .gap_1()
                         .child(
                             Icon::new(chevron)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(Color::Muted),
                         )
                         .child(file_icon),
@@ -1103,7 +1104,6 @@ impl TodoPanel {
                             |this| {
                                 this.child(
                                     Label::new(file_group.relative_dir.clone())
-                                        .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .truncate(),
                                 )
@@ -1111,7 +1111,6 @@ impl TodoPanel {
                         )
                         .child(
                             Label::new(item_count_label(file_group.items.len()))
-                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
                 )
@@ -1175,11 +1174,7 @@ impl TodoPanel {
                         div()
                             .debug_selector(|| "todo-item-location".to_string())
                             .flex_none()
-                            .child(
-                                Label::new(location)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
+                            .child(Label::new(location).color(Color::Muted)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_todo(item_for_click.clone(), window, cx);
@@ -1221,17 +1216,18 @@ impl TodoPanel {
                     ListItem::new(("todo-dir", dir_index))
                         .inset(true)
                         .spacing(ListItemSpacing::Dense)
+                        .height(rems(24. / 15.))
                         .start_slot(
                             h_flex()
                                 .gap_1()
                                 .child(
                                     Icon::new(chevron)
-                                        .size(IconSize::XSmall)
+                                        .size(IconSize::Custom(rems(16. / 15.)))
                                         .color(Color::Muted),
                                 )
                                 .child(
                                     Icon::new(folder_icon)
-                                        .size(IconSize::Small)
+                                        .size(IconSize::Custom(rems(16. / 15.)))
                                         .color(Color::Muted),
                                 ),
                         )
@@ -1242,7 +1238,6 @@ impl TodoPanel {
                                 .child(Label::new(dir_group.dir_label.clone()).truncate())
                                 .child(
                                     Label::new(item_count_label(dir_group.item_count))
-                                        .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),
                         )

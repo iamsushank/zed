@@ -56,7 +56,7 @@ use ui::{
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
     OpenInTerminal, WeakItemHandle, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
     item::ItemHandle,
     searchable::{SearchEvent, SearchableItem},
 };
@@ -6046,11 +6046,9 @@ impl Render for OutlinePanel {
             )
             .track_focus(&self.focus_handle)
             .child(
-                h_flex()
-                    .h(Tab::container_height(cx))
-                    .px_2()
+                tool_window_header()
                     .border_b_1()
-                    .border_color(cx.theme().colors().border)
+                    .border_color(cx.theme().colors().border_variant)
                     .child(Label::new("Structure")),
             )
             .child(self.render_filter_footer(pinned, cx))
