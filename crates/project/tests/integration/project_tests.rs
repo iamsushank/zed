@@ -1522,6 +1522,28 @@ async fn test_project_tasks_and_debug_scenarios_require_trust(cx: &mut gpui::Tes
         .await;
     assert_eq!(scenarios.len(), 1);
     assert_eq!(scenarios[0].1.label, "debug");
+
+    let notifications = Rc::new(std::cell::Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let notifications = notifications.clone();
+        cx.observe(&inventory, move |_, _| {
+            notifications.set(notifications.get() + 1)
+        })
+    });
+    for (file, content) in [
+        (
+            path!("/dir/.zed/tasks.json"),
+            r#"[{ "label": "added", "command": "echo" }]"#,
+        ),
+        (path!("/dir/.zed/debug.json"), "[]"),
+    ] {
+        notifications.set(0);
+        fs.save(file.as_ref(), &content.into(), Default::default())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert!(notifications.get() > 0, "{file} changed unnoticed");
+    }
 }
 
 #[cfg(windows)]
