@@ -80,7 +80,7 @@ use util::{
 use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -686,6 +686,11 @@ struct ItemColors {
     drag_over: Hsla,
     marked: Hsla,
     focused: Hsla,
+}
+
+/// The rows pull the list items out over their own padding, and the guides follow.
+fn row_indent_guide_offset() -> Pixels {
+    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET - px(6.)
 }
 
 fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
@@ -6470,14 +6475,20 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
-        let bg_color = if is_marked {
+        // The selection turns grey while the focus is somewhere else.
+        let marked_color = if is_marked && !self.focus_handle.contains_focused(window, cx) {
+            cx.theme().colors().ghost_element_hover
+        } else {
             item_colors.marked
+        };
+        let bg_color = if is_marked {
+            marked_color
         } else {
             item_colors.default
         };
 
         let bg_hover_color = if is_marked {
-            item_colors.marked
+            marked_color
         } else {
             item_colors.hover
         };
@@ -6607,7 +6618,7 @@ impl ProjectPanel {
                 },
             )
             .cursor_pointer()
-            .rounded_md()
+            .rounded(px(4.))
             .bg(bg_color)
             .border_1()
             .border_r_2()
@@ -6963,230 +6974,239 @@ impl ProjectPanel {
                 }),
             )
             .child(
-                ListItem::new(id)
-                    .indent_level(depth)
-                    .indent_step_size(px(settings.indent_size))
-                    .spacing(match settings.entry_spacing {
-                        ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
-                        ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
-                    })
-                    .selectable(false)
-                    .when(
-                        canonical_path.is_some()
-                            || diagnostic_count.is_some()
-                            || git_indicator.is_some(),
-                        |this| {
-                            let symlink_element = canonical_path.map(|path| {
-                                div()
-                                    .id("symlink_icon")
-                                    .tooltip(move |_window, cx| {
-                                        Tooltip::with_meta(
-                                            path.to_string_lossy().into_owned(),
-                                            None,
-                                            "Symbolic Link",
-                                            cx,
-                                        )
-                                    })
-                                    .child(
-                                        Icon::new(IconName::ArrowUpRight)
-                                            .size(IconSize::Indicator)
-                                            .color(filename_text_color),
-                                    )
-                            });
-                            this.end_slot::<AnyElement>(
-                                h_flex()
-                                    .gap_1()
-                                    .flex_none()
-                                    .pr_3()
-                                    .when_some(diagnostic_count, |this, count| {
-                                        this.when(count.error_count > 0, |this| {
-                                            this.child(
-                                                Label::new(count.capped_error_count())
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Error),
+                div().mx(-DynamicSpacing::Base06.rems(cx)).child(
+                    ListItem::new(id)
+                        .indent_level(depth)
+                        .indent_step_size(px(settings.indent_size))
+                        .spacing(match settings.entry_spacing {
+                            ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
+                            ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
+                        })
+                        .selectable(false)
+                        .when(
+                            canonical_path.is_some()
+                                || diagnostic_count.is_some()
+                                || git_indicator.is_some(),
+                            |this| {
+                                let symlink_element = canonical_path.map(|path| {
+                                    div()
+                                        .id("symlink_icon")
+                                        .tooltip(move |_window, cx| {
+                                            Tooltip::with_meta(
+                                                path.to_string_lossy().into_owned(),
+                                                None,
+                                                "Symbolic Link",
+                                                cx,
                                             )
                                         })
-                                        .when(
-                                            count.warning_count > 0,
-                                            |this| {
-                                                this.child(
-                                                    Label::new(count.capped_warning_count())
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Warning),
-                                                )
-                                            },
+                                        .child(
+                                            Icon::new(IconName::ArrowUpRight)
+                                                .size(IconSize::Indicator)
+                                                .color(filename_text_color),
                                         )
-                                    })
-                                    .when_some(git_indicator, |this, (label, color)| {
-                                        let git_indicator = if kind.is_dir() {
-                                            Indicator::dot()
-                                                .color(Color::Custom(color.color(cx).opacity(0.5)))
-                                                .into_any_element()
-                                        } else {
-                                            Label::new(label)
-                                                .size(LabelSize::Small)
-                                                .color(color)
-                                                .into_any_element()
-                                        };
+                                });
+                                this.end_slot::<AnyElement>(
+                                    h_flex()
+                                        .gap_1()
+                                        .flex_none()
+                                        .pr_3()
+                                        .when_some(diagnostic_count, |this, count| {
+                                            this.when(count.error_count > 0, |this| {
+                                                this.child(
+                                                    Label::new(count.capped_error_count())
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Error),
+                                                )
+                                            })
+                                            .when(
+                                                count.warning_count > 0,
+                                                |this| {
+                                                    this.child(
+                                                        Label::new(count.capped_warning_count())
+                                                            .size(LabelSize::Small)
+                                                            .color(Color::Warning),
+                                                    )
+                                                },
+                                            )
+                                        })
+                                        .when_some(git_indicator, |this, (label, color)| {
+                                            let git_indicator = if kind.is_dir() {
+                                                Indicator::dot()
+                                                    .color(Color::Custom(
+                                                        color.color(cx).opacity(0.5),
+                                                    ))
+                                                    .into_any_element()
+                                            } else {
+                                                Label::new(label)
+                                                    .size(LabelSize::Small)
+                                                    .color(color)
+                                                    .into_any_element()
+                                            };
 
-                                        this.child(git_indicator)
-                                    })
-                                    .when_some(symlink_element, |this, el| this.child(el))
-                                    .into_any_element(),
-                            )
-                        },
-                    )
-                    .map(|this| {
-                        let decoration_color =
-                            entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity)
+                                            this.child(git_indicator)
+                                        })
+                                        .when_some(symlink_element, |this, el| this.child(el))
+                                        .into_any_element(),
+                                )
+                            },
+                        )
+                        .map(|this| {
+                            let decoration_color =
+                                entry_diagnostic_aware_icon_decoration_and_color(
+                                    diagnostic_severity,
+                                )
                                 .map(|(_, color)| color);
-                        let decorated = |glyph: SharedString,
-                                         decoration_kind: IconDecorationKind,
-                                         color: Color| {
-                            DecoratedIcon::new(
-                                Icon::from_path(glyph).color(Color::Muted),
+                            let decorated =
+                                |glyph: SharedString,
+                                 decoration_kind: IconDecorationKind,
+                                 color: Color| {
+                                    DecoratedIcon::new(
+                                        Icon::from_path(glyph)
+                                            .size(IconSize::Custom(rems(16. / 15.)))
+                                            .color(Color::Muted),
+                                        Some(
+                                            IconDecoration::new(decoration_kind, bg_color, cx)
+                                                .group_name(Some(GROUP_NAME.into()))
+                                                .knockout_hover_color(bg_hover_color)
+                                                .color(color.color(cx))
+                                                .position(Point {
+                                                    x: px(-2.),
+                                                    y: px(-2.),
+                                                }),
+                                        ),
+                                    )
+                                    .into_any_element()
+                                };
+
+                            let icon_slot = if let Some(icon) = &icon {
+                                Some(match diagnostic_mark.zip(decoration_color) {
+                                    Some((DiagnosticMark::OnIcon(decoration_kind), color)) => {
+                                        div().child(decorated(icon.clone(), decoration_kind, color))
+                                    }
+                                    _ => h_flex().child(
+                                        Icon::from_path(icon.to_string())
+                                            .size(IconSize::Custom(rems(16. / 15.)))
+                                            .color(Color::Muted),
+                                    ),
+                                })
+                            } else if let Some(DiagnosticMark::Standalone(icon_name)) =
+                                diagnostic_mark
+                            {
+                                let color =
+                                    entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
+                                        .map_or(Color::Error, |(_, color)| color);
                                 Some(
-                                    IconDecoration::new(decoration_kind, bg_color, cx)
-                                        .group_name(Some(GROUP_NAME.into()))
-                                        .knockout_hover_color(bg_hover_color)
-                                        .color(color.color(cx))
-                                        .position(Point {
-                                            x: px(-2.),
-                                            y: px(-2.),
-                                        }),
-                                ),
-                            )
-                            .into_any_element()
-                        };
+                                    h_flex().size(rems(16. / 15.)).child(
+                                        Icon::new(icon_name).color(color).size(IconSize::Small),
+                                    ),
+                                )
+                            } else if chevron.is_some() {
+                                // The chevron already fills this slot; a spacer would double its width.
+                                None
+                            } else {
+                                Some(h_flex().size(rems(16. / 15.)).invisible().flex_none())
+                            };
 
-                        let icon_slot = if let Some(icon) = &icon {
-                            Some(match diagnostic_mark.zip(decoration_color) {
-                                Some((DiagnosticMark::OnIcon(decoration_kind), color)) => {
-                                    div().child(decorated(icon.clone(), decoration_kind, color))
+                            let chevron = chevron.map(|chevron| {
+                                match diagnostic_mark.zip(decoration_color) {
+                                    Some((DiagnosticMark::OnChevron(decoration_kind), color)) => {
+                                        decorated(chevron, decoration_kind, color)
+                                    }
+                                    _ => Icon::from_path(chevron)
+                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .color(Color::Placeholder)
+                                        .into_any_element(),
                                 }
-                                _ => h_flex()
-                                    .child(Icon::from_path(icon.to_string()).color(Color::Muted)),
-                            })
-                        } else if let Some(DiagnosticMark::Standalone(icon_name)) = diagnostic_mark
-                        {
-                            let color =
-                                entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
-                                    .map_or(Color::Error, |(_, color)| color);
-                            Some(
-                                h_flex()
-                                    .size(IconSize::default().rems())
-                                    .child(Icon::new(icon_name).color(color).size(IconSize::Small)),
-                            )
-                        } else if chevron.is_some() {
-                            // The chevron already fills this slot; a spacer would double its width.
-                            None
-                        } else {
-                            Some(
-                                h_flex()
-                                    .size(IconSize::default().rems())
-                                    .invisible()
-                                    .flex_none(),
-                            )
-                        };
-
-                        let chevron =
-                            chevron.map(|chevron| match diagnostic_mark.zip(decoration_color) {
-                                Some((DiagnosticMark::OnChevron(decoration_kind), color)) => {
-                                    decorated(chevron, decoration_kind, color)
-                                }
-                                _ => Icon::from_path(chevron)
-                                    .color(Color::Muted)
-                                    .into_any_element(),
                             });
 
-                        match (chevron, icon_slot) {
-                            (Some(chevron), Some(icon_slot)) => {
-                                this.child(h_flex().gap_0p5().child(chevron).child(icon_slot))
-                            }
-                            (Some(chevron), None) => this.child(h_flex().child(chevron)),
-                            (None, Some(icon_slot)) if reserves_chevron_slot => this.child(
-                                h_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        h_flex()
-                                            .size(IconSize::default().rems())
-                                            .invisible()
-                                            .flex_none(),
-                                    )
-                                    .child(icon_slot),
-                            ),
-                            (None, Some(icon_slot)) => this.child(icon_slot),
-                            (None, None) => this,
-                        }
-                    })
-                    .child(if show_editor {
-                        h_flex().h_6().w_full().child(self.filename_editor.clone())
-                    } else {
-                        h_flex()
-                            .h_6()
-                            .map(|this| match self.state.ancestors.get(&entry_id) {
-                                Some(folded_ancestors) => {
-                                    this.children(self.render_folder_elements(
-                                        folded_ancestors,
-                                        entry_id,
-                                        file_name,
-                                        path_style,
-                                        is_sticky,
-                                        kind.is_file(),
-                                        is_active || is_marked,
-                                        settings.drag_and_drop,
-                                        settings.bold_folder_labels,
-                                        item_colors.drag_over,
-                                        folded_directory_drag_target,
-                                        filename_text_color,
-                                        cx,
-                                    ))
-                                }
-
-                                None => this
-                                    .child(
-                                        Label::new(file_name)
-                                            .single_line()
-                                            .color(filename_text_color)
-                                            .when(
-                                                (settings.bold_folder_labels && kind.is_dir())
-                                                    || root_path_hint.is_some(),
-                                                |this| this.weight(FontWeight::SEMIBOLD),
-                                            )
-                                            .into_any_element(),
-                                    )
-                                    .when_some(root_path_hint, |this, root_path| {
-                                        this.gap_1().child(
-                                            Label::new(root_path)
-                                                .single_line()
-                                                .truncate()
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
+                            match (chevron, icon_slot) {
+                                (Some(chevron), Some(icon_slot)) => this.child(
+                                    h_flex().gap(rems(4. / 15.)).child(chevron).child(icon_slot),
+                                ),
+                                (Some(chevron), None) => this.child(h_flex().child(chevron)),
+                                (None, Some(icon_slot)) if reserves_chevron_slot => this.child(
+                                    h_flex()
+                                        .gap(rems(4. / 15.))
+                                        .child(
+                                            h_flex().size(rems(16. / 15.)).invisible().flex_none(),
                                         )
-                                    }),
-                            })
-                    })
-                    .on_secondary_mouse_down(cx.listener(
-                        move |this, event: &MouseDownEvent, window, cx| {
-                            // Stop propagation to prevent the catch-all context menu for the project
-                            // panel from being deployed.
-                            cx.stop_propagation();
-                            // Some context menu actions apply to all marked entries. If the user
-                            // right-clicks on an entry that is not marked, they may not realize the
-                            // action applies to multiple entries. To avoid inadvertent changes, all
-                            // entries are unmarked.
-                            if !this.marked_entries.contains(&selection) {
-                                this.marked_entries.clear();
+                                        .child(icon_slot),
+                                ),
+                                (None, Some(icon_slot)) => this.child(icon_slot),
+                                (None, None) => this,
                             }
-                            this.deploy_context_menu(
-                                ContextMenuPlacement::AtMouse(event.position),
-                                entry_id,
-                                window,
-                                cx,
-                            );
-                        },
-                    ))
-                    .overflow_x(),
+                        })
+                        .child(if show_editor {
+                            h_flex()
+                                .h(rems(22. / 15.))
+                                .w_full()
+                                .child(self.filename_editor.clone())
+                        } else {
+                            h_flex().h(rems(22. / 15.)).map(|this| {
+                                match self.state.ancestors.get(&entry_id) {
+                                    Some(folded_ancestors) => {
+                                        this.children(self.render_folder_elements(
+                                            folded_ancestors,
+                                            entry_id,
+                                            file_name,
+                                            path_style,
+                                            is_sticky,
+                                            kind.is_file(),
+                                            is_active || is_marked,
+                                            settings.drag_and_drop,
+                                            settings.bold_folder_labels,
+                                            item_colors.drag_over,
+                                            folded_directory_drag_target,
+                                            filename_text_color,
+                                            cx,
+                                        ))
+                                    }
+
+                                    None => this
+                                        .child(
+                                            Label::new(file_name)
+                                                .single_line()
+                                                .color(filename_text_color)
+                                                .when(
+                                                    (settings.bold_folder_labels && kind.is_dir())
+                                                        || root_path_hint.is_some(),
+                                                    |this| this.weight(FontWeight::SEMIBOLD),
+                                                )
+                                                .into_any_element(),
+                                        )
+                                        .when_some(root_path_hint, |this, root_path| {
+                                            this.gap(rems(8. / 15.)).child(
+                                                Label::new(root_path)
+                                                    .single_line()
+                                                    .truncate()
+                                                    .color(Color::Placeholder),
+                                            )
+                                        }),
+                                }
+                            })
+                        })
+                        .on_secondary_mouse_down(cx.listener(
+                            move |this, event: &MouseDownEvent, window, cx| {
+                                // Stop propagation to prevent the catch-all context menu for the project
+                                // panel from being deployed.
+                                cx.stop_propagation();
+                                // Some context menu actions apply to all marked entries. If the user
+                                // right-clicks on an entry that is not marked, they may not realize the
+                                // action applies to multiple entries. To avoid inadvertent changes, all
+                                // entries are unmarked.
+                                if !this.marked_entries.contains(&selection) {
+                                    this.marked_entries.clear();
+                                }
+                                this.deploy_context_menu(
+                                    ContextMenuPlacement::AtMouse(event.position),
+                                    entry_id,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ))
+                        .overflow_x(),
+                ),
             )
             .when_some(validation_color_and_message, |this, (color, message)| {
                 this.relative().child(deferred(
@@ -7747,53 +7767,47 @@ impl ProjectPanel {
 
     fn render_header(&self) -> impl IntoElement {
         let focus_handle = self.focus_handle.clone();
-        h_flex()
-            .id("project-panel-header")
-            .flex_none()
-            .w_full()
-            .h(px(32.))
-            .px_2()
-            .child(
-                PopoverMenu::new("project-panel-view-menu")
-                    .trigger(
-                        Button::new("project-panel-view-trigger", "Project")
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
-                            .color(Color::Default)
-                            .end_icon(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .anchor(Anchor::TopLeft)
-                    .menu(move |window, cx| {
-                        let focus_handle = focus_handle.clone();
-                        Some(ContextMenu::build(window, cx, |menu, _, _| {
-                            menu.context(focus_handle.clone())
-                                .toggleable_entry(
-                                    "Project Files",
-                                    true,
-                                    IconPosition::Start,
-                                    None,
-                                    |_, _| {},
-                                )
-                                .toggleable_entry(
-                                    "Open Files",
-                                    false,
-                                    IconPosition::Start,
-                                    None,
-                                    |window, cx| {
-                                        if let Ok(action) =
-                                            cx.build_action("tab_switcher::ToggleAll", None)
-                                        {
-                                            window.dispatch_action(action, cx);
-                                        }
-                                    },
-                                )
-                        }))
-                    }),
-            )
+        tool_window_header().id("project-panel-header").child(
+            PopoverMenu::new("project-panel-view-menu")
+                .trigger(
+                    Button::new("project-panel-view-trigger", "Project")
+                        .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Medium)
+                        .color(Color::Default)
+                        .end_icon(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .color(Color::Muted),
+                        ),
+                )
+                .anchor(Anchor::TopLeft)
+                .menu(move |window, cx| {
+                    let focus_handle = focus_handle.clone();
+                    Some(ContextMenu::build(window, cx, |menu, _, _| {
+                        menu.context(focus_handle.clone())
+                            .toggleable_entry(
+                                "Project Files",
+                                true,
+                                IconPosition::Start,
+                                None,
+                                |_, _| {},
+                            )
+                            .toggleable_entry(
+                                "Open Files",
+                                false,
+                                IconPosition::Start,
+                                None,
+                                |window, cx| {
+                                    if let Ok(action) =
+                                        cx.build_action("tab_switcher::ToggleAll", None)
+                                    {
+                                        window.dispatch_action(action, cx);
+                                    }
+                                },
+                            )
+                    }))
+                }),
+        )
     }
 
     fn render_sticky_entries(
@@ -8291,8 +8305,7 @@ impl Render for ProjectPanel {
                                     .with_render_fn(
                                         cx.entity(),
                                         move |this, params, _, cx| {
-                                            const LEFT_OFFSET: Pixels =
-                                                ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                            let left_offset = row_indent_guide_offset();
                                             const PADDING_Y: Pixels = px(4.);
                                             const HITBOX_OVERDRAW: Pixels = px(3.);
 
@@ -8318,7 +8331,7 @@ impl Render for ProjectPanel {
                                                     let bounds = Bounds::new(
                                                         point(
                                                             layout.offset.x * indent_size
-                                                                + LEFT_OFFSET,
+                                                                + left_offset,
                                                             layout.offset.y * item_height + offset,
                                                         ),
                                                         size(
@@ -8388,8 +8401,7 @@ impl Render for ProjectPanel {
                                         .with_render_fn(
                                             cx.entity(),
                                             move |_, params, _, _| {
-                                                const LEFT_OFFSET: Pixels =
-                                                    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                                let left_offset = row_indent_guide_offset();
 
                                                 let indent_size = params.indent_size;
                                                 let item_height = params.item_height;
@@ -8401,7 +8413,7 @@ impl Render for ProjectPanel {
                                                         let bounds = Bounds::new(
                                                             point(
                                                                 layout.offset.x * indent_size
-                                                                    + LEFT_OFFSET,
+                                                                    + left_offset,
                                                                 layout.offset.y * item_height,
                                                             ),
                                                             size(
@@ -8433,6 +8445,7 @@ impl Render for ProjectPanel {
                             .when(horizontal_scroll, |list| {
                                 list.with_width_from_item(self.state.max_width_item_index)
                             })
+                            .px(rems(12. / 15.))
                             .track_scroll(&self.scroll_handle),
                         )
                         .child(

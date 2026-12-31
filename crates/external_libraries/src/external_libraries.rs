@@ -108,7 +108,7 @@ impl ExternalLibraries {
             expanded: HashSet::default(),
             directory_cache: HashMap::default(),
             loading: HashSet::default(),
-            root_expanded: true,
+            root_expanded: false,
             has_project_root: false,
             resolve_task: Task::ready(()),
             refresh_task: Task::ready(()),
@@ -358,7 +358,7 @@ impl ExternalLibraries {
                 ..
             } => (*depth, name.clone(), *is_directory, *expanded, path.clone()),
             Row::Placeholder { title, .. } => {
-                (0, title.clone(), true, true, PathBuf::from(title.as_ref()))
+                (0, title.clone(), true, false, PathBuf::from(title.as_ref()))
             }
         };
 
@@ -395,30 +395,29 @@ impl ExternalLibraries {
         let reserves_chevron_slot = !is_directory
             && style.folder_indicator.shows_chevron()
             && style.folder_indicator.shows_icon();
-        let icon_size = IconSize::default().rems();
+        let icon_size = rems(16. / 15.);
+        let row_icon = |path: SharedString, color: Color| {
+            Icon::from_path(path)
+                .size(IconSize::Custom(icon_size))
+                .color(color)
+        };
         let leading = match (indicators.chevron, indicators.icon) {
             (Some(chevron), Some(icon)) => Some(
                 h_flex()
-                    .gap_0p5()
-                    .child(Icon::from_path(chevron).color(Color::Muted))
-                    .child(Icon::from_path(icon).color(Color::Muted))
+                    .gap(rems(4. / 15.))
+                    .child(row_icon(chevron, Color::Placeholder))
+                    .child(row_icon(icon, Color::Muted))
                     .into_any_element(),
             ),
-            (Some(chevron), None) => Some(
-                Icon::from_path(chevron)
-                    .color(Color::Muted)
-                    .into_any_element(),
-            ),
+            (Some(chevron), None) => Some(row_icon(chevron, Color::Placeholder).into_any_element()),
             (None, Some(icon)) if reserves_chevron_slot => Some(
                 h_flex()
-                    .gap_0p5()
+                    .gap(rems(4. / 15.))
                     .child(h_flex().size(icon_size).invisible().flex_none())
-                    .child(Icon::from_path(icon).color(Color::Muted))
+                    .child(row_icon(icon, Color::Muted))
                     .into_any_element(),
             ),
-            (None, Some(icon)) => {
-                Some(Icon::from_path(icon).color(Color::Muted).into_any_element())
-            }
+            (None, Some(icon)) => Some(row_icon(icon, Color::Muted).into_any_element()),
             (None, None) => None,
         };
 
@@ -432,30 +431,36 @@ impl ExternalLibraries {
         div()
             .id(("external-library-row", index))
             .cursor_pointer()
-            .rounded_md()
+            .rounded(px(4.))
             .border_1()
             .border_r_2()
             .border_color(transparent_black())
             .child(
-                ListItem::new(("external-library-item", index))
-                    .indent_level(depth)
-                    .indent_step_size(style.indent_size)
-                    .spacing(style.spacing)
-                    .selectable(false)
-                    .when_some(leading, |this, leading| this.child(leading))
-                    .child(h_flex().h_6().child(Label::new(label).single_line()))
-                    .on_click(cx.listener(move |this, _, window, cx| match &click_row {
-                        None => {
-                            this.root_expanded = !this.root_expanded;
-                            cx.notify();
-                        }
-                        Some((path, _, false)) => {
-                            this.open_file(path.clone(), window, cx);
-                        }
-                        Some((path, load_directory, true)) => {
-                            this.toggle_expanded(path.clone(), *load_directory, cx);
-                        }
-                    })),
+                div().mx(-DynamicSpacing::Base06.rems(cx)).child(
+                    ListItem::new(("external-library-item", index))
+                        .indent_level(depth)
+                        .indent_step_size(style.indent_size)
+                        .spacing(style.spacing)
+                        .selectable(false)
+                        .when_some(leading, |this, leading| this.child(leading))
+                        .child(
+                            h_flex()
+                                .h(rems(22. / 15.))
+                                .child(Label::new(label).single_line()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| match &click_row {
+                            None => {
+                                this.root_expanded = !this.root_expanded;
+                                cx.notify();
+                            }
+                            Some((path, _, false)) => {
+                                this.open_file(path.clone(), window, cx);
+                            }
+                            Some((path, load_directory, true)) => {
+                                this.toggle_expanded(path.clone(), *load_directory, cx);
+                            }
+                        })),
+                ),
             )
             .into_any_element()
     }
