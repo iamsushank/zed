@@ -19,7 +19,7 @@ use database::{
 };
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext, WindowHandle,
+    Entity, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext, WindowHandle, px,
 };
 use project::{
     Project,
@@ -605,6 +605,43 @@ async fn test_connection_test_reports_and_saves_nothing(cx: &mut TestAppContext)
     assert!(text.starts_with("Connected to SQLite"), "{text}");
     assert!(fixture.rows(cx).is_empty());
     assert!(!fixture.data.join("data-sources.json").exists());
+}
+
+#[gpui::test]
+async fn test_dialog_fits_a_low_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(true, cx).await;
+    fixture.activate(cx);
+    let dialog = fixture.dialog(cx);
+    cx.run_until_parked();
+    let height_of_drivers = |height: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(1200.), px(height)));
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("database-source-dialog").unwrap();
+        assert!(frame.size.height <= px(height * 0.85));
+        let port = cx.debug_bounds("database-port").unwrap();
+        assert!(port.right() < frame.right(), "{port:?} in {frame:?}");
+        let save = cx.debug_bounds("database-save").unwrap();
+        assert!(save.bottom() < frame.bottom(), "{save:?} in {frame:?}");
+        cx.debug_bounds("database-driver").unwrap().size.height
+    };
+    let height = height_of_drivers(1600., cx);
+    assert!(height > px(15.));
+    assert_eq!(height_of_drivers(500., cx), height);
+
+    dialog.update(cx, |dialog, cx| dialog.set_driver(DbDriver::Sqlite, cx));
+    let library = fixture.library();
+    run_script(&library, SCHEMA);
+    type_into(
+        &dialog,
+        |dialog| &dialog.file,
+        &library.display().to_string(),
+        cx,
+    );
+    cx.dispatch_action(menu::Confirm);
+    fixture.wait_until("the dialog is closed", cx, |this, cx| !this.has_dialog(cx));
+    fixture.store.read_with(cx, |store, _| {
+        assert_eq!(store.entries()[0].source.name, "library.db");
+    });
 }
 
 #[gpui::test]

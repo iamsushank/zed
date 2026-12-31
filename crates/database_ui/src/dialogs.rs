@@ -30,6 +30,7 @@ pub(crate) fn input(
     cx.new(|cx| {
         let field = InputField::new(window, cx, placeholder)
             .label(label)
+            .min_width(px(0.))
             .tab_index(tab_index);
         field.set_text(text, window, cx);
         field

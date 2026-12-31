@@ -307,7 +307,13 @@ impl SourceDialog {
             source.ssl_key_file = Self::text(&self.key_file, cx);
         }
         if source.name.is_empty() {
-            let address = source.address();
+            let address = match &source.file {
+                Some(file) if source.driver == DbDriver::Sqlite => file
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                _ => source.address(),
+            };
             source.name = if address.is_empty() {
                 source.driver.display_name().to_owned()
             } else {
@@ -504,9 +510,12 @@ impl SourceDialog {
         v_flex()
             .gap_3()
             .child(
-                row()
-                    .child(div().flex_1().child(self.host.clone()))
-                    .child(div().w(px(110.)).child(self.port.clone())),
+                row().child(div().flex_1().child(self.host.clone())).child(
+                    div()
+                        .w(px(110.))
+                        .debug_selector(|| "database-port".into())
+                        .child(self.port.clone()),
+                ),
             )
             .child(
                 row()
@@ -596,6 +605,7 @@ impl SourceDialog {
         };
         Some(
             v_flex()
+                .flex_none()
                 .gap_1()
                 .child(
                     ToggleButtonGroup::single_row(
@@ -698,7 +708,6 @@ impl Render for SourceDialog {
             .debug_selector(|| "database-source-dialog".into())
             .key_context("DatabaseDialog")
             .max_h(window.viewport_size().height * 0.85)
-            .overflow_y_scroll()
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::cancel))
             .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
@@ -712,21 +721,36 @@ impl Render for SourceDialog {
                 }),
             )
             .child(
-                ToggleButtonGroup::single_row("database-driver", drivers).selected_index(selected),
+                v_flex()
+                    .id("database-source-fields")
+                    .min_h_0()
+                    .gap_3()
+                    .overflow_y_scroll()
+                    // The group hides what overflows, so it would shrink to nothing when the
+                    // fields are higher than the window.
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "database-driver".into())
+                            .child(
+                                ToggleButtonGroup::single_row("database-driver", drivers)
+                                    .selected_index(selected),
+                            ),
+                    )
+                    .child(self.url.clone())
+                    .child(self.name.clone())
+                    .children(server)
+                    .children(file)
+                    .child(
+                        Checkbox::new("database-read-only", self.source.read_only.into())
+                            .label("Read-only: refuse everything that changes data")
+                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                this.source.read_only = state.selected();
+                                this.changed(cx);
+                            })),
+                    )
+                    .children(scope),
             )
-            .child(self.url.clone())
-            .child(self.name.clone())
-            .children(server)
-            .children(file)
-            .child(
-                Checkbox::new("database-read-only", self.source.read_only.into())
-                    .label("Read-only: refuse everything that changes data")
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.source.read_only = state.selected();
-                        this.changed(cx);
-                    })),
-            )
-            .children(scope)
             .children(
                 message.map(|(text, color)| Label::new(text).size(LabelSize::Small).color(color)),
             )
@@ -743,6 +767,7 @@ impl Render for SourceDialog {
                     )
                     .child(
                         h_flex()
+                            .debug_selector(|| "database-save".into())
                             .gap_2()
                             .child(Button::new("cancel", "Cancel").on_click(cx.listener(
                                 |this, _, window, cx| this.cancel(&menu::Cancel, window, cx),
