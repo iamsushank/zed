@@ -2603,6 +2603,15 @@ impl EditPredictionStore {
 
                 // Another request has been already sent since this was enqueued
                 if project_state.last_edit_prediction_refresh != throttle_at_enqueue {
+                    // Left in the list, it would count as loading until the next request.
+                    if let Some(ix) = project_state
+                        .pending_predictions
+                        .iter()
+                        .position(|pending| pending.id == pending_prediction_id)
+                    {
+                        project_state.pending_predictions.remove(ix);
+                        cx.notify();
+                    }
                     return;
                 }
 

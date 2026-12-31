@@ -1977,6 +1977,57 @@ async fn test_cancel_earlier_pending_requests(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test(iterations = 10)]
+async fn test_skipped_duplicate_request_does_not_stay_pending(cx: &mut TestAppContext) {
+    let (ep_store, mut requests) = init_test_with_fake_client(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "foo.md": "Hello!\nHow\nBye\n" }))
+        .await;
+    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
+            project.open_buffer(path, cx)
+        })
+        .await
+        .unwrap();
+    let position = buffer
+        .read_with(cx, |buffer, _cx| buffer.snapshot())
+        .anchor_before(language::Point::new(1, 3));
+    let refresh = |cx: &mut TestAppContext| {
+        ep_store.update(cx, |ep_store, cx| {
+            ep_store.refresh_prediction_from_buffer(
+                project.clone(),
+                buffer.clone(),
+                position,
+                Duration::ZERO,
+                EditPredictionRequestTrigger::Other,
+                cx,
+            );
+        });
+    };
+
+    refresh(cx);
+    let (_request, respond_tx) = requests.predict.next().await.unwrap();
+    respond_tx.send(empty_response()).unwrap();
+    cx.run_until_parked();
+
+    // Both wait for the throttle, so the one that comes second is skipped.
+    refresh(cx);
+    refresh(cx);
+    cx.background_executor
+        .advance_clock(EditPredictionStore::THROTTLE_TIMEOUT);
+    cx.run_until_parked();
+    let (_request, respond_tx) = requests.predict.next().await.unwrap();
+    respond_tx.send(empty_response()).unwrap();
+    cx.run_until_parked();
+    assert_no_predict_request_ready(&mut requests.predict);
+
+    ep_store.read_with(cx, |ep_store, _cx| {
+        assert!(!ep_store.is_refreshing(&project));
+    });
+}
+
 #[gpui::test]
 async fn test_cancel_second_on_third_request(cx: &mut TestAppContext) {
     let (ep_store, mut requests) = init_test_with_fake_client(cx);
