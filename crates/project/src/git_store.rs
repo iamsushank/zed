@@ -45,7 +45,8 @@ use git::{
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
         GitAccess, GitCommitTemplate, GitRepository, InitialGraphCommitData, LogOrder, LogSource,
         PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs,
-        UpstreamTrackingStatus, Worktree as GitWorktree, delete_branch_flag, is_binary_content,
+        UpstreamTrackingStatus, Worktree as GitWorktree, WorktreeDetails, delete_branch_flag,
+        is_binary_content,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -10500,6 +10501,74 @@ impl Repository {
                 }
             }
         })
+    }
+
+    /// Remote projects do not know which worktrees are locked or missing.
+    pub fn worktree_details(&mut self) -> oneshot::Receiver<Result<Vec<WorktreeDetails>>> {
+        let id = self.id;
+        self.send_job("worktree_details", None, move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.worktree_details().await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let response = client
+                        .request(proto::GitGetWorktrees {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                        })
+                        .await?;
+                    Ok(response
+                        .worktrees
+                        .iter()
+                        .map(|worktree| WorktreeDetails {
+                            worktree: proto_to_worktree(worktree),
+                            is_locked: false,
+                            is_prunable: false,
+                        })
+                        .collect())
+                }
+            }
+        })
+    }
+
+    pub fn set_worktree_locked(
+        &mut self,
+        path: PathBuf,
+        is_locked: bool,
+    ) -> oneshot::Receiver<Result<()>> {
+        let command = if is_locked { "lock" } else { "unlock" };
+        self.send_job(
+            "set_worktree_locked",
+            Some(format!("git worktree {command}: {}", path.display()).into()),
+            move |repo, _| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.set_worktree_locked(path, is_locked).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn prune_worktrees(&mut self) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "prune_worktrees",
+            Some("git worktree prune".into()),
+            move |repo, _| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.prune_worktrees().await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
     }
 
     pub fn check_for_pushed_commits(&mut self) -> oneshot::Receiver<Result<Vec<SharedString>>> {

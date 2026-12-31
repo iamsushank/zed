@@ -73,6 +73,7 @@ pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
 pub mod unstaged_diff;
+mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
@@ -1749,3 +1750,6 @@ mod changes_tests;
 
 #[cfg(test)]
 mod operation_tests;
+
+#[cfg(test)]
+mod worktrees_tab_tests;

@@ -1,5 +1,8 @@
-use crate::git_graph::{self, GitGraph};
-use git::repository::{LogSource, Worktree};
+use crate::{
+    git_graph::{self, GitGraph},
+    worktrees_tab::WorktreesTab,
+};
+use git::repository::LogSource;
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Pixels, Subscription, Task, WeakEntity, Window, actions,
@@ -34,14 +37,6 @@ enum GitToolWindowTab {
     Git,
     Log,
     Worktrees,
-}
-
-#[derive(Debug, Clone)]
-enum WorktreesState {
-    NotLoaded,
-    Loading,
-    Loaded(Vec<Worktree>),
-    Error(SharedString),
 }
 
 pub fn show_commit_in_git_log(
@@ -95,9 +90,7 @@ pub struct GitToolWindow {
     git_store: Entity<GitStore>,
     active_tab: GitToolWindowTab,
     git_graph: Option<(RepositoryId, Entity<GitGraph>)>,
-    worktrees_state: WorktreesState,
-    worktrees_repo_id: Option<RepositoryId>,
-    _worktrees_task: Option<Task<()>>,
+    worktrees_tab: Option<Entity<WorktreesTab>>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
     height: Pixels,
     is_visible: bool,
@@ -130,9 +123,6 @@ impl GitToolWindow {
             GitStoreEvent::ActiveRepositoryChanged(_)
             | GitStoreEvent::RepositoryAdded
             | GitStoreEvent::RepositoryRemoved(_) => {
-                this.worktrees_state = WorktreesState::NotLoaded;
-                this.worktrees_repo_id = None;
-                this._worktrees_task = None;
                 let active_repo_id = this
                     .git_store
                     .read(cx)
@@ -157,9 +147,7 @@ impl GitToolWindow {
             git_store,
             active_tab: GitToolWindowTab::Log,
             git_graph: None,
-            worktrees_state: WorktreesState::NotLoaded,
-            worktrees_repo_id: None,
-            _worktrees_task: None,
+            worktrees_tab: None,
             menu_handle: PopoverMenuHandle::default(),
             height: px(280.),
             is_visible: false,
@@ -210,7 +198,10 @@ impl GitToolWindow {
                 self.ensure_git_graph(window, cx);
             }
             GitToolWindowTab::Worktrees => {
-                self.ensure_worktrees_loaded(cx);
+                self.worktrees_tab(cx).update(cx, |tab, cx| {
+                    tab.mark_stale(cx);
+                    tab.focus_handle(cx).focus(window, cx);
+                });
             }
             GitToolWindowTab::Git => {}
         }
@@ -243,48 +234,14 @@ impl GitToolWindow {
         Some(graph)
     }
 
-    fn ensure_worktrees_loaded(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.git_store.read(cx).active_repository() else {
-            self.worktrees_state = WorktreesState::Error("No repository open".into());
-            self.worktrees_repo_id = None;
-            return;
-        };
-        let repo_id = repository.read(cx).id;
-        if self.worktrees_repo_id == Some(repo_id)
-            && !matches!(self.worktrees_state, WorktreesState::NotLoaded)
-        {
-            return;
-        }
-        self.reload_worktrees(cx);
-    }
-
-    fn reload_worktrees(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.git_store.read(cx).active_repository() else {
-            self.worktrees_state = WorktreesState::Error("No repository open".into());
-            self.worktrees_repo_id = None;
-            cx.notify();
-            return;
-        };
-        let repo_id = repository.read(cx).id;
-        self.worktrees_repo_id = Some(repo_id);
-        self.worktrees_state = WorktreesState::Loading;
-        let future = repository.update(cx, |repo, _| repo.worktrees());
-        self._worktrees_task = Some(cx.spawn(async move |this, cx| {
-            let result = future.await;
-            this.update(cx, |this, cx| {
-                if this.worktrees_repo_id != Some(repo_id) {
-                    return;
-                }
-                this.worktrees_state = match result {
-                    Ok(Ok(worktrees)) => WorktreesState::Loaded(worktrees),
-                    Ok(Err(error)) => WorktreesState::Error(error.to_string().into()),
-                    Err(_) => WorktreesState::Error("Failed to load worktrees".into()),
-                };
-                cx.notify();
+    pub(crate) fn worktrees_tab(&mut self, cx: &mut Context<Self>) -> Entity<WorktreesTab> {
+        self.worktrees_tab
+            .get_or_insert_with(|| {
+                let project = self.project.clone();
+                let workspace = self.workspace.clone();
+                cx.new(|cx| WorktreesTab::new(project, workspace, cx))
             })
-            .ok();
-        }));
-        cx.notify();
+            .clone()
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -383,7 +340,10 @@ impl GitToolWindow {
                                                         }
                                                     }
                                                     GitToolWindowTab::Worktrees => {
-                                                        this.reload_worktrees(cx);
+                                                        this.worktrees_tab(cx)
+                                                            .update(cx, |tab, cx| {
+                                                                tab.mark_stale(cx)
+                                                            });
                                                     }
                                                     GitToolWindowTab::Git => {
                                                         cx.notify();
@@ -485,102 +445,6 @@ impl GitToolWindow {
             )
             .into_any_element()
     }
-
-    fn render_worktrees_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
-        let body: AnyElement = match &self.worktrees_state {
-            WorktreesState::NotLoaded | WorktreesState::Loading => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new("Loading worktrees…").color(Color::Muted))
-                .into_any_element(),
-            WorktreesState::Error(error) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new(error.clone()).color(Color::Muted))
-                .into_any_element(),
-            WorktreesState::Loaded(worktrees) if worktrees.is_empty() => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new("No worktrees").color(Color::Muted))
-                .into_any_element(),
-            WorktreesState::Loaded(worktrees) => v_flex()
-                .id("git-tool-window-worktrees-list")
-                .flex_1()
-                .overflow_y_scroll()
-                .children(worktrees.iter().enumerate().map(|(ix, worktree)| {
-                    let branch_label = worktree
-                        .ref_name
-                        .as_deref()
-                        .and_then(|name| name.strip_prefix("refs/heads/").or(Some(name)))
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|| worktree.sha.chars().take(7).collect::<String>());
-                    let path_text = worktree.path.display().to_string();
-                    h_flex()
-                        .id(("git-worktree-row", ix))
-                        .w_full()
-                        .px_3()
-                        .py_1p5()
-                        .gap_2()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(colors.border_variant)
-                        .hover(|style| style.bg(colors.element_hover))
-                        .child(
-                            Icon::new(IconName::GitWorktree)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(Label::new(branch_label).weight(gpui::FontWeight::MEDIUM))
-                        .when(worktree.is_main, |this| {
-                            this.child(
-                                Label::new("main")
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Accent),
-                            )
-                        })
-                        .child(
-                            Label::new(path_text)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        )
-                }))
-                .into_any_element(),
-        };
-
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(colors.border_variant)
-                    .child(
-                        Label::new("Linked Worktrees")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        IconButton::new("git-worktrees-refresh", IconName::ArrowCircle)
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Refresh Worktrees"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_worktrees(cx);
-                            })),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
 }
 
 impl EventEmitter<PanelEvent> for GitToolWindow {}
@@ -591,6 +455,11 @@ impl Focusable for GitToolWindow {
             && let Some((_, graph)) = &self.git_graph
         {
             return graph.focus_handle(cx);
+        }
+        if self.active_tab == GitToolWindowTab::Worktrees
+            && let Some(tab) = &self.worktrees_tab
+        {
+            return tab.focus_handle(cx);
         }
         self.focus_handle.clone()
     }
@@ -619,8 +488,8 @@ impl Render for GitToolWindow {
                 }
             }
             GitToolWindowTab::Worktrees => {
-                self.ensure_worktrees_loaded(cx);
-                self.render_worktrees_tab(cx)
+                let tab = self.worktrees_tab(cx);
+                div().size_full().child(tab).into_any_element()
             }
         };
 

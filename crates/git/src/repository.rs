@@ -407,6 +407,63 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(
     worktrees
 }
 
+/// A worktree with the state that only its management needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeDetails {
+    pub worktree: Worktree,
+    pub is_locked: bool,
+    /// Its folder is missing, so only the records of Git are left.
+    pub is_prunable: bool,
+}
+
+/// Adds what `git worktree list --porcelain` tells to the `worktrees` that were read from it.
+fn worktree_details(raw_worktrees: &str, worktrees: Vec<Worktree>) -> Vec<WorktreeDetails> {
+    let normalized = raw_worktrees.replace("\r\n", "\n");
+    let has_line = |entry: &str, name: &str| {
+        entry
+            .lines()
+            .any(|line| line.split(' ').next() == Some(name))
+    };
+    let mut locked = HashSet::new();
+    let mut prunable = HashSet::new();
+    let mut bare = None;
+    for entry in normalized.split("\n\n") {
+        let Some(path) = entry
+            .lines()
+            .find_map(|line| line.strip_prefix("worktree "))
+            .map(PathBuf::from)
+        else {
+            continue;
+        };
+        if has_line(entry, "locked") {
+            locked.insert(path.clone());
+        }
+        if has_line(entry, "prunable") {
+            prunable.insert(path.clone());
+        }
+        if has_line(entry, "bare") {
+            bare = Some(path);
+        }
+    }
+    let bare = bare
+        .filter(|path| !worktrees.iter().any(|worktree| worktree.path == *path))
+        .map(|path| Worktree {
+            path,
+            ref_name: None,
+            sha: SharedString::default(),
+            is_main: true,
+            is_bare: true,
+        });
+    bare.into_iter()
+        .chain(worktrees)
+        .map(|worktree| WorktreeDetails {
+            is_locked: locked.contains(&worktree.path),
+            is_prunable: prunable.contains(&worktree.path),
+            worktree,
+        })
+        .collect()
+}
+
 fn main_worktree_index(raw_worktrees: &str, worktrees: &[Worktree]) -> Option<usize> {
     let normalized = raw_worktrees.replace("\r\n", "\n");
     let main_entry = normalized.split("\n\n").next()?;
@@ -1194,6 +1251,19 @@ pub trait GitRepository: Send + Sync {
         async { Ok(Vec::new()) }.boxed()
     }
 
+    fn worktree_details(&self) -> BoxFuture<'_, Result<Vec<WorktreeDetails>>> {
+        async move { Ok(worktree_details("", self.worktrees().await?)) }.boxed()
+    }
+
+    fn set_worktree_locked(&self, _path: PathBuf, _is_locked: bool) -> BoxFuture<'_, Result<()>> {
+        async { bail!("Locking worktrees is not supported by this repository") }.boxed()
+    }
+
+    /// Removes the records of all worktrees whose folder is missing.
+    fn prune_worktrees(&self) -> BoxFuture<'_, Result<()>> {
+        async { bail!("Pruning worktrees is not supported by this repository") }.boxed()
+    }
+
     fn set_trusted(&self, trusted: bool);
     fn is_trusted(&self) -> bool;
 
@@ -1499,6 +1569,45 @@ impl GitRepository for RealGitRepository {
             .spawn(
                 async move { operation::changes_lost_by_reset(&git_binary?, &git_dir, kind).await },
             )
+            .boxed()
+    }
+
+    fn worktree_details(&self) -> BoxFuture<'_, Result<Vec<WorktreeDetails>>> {
+        let git = self.git_binary();
+        async move {
+            let worktrees = self.worktrees().await?;
+            let output = self
+                .executor
+                .spawn(async move { git.run_raw(&["worktree", "list", "--porcelain"]).await })
+                .await?;
+            Ok(worktree_details(&output, worktrees))
+        }
+        .boxed()
+    }
+
+    fn set_worktree_locked(&self, path: PathBuf, is_locked: bool) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let arguments: [OsString; 4] = [
+                    "worktree".into(),
+                    if is_locked { "lock" } else { "unlock" }.into(),
+                    "--".into(),
+                    path.into(),
+                ];
+                git.run(&arguments).await?;
+                Ok(())
+            })
+            .boxed()
+    }
+
+    fn prune_worktrees(&self) -> BoxFuture<'_, Result<()>> {
+        let git = self.git_binary();
+        self.executor
+            .spawn(async move {
+                git.run(&["worktree", "prune"]).await?;
+                Ok(())
+            })
             .boxed()
     }
 
@@ -4692,6 +4801,35 @@ mod tests {
 
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn test_worktree_details() {
+        let raw = "worktree /bare.git\nbare\n\n\
+            worktree /locked now\nHEAD aaa\nbranch refs/heads/a\nlocked for a reason\n\n\
+            worktree /locked\nHEAD bbb\ndetached\nlocked\nprunable gitdir file is missing\n\n\
+            worktree /plain\nHEAD ccc\nbranch refs/heads/locked\n\n";
+        let details = worktree_details(raw, parse_worktrees_from_str(raw, None));
+        let states = details
+            .iter()
+            .map(|details| {
+                (
+                    details.worktree.path.to_str().unwrap(),
+                    details.worktree.is_bare,
+                    details.is_locked,
+                    details.is_prunable,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [
+                ("/bare.git", true, false, false),
+                ("/locked now", false, true, false),
+                ("/locked", false, true, true),
+                ("/plain", false, false, false),
+            ]
+        );
+    }
 
     #[test]
     fn test_create_ref_requires_ref_to_not_exist() {
