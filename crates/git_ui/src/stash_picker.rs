@@ -1,7 +1,7 @@
 use crate::commit_view::stash_matches_index;
 use crate::git_timestamp::format_git_timestamp;
 use crate::shelf_tree::{TreeFile, count_of_files, file_label};
-use crate::shelf_ui::show_message;
+use crate::shelf_ui::{show_message, unstash};
 use fuzzy::StringMatchCandidate;
 
 use git::{Oid, repository::CommitFileStatus, stash::StashEntry};
@@ -795,14 +795,14 @@ impl StashListDelegate {
             return;
         };
 
-        cx.spawn(async move |_, cx| {
-            repo.update(cx, |repo, cx| repo.stash_pop(Some(stash_index), cx))
-                .await?;
-            Ok(())
-        })
-        .detach_and_prompt_err("Failed to pop stash", window, cx, |e, _, _| {
-            Some(e.to_string())
-        });
+        unstash(
+            self.workspace.clone(),
+            repo,
+            Some(stash_index),
+            true,
+            window,
+            cx,
+        );
         cx.emit(DismissEvent);
     }
 
@@ -811,14 +811,14 @@ impl StashListDelegate {
             return;
         };
 
-        cx.spawn(async move |_, cx| {
-            repo.update(cx, |repo, cx| repo.stash_apply(Some(stash_index), cx))
-                .await?;
-            Ok(())
-        })
-        .detach_and_prompt_err("Failed to apply stash", window, cx, |e, _, _| {
-            Some(e.to_string())
-        });
+        unstash(
+            self.workspace.clone(),
+            repo,
+            Some(stash_index),
+            false,
+            window,
+            cx,
+        );
         cx.emit(DismissEvent);
     }
 }

@@ -18,6 +18,7 @@ use crate::rollback_dialog::RollbackDialog;
 use crate::shelf_tab::ShelfTab;
 use crate::shelf_tree::TreeFile;
 use crate::shelf_ui;
+use crate::shelf_ui::{has_conflicts, report_git_failure, unstash};
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
 use crate::stash_picker::{self, StashList};
@@ -4592,50 +4593,18 @@ impl GitPanel {
         self.tracked_staged_count + self.new_staged_count + self.conflicted_staged_count
     }
 
-    pub fn stash_pop(&mut self, _: &StashPop, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
+    pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
             return;
         };
-
-        cx.spawn({
-            async move |this, cx| {
-                let stash_task = active_repository
-                    .update(cx, |repo, cx| repo.stash_pop(None, cx))
-                    .await;
-                this.update(cx, |this, cx| {
-                    stash_task
-                        .map_err(|e| {
-                            this.show_error_toast("stash pop", e, cx);
-                        })
-                        .ok();
-                    cx.notify();
-                })
-            }
-        })
-        .detach();
+        unstash(self.workspace.clone(), repository, None, true, window, cx);
     }
 
-    pub fn stash_apply(&mut self, _: &StashApply, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_repository) = self.active_repository.clone() else {
+    pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
             return;
         };
-
-        cx.spawn({
-            async move |this, cx| {
-                let stash_task = active_repository
-                    .update(cx, |repo, cx| repo.stash_apply(None, cx))
-                    .await;
-                this.update(cx, |this, cx| {
-                    stash_task
-                        .map_err(|e| {
-                            this.show_error_toast("stash apply", e, cx);
-                        })
-                        .ok();
-                    cx.notify();
-                })
-            }
-        })
-        .detach();
+        unstash(self.workspace.clone(), repository, None, false, window, cx);
     }
 
     pub fn stash_all(&mut self, _: &StashAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -6130,6 +6099,8 @@ impl GitPanel {
         };
 
         telemetry::event!("Git Pulled");
+        let had_conflicts = has_conflicts(repo.read(cx));
+        let workspace = self.workspace.clone();
         let remote = self.get_remote(false, false, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
@@ -6165,14 +6136,18 @@ impl GitPanel {
             let remote_message = pull.await?;
 
             let action = RemoteAction::Pull(remote);
-            this.update(cx, |this, cx| match remote_message {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
-                Err(e) => {
-                    log::error!("Error while pulling {:?}", e);
-                    this.show_error_toast(action.name(), e, cx)
+            match remote_message {
+                Ok(remote_message) => {
+                    this.update(cx, |this, cx| {
+                        this.show_remote_output(action, remote_message, cx)
+                    })
+                    .ok();
                 }
-            })
-            .ok();
+                Err(error) => {
+                    report_git_failure(&workspace, &repo, had_conflicts, action.name(), error, cx)
+                        .await;
+                }
+            }
 
             anyhow::Ok(())
         })

@@ -33,6 +33,7 @@ use crate::branch_tree::{
     BranchSection, TreeInput, TreeRow, build_tree, default_expanded, favorites_key, load_favorites,
     save_favorites,
 };
+use crate::shelf_ui::{has_conflicts, report_git_failure};
 use git_ui_core::notifications::show_error_toast;
 
 actions!(
@@ -1931,20 +1932,6 @@ impl BranchListDelegate {
         })
     }
 
-    fn report_git_error(
-        workspace: &WeakEntity<Workspace>,
-        command: String,
-        error: anyhow::Error,
-        cx: &mut gpui::AsyncWindowContext,
-    ) {
-        let Some(workspace) = workspace.upgrade() else {
-            log::error!("{command} failed: {error}");
-            return;
-        };
-        cx.update(|_, cx| show_error_toast(workspace, command, error, cx))
-            .log_err();
-    }
-
     fn spawn_repo_job(
         &self,
         command: String,
@@ -1957,6 +1944,7 @@ impl BranchListDelegate {
             return;
         };
         let workspace = self.workspace.clone();
+        let had_conflicts = has_conflicts(repo.read(cx));
         window
             .spawn(cx, async move |cx| {
                 let result = match repo.update(cx, |repo, _| job(repo)).await {
@@ -1964,7 +1952,7 @@ impl BranchListDelegate {
                     Err(error) => Err(anyhow::Error::from(error)),
                 };
                 if let Err(error) = result {
-                    Self::report_git_error(&workspace, command, error, cx);
+                    report_git_failure(&workspace, &repo, had_conflicts, command, error, cx).await;
                 }
             })
             .detach();
@@ -1975,6 +1963,7 @@ impl BranchListDelegate {
             return;
         };
         let workspace = self.workspace.clone();
+        let had_conflicts = has_conflicts(repo.read(cx));
         window
             .spawn(cx, async move |cx| {
                 let checkout = repo
@@ -1990,12 +1979,15 @@ impl BranchListDelegate {
                     Err(error) => Err(anyhow::Error::from(error)),
                 };
                 if let Err(error) = result {
-                    Self::report_git_error(
+                    report_git_failure(
                         &workspace,
-                        format!("git checkout {} && git rebase {onto}", branch.name()),
+                        &repo,
+                        had_conflicts,
+                        format!("checkout {} && git rebase {onto}", branch.name()),
                         error,
                         cx,
-                    );
+                    )
+                    .await;
                 }
             })
             .detach();
@@ -2077,7 +2069,7 @@ impl BranchListDelegate {
             }
             BranchMenuItem::RebaseCurrentOnto => {
                 self.spawn_repo_job(
-                    format!("git rebase {target_name}"),
+                    format!("rebase {target_name}"),
                     move |repo| repo.rebase_onto(target_name),
                     window,
                     cx,
@@ -2085,7 +2077,7 @@ impl BranchListDelegate {
             }
             BranchMenuItem::MergeIntoCurrent => {
                 self.spawn_repo_job(
-                    format!("git merge {target_name}"),
+                    format!("merge {target_name}"),
                     move |repo| repo.merge_branch(target_name),
                     window,
                     cx,
@@ -2168,7 +2160,7 @@ impl BranchListDelegate {
             BranchMenuItem::MergeIntoCurrent => {
                 // Git prefers the tag if a branch has the same name.
                 self.spawn_repo_job(
-                    format!("git merge {tag}"),
+                    format!("merge {tag}"),
                     move |repo| repo.merge_branch(tag),
                     window,
                     cx,
@@ -2190,7 +2182,7 @@ impl BranchListDelegate {
     fn checkout_tag(&self, tag: &str, window: &mut Window, cx: &mut App) {
         let revision = NamedRevision::tag(tag).reference.to_string();
         self.spawn_repo_job(
-            format!("git checkout --detach {tag}"),
+            format!("checkout --detach {tag}"),
             move |repo| repo.checkout_revision(revision),
             window,
             cx,
@@ -2549,7 +2541,7 @@ impl BranchListDelegate {
     ) -> AnyElement {
         let is_favorite = self.favorites.contains(branch.name());
         let (icon, icon_color) = if branch.is_head {
-            (IconName::Tag, Color::Warning)
+            (IconName::GitCurrentBranch, Color::Warning)
         } else if is_favorite {
             (IconName::StarFilled, Color::Warning)
         } else if branch.is_remote() {
@@ -2592,8 +2584,15 @@ impl BranchListDelegate {
             })
             .flatten();
 
-        let count_label =
-            |text: String| Label::new(text).size(LabelSize::Small).color(Color::Accent);
+        let sync_marker = |icon, count: u32, color| {
+            h_flex()
+                .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+                .child(
+                    Label::new(count.to_string())
+                        .size(LabelSize::Small)
+                        .color(color),
+                )
+        };
 
         let menu_branch = branch.clone();
         let accent_background = cx.theme().colors().element_selected;
@@ -2622,10 +2621,18 @@ impl BranchListDelegate {
                     })
                     .when_some(tracking_status, |this, status| {
                         this.when(status.behind > 0, |this| {
-                            this.child(count_label(format!("↙{}", status.behind)))
+                            this.child(sync_marker(
+                                IconName::GitIncoming,
+                                status.behind,
+                                Color::Accent,
+                            ))
                         })
                         .when(status.ahead > 0, |this| {
-                            this.child(count_label(format!("↗{}", status.ahead)))
+                            this.child(sync_marker(
+                                IconName::GitOutgoing,
+                                status.ahead,
+                                Color::Success,
+                            ))
                         })
                     })
                     .child(div().flex_1())
@@ -3232,7 +3239,7 @@ impl PickerDelegate for BranchListDelegate {
                     };
                     let (old_name, new_name) = (target.name().to_string(), value.clone());
                     self.spawn_repo_job(
-                        format!("git branch -m {old_name} {new_name}"),
+                        format!("branch -m {old_name} {new_name}"),
                         move |repo| repo.rename_branch(old_name, new_name),
                         window,
                         cx,
@@ -3241,7 +3248,7 @@ impl PickerDelegate for BranchListDelegate {
                 PickerState::CheckoutRevision => {
                     let revision = value.clone();
                     self.spawn_repo_job(
-                        format!("git checkout --detach {revision}"),
+                        format!("checkout --detach {revision}"),
                         move |repo| repo.checkout_revision(revision),
                         window,
                         cx,

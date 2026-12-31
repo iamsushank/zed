@@ -6,14 +6,13 @@ use crate::{
     git_graph::open_or_reuse_graph,
     git_panel::{GitPanel, RemoteOperationKind},
     picker_prompt,
-    shelf_ui::show_message,
+    shelf_ui::{has_conflicts, report_git_failure, show_message},
 };
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
 use git::repository::{
     Branch, FetchOptions, LogSource, PushOptions, Remote, UpstreamTracking, split_remote_branch,
 };
-use git_ui_core::notifications::show_error_toast;
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Entity, PromptLevel, SharedString, WeakEntity, Window,
 };
@@ -87,16 +86,21 @@ impl BranchOperations {
     ) {
         let this = self.clone();
         let command = command.into();
+        let had_conflicts = has_conflicts(self.repository.read(cx));
         window
             .spawn(cx, async move |cx| {
                 let Err(error) = operation(&this, cx).await else {
                     return;
                 };
-                log::error!("git {command} failed: {error:#}");
-                if let Some(workspace) = this.workspace.upgrade() {
-                    cx.update(|_, cx| show_error_toast(workspace, command, error, cx))
-                        .log_err();
-                }
+                report_git_failure(
+                    &this.workspace,
+                    &this.repository,
+                    had_conflicts,
+                    command,
+                    error,
+                    cx,
+                )
+                .await;
             })
             .detach();
     }

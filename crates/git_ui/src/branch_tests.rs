@@ -9,6 +9,7 @@ use crate::{
 };
 use ::git::repository::{LogSource, split_remote_branch};
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use merge_editor::ConflictsDialog;
 use std::{
     cell::Cell,
     fmt::Write as _,
@@ -694,4 +695,90 @@ async fn a_branch_in_another_worktree(cx: &mut TestAppContext) {
         .wait_for_message("git fetch for work failed", cx)
         .await;
     assert_eq!(commit_of(root, "work"), before);
+}
+
+/// `main` and `theirs`, which `origin` has too, change the same line.
+fn conflicting(root: &Path) {
+    add_remote(root, "origin");
+    commit(root, "both", "one\n");
+    git(root, &["push", "-q", "origin", "main"]);
+    git(root, &["checkout", "-q", "-b", "theirs"]);
+    commit(root, "both", "theirs\n");
+    git(root, &["push", "-q", "-u", "origin", "theirs"]);
+    git(root, &["checkout", "-q", "main"]);
+    commit(root, "both", "ours\n");
+}
+
+#[gpui::test]
+async fn conflicts_of_a_merge_a_rebase_and_a_pull_are_shown(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(conflicting, cx).await;
+    let cx = &mut cx;
+    let popup = Popup::open(&fixture, cx).await;
+    for (branch, choice, abort) in [
+        ("theirs", "Merge 'theirs' into 'main'", "merge"),
+        ("theirs", "Rebase 'main' onto 'theirs'", "rebase"),
+        ("origin/theirs", "Pull into 'main' Using Rebase", "rebase"),
+    ] {
+        popup.open_branch(branch, cx);
+        popup.choose(choice, cx);
+        fixture.modal::<ConflictsDialog>(cx).await;
+        assert_eq!(fixture.messages(cx), Vec::<String>::new(), "{choice}");
+        git(&fixture.root, &[abort, "--abort"]);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+        });
+        wait_until("the end of the conflicts", cx, |cx| {
+            fixture.project.read_with(cx, |project, cx| {
+                project
+                    .active_repository(cx)
+                    .is_some_and(|repository| repository.read(cx).status_summary().conflict == 0)
+            })
+        })
+        .await;
+    }
+}
+
+#[gpui::test]
+async fn a_merge_that_does_not_start_is_an_error(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            conflicting(root);
+            std::fs::write(root.join("both"), "not committed\n").unwrap();
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let popup = Popup::open(&fixture, cx).await;
+    popup.open_branch("theirs", cx);
+    popup.choose("Merge 'theirs' into 'main'", cx);
+    fixture
+        .wait_for_message("git merge theirs failed", cx)
+        .await;
+    assert!(!fixture.has_modal(cx));
+}
+
+#[gpui::test]
+async fn conflicts_of_a_stash_are_shown(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            commit(root, "both", "one\n");
+            std::fs::write(root.join("both"), "stashed\n").unwrap();
+            git(root, &["stash", "-q"]);
+            commit(root, "both", "two\n");
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until("the repository", cx, |cx| {
+        fixture
+            .panel
+            .read_with(cx, |panel, cx| panel.head_commit(cx).is_some())
+    })
+    .await;
+    cx.dispatch_action(::git::StashPop);
+    fixture.modal::<ConflictsDialog>(cx).await;
+    assert_eq!(fixture.messages(cx), Vec::<String>::new());
+    assert!(git(&fixture.root, &["stash", "list"]).contains("stash@{0}"));
 }

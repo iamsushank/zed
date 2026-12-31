@@ -12,6 +12,7 @@ use collections::BTreeSet;
 use editor::Editor;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use git::repository::RepoPath;
+use git_ui_core::notifications::show_error_toast;
 use gpui::{
     App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, PathPromptOptions, Render,
@@ -600,6 +601,74 @@ fn show_unshelved(
         });
         workspace.toggle_status_toast(toast, cx);
     }
+}
+
+/// Shows why a Git operation failed. One that stopped at conflicts has not failed, so its conflicts
+/// are shown instead.
+pub(crate) async fn report_git_failure(
+    workspace: &WeakEntity<Workspace>,
+    repository: &Entity<Repository>,
+    had_conflicts: bool,
+    command: impl Into<SharedString>,
+    error: anyhow::Error,
+    cx: &mut AsyncWindowContext,
+) {
+    let command = command.into();
+    log::error!("git {command} failed: {error:#}");
+    if !had_conflicts {
+        let refreshed = repository.update(cx, |repository, cx| {
+            repository.refresh(cx);
+            repository.barrier()
+        });
+        refreshed.await.log_err();
+        if repository.read_with(cx, |repository, _| has_conflicts(repository)) {
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+            workspace.update_in(cx, ConflictsDialog::show).log_err();
+            return;
+        }
+    }
+    if let Some(workspace) = workspace.upgrade() {
+        cx.update(|_, cx| show_error_toast(workspace, command, error, cx))
+            .log_err();
+    }
+}
+
+/// Restores the changes of a stash, and keeps the stash unless `drops_stash`.
+pub(crate) fn unstash(
+    workspace: WeakEntity<Workspace>,
+    repository: Entity<Repository>,
+    index: Option<usize>,
+    drops_stash: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let had_conflicts = has_conflicts(repository.read(cx));
+    window
+        .spawn(cx, async move |cx| {
+            let result = repository
+                .update(cx, |repository, cx| {
+                    if drops_stash {
+                        repository.stash_pop(index, cx)
+                    } else {
+                        repository.stash_apply(index, cx)
+                    }
+                })
+                .await;
+            if let Err(error) = result {
+                let command = if drops_stash {
+                    "stash pop"
+                } else {
+                    "stash apply"
+                };
+                report_git_failure(&workspace, &repository, had_conflicts, command, error, cx)
+                    .await;
+            }
+        })
+        .detach();
+}
+
+pub(crate) fn has_conflicts(repository: &Repository) -> bool {
+    repository.status_summary().conflict > 0
 }
 
 /// The list of conflicts is made from the status, which is updated some time after the files.
