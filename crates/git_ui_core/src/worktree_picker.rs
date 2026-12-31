@@ -1294,7 +1294,27 @@ impl WorktreePickerDelegate {
         }
         cx.notify();
 
+        let question = format!(
+            "Remove the worktree at {}? Its folder is deleted.",
+            path.display()
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &question,
+            force.then_some("Its uncommitted changes are discarded."),
+            &["Remove", "Cancel"],
+            cx,
+        );
+
         cx.spawn_in(window, async move |picker, cx| {
+            if answer.await != Ok(0) {
+                picker.update(cx, |picker, cx| {
+                    picker.delegate.deleting_worktree_paths.remove(&path);
+                    cx.notify();
+                })?;
+                return Ok(());
+            }
+
             let initial_result = match repo
                 .update(cx, |repo, _| repo.remove_worktree(path.clone(), force))
                 .await
@@ -3004,7 +3024,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_delete_worktree_marks_row_pending_immediately(cx: &mut TestAppContext) {
-        let (_, worktree_picker, _repository, worktree_path, mut cx) =
+        let (_, worktree_picker, repository, worktree_path, mut cx) =
             init_worktree_picker_test(cx).await;
 
         let index = worktree_index(&worktree_picker, &worktree_path, &mut cx);
@@ -3018,7 +3038,15 @@ mod tests {
         assert_eq!(pending_paths.len(), 1);
         assert!(pending_paths.contains(&worktree_path));
 
+        cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
+        assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
+        assert!(picker_contains_worktree(
+            &worktree_picker,
+            &worktree_path,
+            &mut cx
+        ));
+        assert!(repo_contains_worktree(&repository, &worktree_path, &mut cx).await);
     }
 
     #[gpui::test]
@@ -3036,6 +3064,15 @@ mod tests {
         });
         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
 
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert_eq!(
+            question,
+            format!(
+                "Remove the worktree at {}? Its folder is deleted.",
+                worktree_path.display()
+            )
+        );
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
 
         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
@@ -3287,6 +3324,7 @@ mod tests {
         });
         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
 
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
         assert!(
@@ -3334,6 +3372,7 @@ mod tests {
         assert_eq!(pending_paths.len(), 1);
         assert!(pending_paths.contains(&worktree_path));
 
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
@@ -3376,7 +3415,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_force_delete_worktree_deletes_without_prompt(cx: &mut TestAppContext) {
+    async fn test_force_delete_worktree_asks_only_once(cx: &mut TestAppContext) {
         let (fs, worktree_picker, repository, worktree_path, mut cx) =
             init_worktree_picker_test(cx).await;
 
@@ -3396,6 +3435,9 @@ mod tests {
         });
         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
 
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(detail, "Its uncommitted changes are discarded.");
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
 
         assert!(!cx.has_pending_prompt());
