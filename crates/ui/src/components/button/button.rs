@@ -84,6 +84,7 @@ pub struct Button {
     selected_label: Option<SharedString>,
     selected_label_color: Option<Color>,
     start_icon: Option<Icon>,
+    status_icons: Vec<Icon>,
     end_icon: Option<Icon>,
     key_binding: Option<KeyBinding>,
     key_binding_position: KeybindingPosition,
@@ -109,6 +110,7 @@ impl Button {
             selected_label: None,
             selected_label_color: None,
             start_icon: None,
+            status_icons: Vec::new(),
             end_icon: None,
             key_binding: None,
             key_binding_position: KeybindingPosition::default(),
@@ -195,6 +197,14 @@ impl Button {
     /// The icon's color will be overridden to `Color::Disabled` when the button is disabled.
     pub fn start_icon(mut self, icon: impl Into<Option<Icon>>) -> Self {
         self.start_icon = icon.into();
+        self
+    }
+
+    /// Sets icons to display between the button label and the end icon.
+    ///
+    /// The icons' color will be overridden to `Color::Disabled` when the button is disabled.
+    pub fn status_icons(mut self, icons: impl IntoIterator<Item = Icon>) -> Self {
+        self.status_icons = icons.into_iter().collect();
         self
     }
 
@@ -519,6 +529,13 @@ impl RenderOnce for Button {
                     )
                     .children(self.key_binding),
             )
+            .children(self.status_icons.into_iter().map(|icon| {
+                if is_disabled {
+                    icon.color(Color::Disabled)
+                } else {
+                    icon
+                }
+            }))
             .when_some(self.end_icon, |this, icon| {
                 this.child(if is_disabled {
                     icon.color(Color::Disabled)

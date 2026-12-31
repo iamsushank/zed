@@ -1756,6 +1756,7 @@ impl GitGraph {
         id: impl Into<ElementId>,
         depth: usize,
         icon: IconName,
+        icon_color: Color,
         label: impl Into<SharedString>,
         selected: bool,
         target: BranchSidebarTarget,
@@ -1771,11 +1772,7 @@ impl GitGraph {
             .gap_1p5()
             .cursor_pointer()
             .hover(|style| style.bg(colors.ghost_element_hover))
-            .child(Icon::new(icon).size(IconSize::Small).color(if selected {
-                Color::Accent
-            } else {
-                Color::Muted
-            }))
+            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
             .child(
                 Label::new(label)
                     .size(LabelSize::Small)
@@ -1836,6 +1833,7 @@ impl GitGraph {
             "git-graph-sidebar-all",
             0,
             IconName::GitGraph,
+            Color::Muted,
             "All Branches",
             self.log_source == LogSource::All,
             BranchSidebarTarget::Source(LogSource::All),
@@ -1844,10 +1842,12 @@ impl GitGraph {
         rows.push(self.branch_sidebar_row(
             "git-graph-sidebar-head",
             0,
-            IconName::GitBranch,
-            match &head_name {
-                Some(name) => format!("HEAD ({name})"),
-                None => "HEAD".to_string(),
+            IconName::GitCommit,
+            Color::Muted,
+            if head_name.is_some() {
+                "HEAD (Current Branch)"
+            } else {
+                "HEAD"
             },
             self.log_source == LogSource::Branch("HEAD".into()),
             BranchSidebarTarget::Source(LogSource::Branch("HEAD".into())),
@@ -1872,6 +1872,7 @@ impl GitGraph {
                 } else {
                     IconName::ChevronDown
                 },
+                Color::Muted,
                 section_label,
                 false,
                 BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
@@ -1893,6 +1894,7 @@ impl GitGraph {
                         } else {
                             IconName::FolderOpen
                         },
+                        Color::Muted,
                         folder.clone(),
                         false,
                         BranchSidebarTarget::Toggle(folder_key),
@@ -1905,12 +1907,20 @@ impl GitGraph {
                 }
                 for (full_name, label) in entries {
                     let log_source = LogSource::Branch(full_name.clone().into());
+                    let is_current =
+                        section_key == "local" && head_name.as_ref() == Some(&full_name);
+                    let (icon, icon_color) = if is_current {
+                        (IconName::GitCurrentBranch, Color::Warning)
+                    } else {
+                        (IconName::GitBranch, Color::Muted)
+                    };
                     rows.push(self.branch_sidebar_row(
                         ElementId::Name(
                             format!("git-graph-sidebar-branch-{section_key}-{full_name}").into(),
                         ),
                         depth,
-                        IconName::GitBranch,
+                        icon,
+                        icon_color,
                         label,
                         self.log_source == log_source,
                         BranchSidebarTarget::Source(log_source),
@@ -2490,7 +2500,7 @@ impl GitGraph {
                         .bg_color(background.blend(accent_color.opacity(0.25)))
                         .border_color(accent_color.opacity(0.5))
                 } else {
-                    chip.icon(IconName::GitBranch)
+                    chip.icon(IconName::GitBranchLabel)
                         .icon_color(Color::Custom(accent_color))
                         .bg_color(background.blend(accent_color.opacity(0.08)))
                         .border_color(accent_color.opacity(0.25))

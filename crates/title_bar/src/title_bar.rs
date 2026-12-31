@@ -1099,7 +1099,7 @@ impl TitleBar {
     ) -> Option<AnyElement> {
         let workspace = self.workspace.upgrade()?;
 
-        let (branch_name, icon_info, is_detached_head, has_linked_worktrees) = {
+        let (branch_name, icon_info, is_detached_head, has_linked_worktrees, tracking_status) = {
             let repo = repository.read(cx);
 
             let is_detached_head = repo.branch.is_none();
@@ -1143,6 +1143,9 @@ impl TitleBar {
                 icon_info,
                 is_detached_head,
                 has_linked_worktrees,
+                repo.branch
+                    .as_ref()
+                    .and_then(|branch| branch.upstream.as_ref()?.tracking.status()),
             )
         };
 
@@ -1215,6 +1218,26 @@ impl TitleBar {
                     .anchor(gpui::Anchor::TopLeft)
             });
 
+        let sync_icons = tracking_status.into_iter().flat_map(|status| {
+            [
+                (status.behind > 0).then_some((IconName::GitIncoming, Color::Accent)),
+                (status.ahead > 0).then_some((IconName::GitOutgoing, Color::Success)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(icon, color)| Icon::new(icon).size(IconSize::XSmall).color(color))
+        });
+        let sync_description = tracking_status.map(|status| {
+            [(status.behind, "incoming"), (status.ahead, "outgoing")]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, direction)| {
+                    let noun = if count == 1 { "commit" } else { "commits" };
+                    format!(", {count} {direction} {noun}")
+                })
+                .collect::<String>()
+        });
+
         let branch_picker = branch_name.and_then(|branch_name| {
             settings.show_branch_name.then(|| {
                 let branch_tooltip_label = branch_name.clone();
@@ -1245,6 +1268,7 @@ impl TitleBar {
                                 .size(IconSize::XSmall)
                                 .color(branch_icon_color),
                         )
+                        .status_icons(sync_icons)
                         .when(settings.main_toolbar, |button| {
                             button.end_icon(
                                 Icon::new(IconName::ChevronDown)
@@ -1267,7 +1291,10 @@ impl TitleBar {
                         let meta = if is_detached_head {
                             format!("Detached HEAD: {}", branch_tooltip_label)
                         } else {
-                            format!("Currently Checked Out: {}", branch_tooltip_label)
+                            format!(
+                                "Currently Checked Out: {branch_tooltip_label}{}",
+                                sync_description.as_deref().unwrap_or_default()
+                            )
                         };
                         Tooltip::with_meta(
                             "Branch & Stash",
