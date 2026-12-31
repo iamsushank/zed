@@ -1,13 +1,20 @@
-//! The branch popup with the real Git and a local remote.
+//! The branch popup and the Log with the real Git and a local remote.
 
 use crate::{
     branch_operations::split_remote_branch,
     branch_picker::{self, BranchList},
+    git_graph::GitGraph,
     shelf_tests::{Fixture, git, open_prepared, wait_until},
 };
-use ::git::repository::Remote;
-use gpui::{Entity, TestAppContext, VisualTestContext};
-use std::path::{Path, PathBuf};
+use ::git::repository::{LogSource, Remote};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use std::{
+    cell::Cell,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 fn commit(directory: &Path, file: &str, content: &str) {
     std::fs::write(directory.join(file), content).unwrap();
@@ -182,4 +189,130 @@ async fn a_remote_branch_that_is_gone_or_refused(cx: &mut TestAppContext) {
         .await;
     assert!(refs(&remote).contains(&"refs/heads/kept".to_string()));
     assert!(refs(&fixture.root).contains(&"refs/remotes/origin/kept".to_string()));
+}
+
+/// Commits of one hour each, the last one from now. Every third is by Ben, the others by Anna.
+fn import_history(root: &Path, count: usize) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut history = String::new();
+    for index in 0..count {
+        let author = if index % 3 == 0 { "Ben" } else { "Anna" };
+        let time = now - (count - 1 - index) as u64 * 3600;
+        let message = format!("change {index}");
+        write!(
+            history,
+            "commit refs/heads/main\nauthor {author} <a@example.com> {time} +0000\n\
+             committer {author} <a@example.com> {time} +0000\ndata {}\n{message}\n",
+            message.len()
+        )
+        .unwrap();
+    }
+    let path = root.parent().unwrap().join("history");
+    std::fs::write(&path, history).unwrap();
+    let import = format!(
+        "alias.import=!git fast-import --quiet < '{}'",
+        path.display()
+    );
+    git(root, &["-c", &import, "import"]);
+}
+
+fn open_log(fixture: &Fixture, cx: &mut VisualTestContext) -> Entity<GitGraph> {
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    let git_store = fixture
+        .project
+        .read_with(cx, |project, _| project.git_store().clone());
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        let handle = workspace.weak_handle();
+        let graph = cx.new(|cx| {
+            GitGraph::new_embedded(
+                repository.read(cx).id,
+                git_store,
+                handle,
+                Some(LogSource::Branch("HEAD".into())),
+                window,
+                cx,
+            )
+        });
+        workspace.add_item_to_active_pane(Box::new(graph.clone()), None, true, window, cx);
+        graph
+    })
+}
+
+#[gpui::test]
+async fn filters_of_the_log_wait_for_the_commits(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(|root| import_history(root, 300), cx).await;
+    let cx = &mut cx;
+    let graph = open_log(&fixture, cx);
+    graph.update(cx, |graph, cx| graph.filter_by_user("Ben", cx));
+    let shown = |cx: &mut VisualTestContext| graph.read_with(cx, |graph, _| graph.shown_count());
+    wait_until("the commits of Ben", cx, |cx| shown(cx) == Some(100)).await;
+
+    // What is loaded again keeps the filter.
+    graph.update(cx, |graph, cx| graph.refresh(cx));
+    wait_until("the commits after a reload", cx, |cx| {
+        shown(cx) == Some(100)
+    })
+    .await;
+    commit(&fixture.root, "a", "by the tester\n");
+    graph.update_in(cx, |graph, window, cx| {
+        graph.filter_by_expression("change 1\\d$", window, cx)
+    });
+    wait_until("the commits that match", cx, |cx| shown(cx) == Some(10)).await;
+    graph.update_in(cx, |graph, window, cx| {
+        graph.filter_by_expression("change (", window, cx)
+    });
+    assert_eq!(shown(cx), Some(0));
+}
+
+/// Prints how long the filters of a long history take.
+#[gpui::test]
+#[ignore]
+async fn measure_filters_of_the_log(cx: &mut TestAppContext) {
+    const COUNT: usize = 20_000;
+    let (fixture, mut cx) = open_prepared(|root| import_history(root, COUNT), cx).await;
+    let cx = &mut cx;
+    let graph = open_log(&fixture, cx);
+    wait_until("the graph", cx, |cx| {
+        graph.read_with(cx, |graph, _| graph.loaded_count() == COUNT)
+    })
+    .await;
+    let updates = Rc::new(Cell::new(0));
+    let _observation = cx.update(|_, cx| {
+        let updates = updates.clone();
+        cx.observe(&graph, move |_, _| updates.set(updates.get() + 1))
+    });
+    let started = Instant::now();
+    graph.update(cx, |graph, cx| graph.filter_by_user("Ben", cx));
+    let first = started.elapsed();
+    while graph.read_with(cx, |graph, _| graph.is_filtering()) {
+        cx.run_until_parked();
+        cx.background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+    let (shown, passes, time) = graph.read_with(cx, |graph, _| {
+        let (passes, time) = graph.filter_cost();
+        (graph.shown_count(), passes, time)
+    });
+    println!(
+        "first pass {first:?}, all {:?}, {passes} passes in {time:?}, {} updates of the view",
+        started.elapsed(),
+        updates.get()
+    );
+    assert_eq!(shown, Some(COUNT.div_ceil(3)));
+    let started = Instant::now();
+    graph.update_in(cx, |graph, window, cx| {
+        graph.filter_by_expression("change 1\\d$", window, cx)
+    });
+    println!("everything is loaded: {:?}", started.elapsed());
+    assert_eq!(
+        graph.read_with(cx, |graph, _| graph.shown_count()),
+        Some(10)
+    );
 }

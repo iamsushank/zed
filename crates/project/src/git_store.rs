@@ -10352,6 +10352,12 @@ impl Repository {
                     backend.tags().await
                 }
                 RepositoryState::Remote(_) => {
+    /// The data of a commit, without asking for it. `None` if nobody has, or if it could not be
+    /// read.
+    pub fn commit_data_state(&self, sha: Oid) -> Option<&CommitDataState> {
+        self.commit_data.get(&sha)
+    }
+
                     anyhow::bail!("Listing tags is not supported for remote projects yet")
                 }
             }

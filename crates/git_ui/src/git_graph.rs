@@ -15,7 +15,9 @@ use file_icons::FileIcons;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{
+        CommitData, InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+    },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
@@ -1556,6 +1558,55 @@ struct DetailPanelCommitMessage {
     scroll_handle: ScrollHandle,
 }
 
+/// How often commits are checked whose data was not there yet.
+const FILTER_INTERVAL: Duration = Duration::from_millis(300);
+
+/// The User, Date and Regex filters of the Log. Git does not know about them, so they need the
+/// data of every commit.
+struct CommitFilter {
+    user: Option<SharedString>,
+    cutoff: Option<i64>,
+    /// `Some(None)` is an invalid expression, which matches nothing.
+    regex: Option<Option<regex::Regex>>,
+    matching: Vec<usize>,
+    waiting: Vec<usize>,
+    checked_count: usize,
+    retried: bool,
+    _load: Option<Task<()>>,
+}
+
+impl CommitFilter {
+    fn restart(&mut self) {
+        self.matching.clear();
+        self.waiting.clear();
+        self.checked_count = 0;
+        self.retried = false;
+        self._load = None;
+    }
+
+    fn progress(&self) -> (usize, bool) {
+        (self.matching.len(), self.waiting.is_empty())
+    }
+
+    fn matches(&self, sha: &Oid, data: &CommitData) -> bool {
+        self.user
+            .as_ref()
+            .is_none_or(|user| data.author_name == *user)
+            && self
+                .cutoff
+                .is_none_or(|cutoff| data.commit_timestamp >= cutoff)
+            && match &self.regex {
+                None => true,
+                Some(None) => false,
+                Some(Some(regex)) => {
+                    regex.is_match(data.subject.as_ref())
+                        || regex.is_match(data.author_name.as_ref())
+                        || regex.is_match(&sha.to_string())
+                }
+            }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DateFilter {
     Last24Hours,
@@ -1637,7 +1688,9 @@ pub struct GitGraph {
     search_regex: bool,
     user_filter: Option<SharedString>,
     date_filter: Option<DateFilter>,
-    filtered_indices: Option<Vec<usize>>,
+    commit_filter: Option<CommitFilter>,
+    #[cfg(test)]
+    filter_cost: (usize, Duration),
     paths_restore_source: Option<LogSource>,
     branch_filter_menu_handle: PopoverMenuHandle<ContextMenu>,
     user_filter_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1915,7 +1968,9 @@ impl GitGraph {
         self.search_state.matches.clear();
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
-        self.filtered_indices = None;
+        if let Some(filter) = &mut self.commit_filter {
+            filter.restart();
+        }
         self.context_menu = None;
         cx.emit(ItemEvent::Edit);
         cx.notify();
@@ -2252,7 +2307,9 @@ impl GitGraph {
             search_regex: false,
             user_filter: None,
             date_filter: None,
-            filtered_indices: None,
+            commit_filter: None,
+            #[cfg(test)]
+            filter_cost: Default::default(),
             paths_restore_source: None,
             branch_filter_menu_handle: PopoverMenuHandle::default(),
             user_filter_menu_handle: PopoverMenuHandle::default(),
@@ -2304,9 +2361,7 @@ impl GitGraph {
                             AllCommitCount::NotLoaded => 0,
                         };
                         self.graph_data.max_commit_count = AllCommitCount::FullyLoaded(count);
-                        if self.has_client_filter() {
-                            self.recompute_filtered_indices(cx);
-                        }
+                        self.filter_commits(cx);
                         cx.notify();
                     }
                     GitGraphEvent::LoadingError => {
@@ -2345,9 +2400,7 @@ impl GitGraph {
                             self.select_entry(pending_selection_index, ScrollStrategy::Nearest, cx);
                         }
 
-                        if self.has_client_filter() {
-                            self.recompute_filtered_indices(cx);
-                        }
+                        self.filter_commits(cx);
                         cx.notify();
                     }
                 }
@@ -3662,85 +3715,151 @@ impl GitGraph {
         self.fetch_initial_graph_data(cx);
     }
 
-    fn has_client_filter(&self) -> bool {
-        if !self.embedded_mode {
-            return false;
-        }
-        self.user_filter.is_some() || self.date_filter.is_some() || self.search_regex
-    }
-
     fn display_row_to_commit_idx(&self, row_idx: usize) -> usize {
-        self.filtered_indices
+        self.commit_filter
             .as_ref()
-            .and_then(|indices| indices.get(row_idx).copied())
+            .and_then(|filter| filter.matching.get(row_idx).copied())
             .unwrap_or(row_idx)
     }
 
-    fn recompute_filtered_indices(&mut self, cx: &mut App) {
+    fn recompute_filtered_indices(&mut self, cx: &mut Context<Self>) {
         let query_text = self.search_state.editor.read(cx).text(cx);
-        let regex_filter = if self.search_regex && !query_text.is_empty() {
+        let regex = (self.search_regex && !query_text.is_empty()).then(|| {
             regex::RegexBuilder::new(&query_text)
                 .case_insensitive(!self.search_state.case_sensitive)
                 .build()
                 .ok()
-        } else {
-            None
-        };
-        let invalid_regex = self.search_regex && !query_text.is_empty() && regex_filter.is_none();
+        });
+        self.commit_filter = (self.embedded_mode
+            && (self.user_filter.is_some() || self.date_filter.is_some() || regex.is_some()))
+        .then(|| CommitFilter {
+            user: self.user_filter.clone(),
+            cutoff: self.date_filter.map(DateFilter::cutoff_timestamp),
+            regex,
+            matching: Vec::new(),
+            waiting: Vec::new(),
+            checked_count: 0,
+            retried: false,
+            _load: None,
+        });
+        self.filter_commits(cx);
+    }
 
-        if self.user_filter.is_none()
-            && self.date_filter.is_none()
-            && regex_filter.is_none()
-            && !invalid_regex
+    /// Checks the commits that are new since the last call. Those whose data is still being read
+    /// are checked again a few times per second until none is left.
+    fn filter_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(filter) = &self.commit_filter else {
+            return;
+        };
+        if filter.checked_count == self.graph_data.commits.len() {
+            return;
+        }
+        let is_loading = filter._load.is_some();
+        self.check_waiting_commits(cx);
+        if is_loading
+            || self
+                .commit_filter
+                .as_ref()
+                .is_none_or(|filter| filter.waiting.is_empty())
         {
-            self.filtered_indices = None;
             return;
         }
-
-        if invalid_regex {
-            self.filtered_indices = Some(Vec::new());
-            return;
-        }
-
-        let Some(repository) = self.get_repository(cx) else {
-            self.filtered_indices = Some(Vec::new());
-            return;
-        };
-
-        let cutoff = self.date_filter.map(DateFilter::cutoff_timestamp);
-        let user_filter = self.user_filter.clone();
-        let mut indices = Vec::new();
-        repository.update(cx, |repository, cx| {
-            for (idx, commit) in self.graph_data.commits.iter().enumerate() {
-                let data = repository
-                    .fetch_commit_data(commit.data.sha, false, cx)
-                    .clone();
-                let CommitDataState::Loaded(data) = data else {
-                    continue;
-                };
-                if let Some(ref user) = user_filter
-                    && data.author_name.as_ref() != user.as_ref()
-                {
-                    continue;
-                }
-                if let Some(cutoff) = cutoff
-                    && data.commit_timestamp < cutoff
-                {
-                    continue;
-                }
-                if let Some(ref regex) = regex_filter {
-                    let sha = commit.data.sha.to_string();
-                    let matches = regex.is_match(data.subject.as_ref())
-                        || regex.is_match(data.author_name.as_ref())
-                        || regex.is_match(&sha);
-                    if !matches {
-                        continue;
+        let load = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FILTER_INTERVAL).await;
+                let is_done = this.update(cx, |this, cx| {
+                    let before = this.commit_filter.as_ref().map(CommitFilter::progress);
+                    this.check_waiting_commits(cx);
+                    if this.commit_filter.as_ref().map(CommitFilter::progress) != before {
+                        cx.notify();
                     }
+                    let Some(filter) = &mut this.commit_filter else {
+                        return true;
+                    };
+                    let is_done = filter.waiting.is_empty();
+                    if is_done {
+                        filter._load = None;
+                    }
+                    is_done
+                });
+                if is_done.unwrap_or(true) {
+                    break;
                 }
-                indices.push(idx);
             }
         });
-        self.filtered_indices = Some(indices);
+        if let Some(filter) = &mut self.commit_filter {
+            filter._load = Some(load);
+        }
+    }
+
+    fn check_waiting_commits(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        let started = Instant::now();
+        self.check_waiting_commits_now(cx);
+        #[cfg(test)]
+        {
+            self.filter_cost.0 += 1;
+            self.filter_cost.1 += started.elapsed();
+        }
+    }
+
+    fn check_waiting_commits_now(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let Some(filter) = &mut self.commit_filter else {
+            return;
+        };
+        let commits = &self.graph_data.commits;
+        if matches!(filter.regex, Some(None)) {
+            filter.checked_count = commits.len();
+            return;
+        }
+        repository.update(cx, |repository, cx| {
+            let mut found = Vec::new();
+            let mut has_lost_requests = false;
+            let mut waiting = std::mem::take(&mut filter.waiting);
+            waiting.retain(|&index| {
+                let Some(commit) = commits.get(index) else {
+                    return false;
+                };
+                match repository.commit_data_state(commit.data.sha) {
+                    Some(CommitDataState::Loaded(data)) => {
+                        if filter.matches(&commit.data.sha, data) {
+                            found.push(index);
+                        }
+                        false
+                    }
+                    Some(CommitDataState::Loading(_)) => true,
+                    // The reader has stopped without this commit. A second time means that it
+                    // cannot be read.
+                    None => {
+                        has_lost_requests = true;
+                        if !filter.retried {
+                            repository.fetch_commit_data(commit.data.sha, false, cx);
+                        }
+                        !filter.retried
+                    }
+                }
+            });
+            filter.retried |= has_lost_requests;
+            for (index, commit) in commits.iter().enumerate().skip(filter.checked_count) {
+                match repository.fetch_commit_data(commit.data.sha, false, cx) {
+                    CommitDataState::Loaded(data) => {
+                        if filter.matches(&commit.data.sha, data) {
+                            found.push(index);
+                        }
+                    }
+                    CommitDataState::Loading(_) => waiting.push(index),
+                }
+            }
+            filter.checked_count = commits.len();
+            filter.waiting = waiting;
+            if !found.is_empty() {
+                filter.matching.extend(found);
+                filter.matching.sort_unstable();
+            }
+        });
     }
 
     fn collect_loaded_authors(&self, cx: &mut App) -> Vec<SharedString> {
@@ -5627,12 +5746,18 @@ impl Render for GitGraph {
             self.search(query, cx);
         }
         let (commit_count, is_loading) = self.commit_count_and_loading_state(cx);
-        let is_client_filtered = self.filtered_indices.is_some();
+        // A graph that was already loaded arrives without an event.
+        self.filter_commits(cx);
+        let is_client_filtered = self.commit_filter.is_some();
         let display_commit_count = self
-            .filtered_indices
+            .commit_filter
             .as_ref()
-            .map(|indices| indices.len())
-            .unwrap_or(commit_count);
+            .map_or(commit_count, |filter| filter.matching.len());
+        let is_loading = is_loading
+            || self
+                .commit_filter
+                .as_ref()
+                .is_some_and(|filter| !filter.waiting.is_empty());
 
         let error = self.get_repository(cx).and_then(|repo| {
             repo.read(cx)
@@ -6687,6 +6812,49 @@ fn generate_parents_from_oids(
         } else {
             smallvec![oids[current_idx + 1]]
         }
+    }
+}
+
+#[cfg(test)]
+impl GitGraph {
+    pub(crate) fn filter_by_user(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        self.user_filter = Some(name.into());
+        self.recompute_filtered_indices(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn filter_by_expression(
+        &mut self,
+        expression: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_filter = None;
+        self.search_regex = true;
+        self.search_state
+            .editor
+            .update(cx, |editor, cx| editor.set_text(expression, window, cx));
+        self.recompute_filtered_indices(cx);
+        cx.notify();
+    }
+
+    /// `None` without a filter.
+    pub(crate) fn shown_count(&self) -> Option<usize> {
+        Some(self.commit_filter.as_ref()?.matching.len())
+    }
+
+    pub(crate) fn loaded_count(&self) -> usize {
+        self.graph_data.commits.len()
+    }
+
+    pub(crate) fn is_filtering(&self) -> bool {
+        self.commit_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.waiting.is_empty())
+    }
+
+    pub(crate) fn filter_cost(&self) -> (usize, Duration) {
+        self.filter_cost
     }
 }
 
