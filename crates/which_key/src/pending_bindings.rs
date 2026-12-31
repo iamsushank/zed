@@ -291,7 +291,7 @@ impl RenderOnce for PendingBindings {
                     )
                     .child(
                         Label::new(HEADER_LABEL)
-                            .size(LabelSize::Small)
+                            .color(Color::Muted)
                             .color(Color::Muted)
                             .single_line()
                             .truncate(),

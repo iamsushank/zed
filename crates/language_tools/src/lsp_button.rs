@@ -543,8 +543,10 @@ impl LanguageServerState {
                                     .icon_size(IconSize::Small)
                                     .tooltip(Tooltip::text("Settings"))
                                     .on_click(|_, window, cx| {
-                                        window
-                                            .dispatch_action(zed_actions::OpenSettings.boxed_clone(), cx);
+                                        window.dispatch_action(
+                                            zed_actions::OpenSettings.boxed_clone(),
+                                            cx,
+                                        );
                                     }),
                             ),
                     )
@@ -586,9 +588,10 @@ fn restart_language_server(
                 .iter()
                 .filter_map(|(abs_path, servers)| {
                     // Check if this server is associated with this path
-                    let has_server = servers.servers.values().any(|name| {
-                        name.as_ref() == Some(server_name)
-                    });
+                    let has_server = servers
+                        .servers
+                        .values()
+                        .any(|name| name.as_ref() == Some(server_name));
 
                     if !has_server {
                         return None;
@@ -596,16 +599,10 @@ fn restart_language_server(
 
                     let worktree = servers.worktree.as_ref()?.upgrade()?;
                     let worktree_ref = worktree.read(cx);
-                    let relative_path = abs_path
-                        .strip_prefix(&worktree_ref.abs_path())
-                        .ok()?;
-                    let relative_path =
-                        RelPath::new(relative_path, path_style)
-                            .log_err()?;
-                    let entry =
-                        worktree_ref.entry_for_path(&relative_path)?;
-                    let project_path =
-                        project.read(cx).path_for_entry(entry.id, cx)?;
+                    let relative_path = abs_path.strip_prefix(&worktree_ref.abs_path()).ok()?;
+                    let relative_path = RelPath::new(relative_path, path_style).log_err()?;
+                    let entry = worktree_ref.entry_for_path(&relative_path)?;
+                    let project_path = project.read(cx).path_for_entry(entry.id, cx)?;
 
                     buffer_store.read(cx).get_by_path(&project_path)
                 })
@@ -617,19 +614,11 @@ fn restart_language_server(
                     .servers_per_buffer_abs_path
                     .iter()
                     .filter_map(|(abs_path, servers)| {
-                        let worktree =
-                            servers.worktree.as_ref()?.upgrade()?.read(cx);
-                        let relative_path = abs_path
-                            .strip_prefix(&worktree.abs_path())
-                            .ok()?;
-                        let relative_path =
-                            RelPath::new(relative_path, path_style)
-                                .log_err()?;
-                        let entry =
-                            worktree.entry_for_path(&relative_path)?;
-                        let project_path = project
-                            .read(cx)
-                            .path_for_entry(entry.id, cx)?;
+                        let worktree = servers.worktree.as_ref()?.upgrade()?.read(cx);
+                        let relative_path = abs_path.strip_prefix(&worktree.abs_path()).ok()?;
+                        let relative_path = RelPath::new(relative_path, path_style).log_err()?;
+                        let entry = worktree.entry_for_path(&relative_path)?;
+                        let project_path = project.read(cx).path_for_entry(entry.id, cx)?;
                         buffer_store.read(cx).get_by_path(&project_path)
                     })
                     .collect()
@@ -644,9 +633,7 @@ fn restart_language_server(
             .update(cx, |lsp_store, cx| {
                 lsp_store.restart_language_servers_for_buffers(
                     buffers,
-                    HashSet::from_iter([LanguageServerSelector::Name(
-                        server_name.clone(),
-                    )]),
+                    HashSet::from_iter([LanguageServerSelector::Name(server_name.clone())]),
                     cx,
                 );
             })
@@ -1469,7 +1456,7 @@ impl Render for LspButton {
                 .trigger_with_tooltip(
                     IconButton::new("zed-lsp-tool-button", IconName::BoltOutlined)
                         .when_some(indicator, IconButton::indicator)
-                        .icon_size(IconSize::Small)
+                        .icon_size(IconSize::Custom(rems(16. / 15.)))
                         .tab_index(0isize)
                         .aria_label("Language Servers")
                         .when(is_restricted, |s| s.icon_color(Color::Warning))

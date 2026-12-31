@@ -11,7 +11,7 @@ use std::sync::Arc;
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
 use ui::{ContextMenu, Divider, IconPosition, Indicator, Tooltip, prelude::*, right_click_menu};
 
-const STATUS_BAR_HEIGHT: f32 = 32.;
+const STATUS_BAR_HEIGHT: gpui::Rems = gpui::rems(32. / 15.);
 
 /// Describes how a status-bar item can be hidden by the user.
 ///
@@ -152,9 +152,11 @@ impl Render for StatusBar {
             .w_full()
             .justify_between()
             .items_center()
-            .min_h(px(STATUS_BAR_HEIGHT))
-            .gap(DynamicSpacing::Base08.rems(cx))
-            .px(DynamicSpacing::Base04.rems(cx))
+            .min_h(STATUS_BAR_HEIGHT)
+            .gap(rems(8. / 15.))
+            .px(rems(10. / 15.))
+            .pb(px(3.))
+            .text_size(rems(13. / 15.))
             .text_color(cx.theme().colors().text_muted)
             .bg(cx.theme().colors().status_bar_background)
             .map(|el| match window.window_decorations() {

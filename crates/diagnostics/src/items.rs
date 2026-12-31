@@ -39,7 +39,7 @@ impl Render for DiagnosticIndicator {
         let diagnostic_indicator = match (self.summary.error_count, self.summary.warning_count) {
             (0, 0) => h_flex().child(
                 Icon::new(IconName::Check)
-                    .size(IconSize::Small)
+                    .size(IconSize::Custom(rems(16. / 15.)))
                     .color(Color::Default),
             ),
             (error_count, warning_count) => h_flex()
@@ -47,18 +47,18 @@ impl Render for DiagnosticIndicator {
                 .when(error_count > 0, |this| {
                     this.child(
                         Icon::new(IconName::XCircle)
-                            .size(IconSize::Small)
+                            .size(IconSize::Custom(rems(16. / 15.)))
                             .color(Color::Error),
                     )
-                    .child(Label::new(error_count.to_string()).size(LabelSize::Small))
+                    .child(Label::new(error_count.to_string()).color(Color::Muted))
                 })
                 .when(warning_count > 0, |this| {
                     this.child(
                         Icon::new(IconName::Warning)
-                            .size(IconSize::Small)
+                            .size(IconSize::Custom(rems(16. / 15.)))
                             .color(Color::Warning),
                     )
-                    .child(Label::new(warning_count.to_string()).size(LabelSize::Small))
+                    .child(Label::new(warning_count.to_string()).color(Color::Muted))
                 }),
         };
 
@@ -76,7 +76,7 @@ impl Render for DiagnosticIndicator {
             };
             Some(
                 Button::new("diagnostic_message", SharedString::new(message))
-                    .label_size(LabelSize::Small)
+                    .color(Color::Muted)
                     .truncate(true)
                     .tab_index(0isize)
                     .tooltip(move |_window, cx| {

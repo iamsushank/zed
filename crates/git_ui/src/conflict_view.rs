@@ -660,10 +660,10 @@ impl Render for MergeConflictIndicator {
                             .gap_1()
                             .child(
                                 Icon::new(IconName::GitMergeConflict)
-                                    .size(IconSize::Small)
+                                    .size(IconSize::Custom(rems(16. / 15.)))
                                     .color(Color::Muted),
                             )
-                            .child(Label::new(message).size(LabelSize::Small)),
+                            .child(Label::new(message).color(Color::Muted)),
                     )
                     .tooltip(move |_, cx| {
                         Tooltip::with_meta(

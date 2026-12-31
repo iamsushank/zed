@@ -29,7 +29,6 @@ impl Render for IndentationIndicator {
         div().when_some(self.label.clone(), |element, label| {
             element.child(
                 Button::new("indentation-indicator", label)
-                    .label_size(LabelSize::Small)
                     .color(Color::Muted)
                     .tab_index(0isize)
                     .tooltip(Tooltip::text("Indentation")),
@@ -85,7 +84,7 @@ impl Render for ReadOnlyIndicator {
                     .px_1p5()
                     .child(
                         Icon::new(IconName::Lock)
-                            .size(IconSize::Small)
+                            .size(IconSize::Custom(rems(16. / 15.)))
                             .color(Color::Muted),
                     )
                     .tooltip(Tooltip::text("File is read-only")),
