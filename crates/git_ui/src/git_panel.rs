@@ -113,7 +113,7 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     DraggedSelection, Item, ModalView, SelectedEntry, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::shelf::{ShelveChanges, ShelveSilently, ShowShelf};
@@ -9083,34 +9083,17 @@ impl GitPanel {
             )
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let focused = self.focus_handle.contains_focused(window, cx);
         let focus_handle = self.list_focus_handle.clone();
         let pill = |id: &'static str,
                     label: &'static str,
                     tab: GitPanelTab,
                     count: usize,
                     tooltip_action: Option<Box<dyn Action>>| {
-            let active = active_tab == tab;
             let focus_handle = focus_handle.clone();
-            h_flex()
-                .id(id)
-                .cursor_pointer()
-                .px_2p5()
-                .py_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(if active {
-                    cx.theme().colors().border_focused
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(active, |this| this.bg(cx.theme().status().info_background))
-                .when(!active, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().element_hover))
-                })
-                .gap_1p5()
-                .child(Label::new(label).color(if active { Color::Default } else { Color::Muted }))
+            tool_window_tab(id, label, active_tab == tab, focused, cx)
                 .when(count > 0, |this| {
                     this.child(
                         Label::new(count.to_string())
@@ -9130,16 +9113,11 @@ impl GitPanel {
                 )
         };
 
-        h_flex()
+        tool_window_header()
             .relative()
-            .h(Tab::container_height(cx))
-            .w_full()
-            .px_2()
-            .gap_1()
-            .justify_between()
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(rems(2. / 15.))
                     .child(pill(
                         "changes-tab",
                         "Commit",
@@ -11866,7 +11844,7 @@ impl Render for GitPanel {
             .child(
                 v_flex()
                     .size_full()
-                    .child(self.render_tab_bar(cx))
+                    .child(self.render_tab_bar(window, cx))
                     .map(|this| match self.active_tab {
                         GitPanelTab::Changes => {
                             let changes = v_flex()
