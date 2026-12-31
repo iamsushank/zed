@@ -19,6 +19,8 @@ use crate::model::RunConfigurationType;
 
 const ROW_HEIGHT: f32 = 24.;
 const SEPARATOR_HEIGHT: f32 = 9.;
+const ROW_MENU_HEIGHT: f32 = 32.;
+const ROW_MENU_MARGIN: f32 = 4.;
 const MAX_VISIBLE_ROWS: usize = 14;
 const MIN_WIDTH: f32 = 310.;
 const MAX_WIDTH: f32 = 500.;
@@ -221,7 +223,7 @@ impl RunConfigChooser {
     }
 
     fn ensure_active_visible(&self, rows: &[ChooserRow]) {
-        let viewport_height = self.list_height(rows);
+        let viewport_height = list_height(rows, self.open_menu_label.as_ref());
         let mut row_top = 0.0_f32;
         for row in rows.iter().take(self.active_index) {
             row_top += row.height();
@@ -234,11 +236,6 @@ impl RunConfigChooser {
             self.scroll_handle
                 .set_offset(gpui::point(px(0.), px(-(row_bottom - viewport_height))));
         }
-    }
-
-    fn list_height(&self, rows: &[ChooserRow]) -> f32 {
-        let total: f32 = rows.iter().map(ChooserRow::height).sum();
-        total.min(MAX_VISIBLE_ROWS as f32 * ROW_HEIGHT)
     }
 
     fn emit_action(&mut self, action: ChooserAction, close: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,9 +359,10 @@ impl RunConfigChooser {
             .id(SharedString::from(format!("chooser-menu-{}", entry.label)))
             .occlude()
             .mx(px(LIST_INSET))
-            .mb_1()
+            .mb(px(ROW_MENU_MARGIN))
+            .h(px(ROW_MENU_HEIGHT))
+            .flex_none()
             .px_2()
-            .py_1()
             .gap_1()
             .rounded(px(ROW_RADIUS))
             .bg(bg)
@@ -485,7 +483,7 @@ impl Render for RunConfigChooser {
         } else {
             first_selectable(&rows).unwrap_or(0)
         };
-        let list_height = self.list_height(&rows);
+        let list_height = list_height(&rows, self.open_menu_label.as_ref());
         let bg = cx.theme().colors().elevated_surface_background;
         let border_color = cx.theme().colors().border;
         let separator_color = cx.theme().colors().border_variant;
@@ -1026,6 +1024,19 @@ impl Render for RunConfigChooser {
     }
 }
 
+fn list_height(rows: &[ChooserRow], open_menu_label: Option<&SharedString>) -> f32 {
+    let open_menus = rows
+        .iter()
+        .filter(|row| match row {
+            ChooserRow::Config { entry, .. } => open_menu_label == Some(&entry.label),
+            _ => false,
+        })
+        .count();
+    let total = rows.iter().map(ChooserRow::height).sum::<f32>()
+        + open_menus as f32 * (ROW_MENU_HEIGHT + ROW_MENU_MARGIN);
+    total.min(MAX_VISIBLE_ROWS as f32 * ROW_HEIGHT)
+}
+
 fn first_selectable(rows: &[ChooserRow]) -> Option<usize> {
     rows.iter().position(ChooserRow::is_selectable)
 }
@@ -1364,6 +1375,16 @@ mod tests {
                 .iter()
                 .any(|row| matches!(row, ChooserRow::Config { entry, .. } if entry.label == "E"))
         );
+    }
+
+    #[test]
+    fn list_grows_for_an_open_row_menu() {
+        let entries = vec![entry("A", RunConfigurationType::Generic)];
+        let rows = build_rows(&entries, "", &[], &[], false, &HashSet::new());
+        let closed = list_height(&rows, None);
+        let open = list_height(&rows, Some(&"A".into()));
+        assert_eq!(open, closed + ROW_MENU_HEIGHT + ROW_MENU_MARGIN);
+        assert_eq!(list_height(&rows, Some(&"B".into())), closed);
     }
 
     #[test]
