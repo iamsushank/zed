@@ -622,38 +622,39 @@ impl Render for ResetDialog {
             )
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.move_selection(1, cx)))
             .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(Label::new(self.branch.clone()).weight(gpui::FontWeight::SEMIBOLD))
-                    .child(
-                        Icon::new(IconName::ArrowRight)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        Label::new(self.commit.display_short()).weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Label::new(format!(
-                                "{} · {}",
-                                subject(&self.details),
-                                self.details.author_name
-                            ))
-                            .truncate(),
+                ui::dialog_body()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(Label::new(self.branch.clone()).weight(gpui::FontWeight::SEMIBOLD))
+                        .child(
+                            Icon::new(IconName::ArrowRight)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new(self.commit.display_short()).weight(gpui::FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            div().min_w_0().flex_1().child(
+                                Label::new(format!(
+                                    "{} · {}",
+                                    subject(&self.details),
+                                    self.details.author_name
+                                ))
+                                .truncate(),
+                            ),
                         ),
-                    ),
+                )
+                .child(Label::new(
+                    "This will reset the current branch head to the selected commit, and update the \
+                     working tree and the index according to the selected mode:",
+                ))
+                .children(modes),
             )
-            .child(Label::new(
-                "This will reset the current branch head to the selected commit, and update the \
-                 working tree and the index according to the selected mode:",
-            ))
-            .children(modes)
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -661,7 +662,6 @@ impl Render for ResetDialog {
                         "Reset",
                         true,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }
@@ -744,31 +744,32 @@ impl Render for NewBranchDialog {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new("New branch name:").size(LabelSize::Small))
-                    .child(text_field(&self.name_editor, cx)),
+                ui::dialog_body()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Label::new("New branch name:").size(LabelSize::Small))
+                            .child(text_field(&self.name_editor, cx)),
+                    )
+                    .when(is_taken, |dialog| {
+                        dialog.child(
+                            Label::new(format!("Branch '{name}' already exists"))
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
+                    })
+                    .child(
+                        Checkbox::new("checkout-branch", self.checks_out.into())
+                            .label("Checkout branch")
+                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                this.checks_out = *state == ToggleState::Selected;
+                                cx.notify();
+                            })),
+                    ),
             )
-            .when(is_taken, |dialog| {
-                dialog.child(
-                    Label::new(format!("Branch '{name}' already exists"))
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-            })
             .child(
-                Checkbox::new("checkout-branch", self.checks_out.into())
-                    .label("Checkout branch")
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.checks_out = *state == ToggleState::Selected;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -776,7 +777,6 @@ impl Render for NewBranchDialog {
                         "Create",
                         !name.is_empty() && !is_taken,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }
@@ -860,16 +860,17 @@ impl Render for MessageDialog {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .child(
-                Label::new(self.label.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                ui::dialog_body()
+                    .child(
+                        Label::new(self.label.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(h_flex().child(text_field(&self.message_editor, cx))),
             )
-            .child(h_flex().child(text_field(&self.message_editor, cx)))
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -877,7 +878,6 @@ impl Render for MessageDialog {
                         "OK",
                         !is_empty,
                         cx.listener(|this, _, window, cx| this.confirm(&git::Commit, window, cx)),
-                        cx,
                     )),
             )
     }

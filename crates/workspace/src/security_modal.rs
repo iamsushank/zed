@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use ui::FloatingSurface as _;
 
 use collections::{HashMap, HashSet};
 use gpui::{
@@ -18,11 +19,7 @@ use project::{
 };
 use remote::RemoteConnectionIdentity;
 use smallvec::SmallVec;
-use theme::ActiveTheme;
-use ui::{
-    AlertModal, Checkbox, FluentBuilder, KeyBinding, ListBulletItem, ToggleState, WithScrollbar,
-    prelude::*,
-};
+use ui::{Checkbox, FluentBuilder, ListBulletItem, ToggleState, WithScrollbar, prelude::*};
 use ui_input::InputField;
 
 use util::{ResultExt, paths::PathStyle};
@@ -115,8 +112,11 @@ impl Render for SecurityModal {
             .is_some()
             .then(|| self.trust_path_input.clone());
 
-        AlertModal::new("security-modal")
-            .width(rems(40.))
+        v_flex()
+            .id("security-modal")
+            .dialog_surface(cx)
+            .w(rems(40.))
+            .overflow_hidden()
             .key_context("SecurityModal")
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| {
@@ -125,19 +125,16 @@ impl Render for SecurityModal {
             .on_action(cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
                 security_modal.stay_restricted_and_dismiss(cx);
             }))
-            .header(
+            .child(
                 v_flex()
-                    .p_3()
-                    .gap_1()
-                    .rounded_t_md()
-                    .bg(cx.theme().colors().editor_background.opacity(0.5))
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
+                    .px(ui::spec_rems(16.))
+                    .pt(ui::spec_rems(16.))
+                    .gap(ui::spec_rems(4.))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(Icon::new(IconName::Warning).color(Color::Warning))
-                            .child(Label::new(header_label)),
+                            .child(Label::new(header_label).weight(gpui::FontWeight::SEMIBOLD)),
                     )
                     .child(
                         div()
@@ -182,8 +179,7 @@ impl Render for SecurityModal {
                     ),
             )
             .child(
-                v_flex()
-                    .gap_2()
+                ui::dialog_body()
                     .child(
                         v_flex()
                             .child(
@@ -268,34 +264,19 @@ impl Render for SecurityModal {
                         }
                     }),
             )
-            .footer(
-                h_flex()
-                    .px_3()
-                    .pb_3()
-                    .gap_1()
-                    .justify_end()
+            .child(
+                ui::dialog_footer()
                     .child(
-                        Button::new("rm", "Stay in Restricted Mode")
-                            .key_binding(
-                                KeyBinding::for_action(
-                                    &ToggleWorktreeSecurity,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
-                            .on_click(cx.listener(move |security_modal, _, _, cx| {
+                        ui::DialogButton::new("rm", "Stay in Restricted Mode").on_click(
+                            cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.stay_restricted_and_dismiss(cx);
                                 cx.stop_propagation();
-                            })),
+                            }),
+                        ),
                     )
                     .child(
-                        Button::new("tc", "Trust and Continue")
-                            .style(ButtonStyle::Filled)
-                            .layer(ui::ElevationIndex::ModalSurface)
-                            .key_binding(
-                                KeyBinding::for_action(&menu::Confirm, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                        ui::DialogButton::new("tc", "Trust and Continue")
+                            .primary()
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.trust_and_dismiss(cx);
                                 cx.stop_propagation();

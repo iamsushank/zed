@@ -106,13 +106,13 @@ impl Render for ValueDialog {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("cancel", if can_edit { "Cancel" } else { "Close" })
+                        ui::DialogButton::new("cancel", if can_edit { "Cancel" } else { "Close" })
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .when(can_edit, |this| {
                         this.child(
-                            Button::new("save", "Set Value")
-                                .style(ButtonStyle::Filled)
+                            ui::DialogButton::new("save", "Set Value")
+                                .primary()
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
                     }),

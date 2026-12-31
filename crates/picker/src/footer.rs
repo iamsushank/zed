@@ -108,10 +108,12 @@ impl<D: PickerDelegate> Picker<D> {
         Some(
             h_flex()
                 .w_full()
-                .p_1p5()
+                .min_h(ui::spec_rems(30.))
+                .px(ui::spec_rems(8.))
+                .py(ui::spec_rems(2.))
                 .justify_between()
                 .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(cx.theme().colors().border)
                 .when(self.preview.is_some(), |this| {
                     this.child(self.render_preview_controls(window, cx))
                 })

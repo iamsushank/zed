@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use ui::FloatingSurface as _;
 
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -418,7 +419,7 @@ impl Render for GitPicker {
         v_flex()
             .occlude()
             .w(self.width)
-            .elevation_3(cx)
+            .popup_surface(cx)
             .overflow_hidden()
             .when(self.popover_style, |el| {
                 el.on_mouse_down_out(cx.listener(|this, _, _, cx| {

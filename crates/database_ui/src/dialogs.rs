@@ -1,16 +1,18 @@
 //! What the dialogs share.
 
 use gpui::{App, Entity, Focusable as _};
-use ui::{Headline, HeadlineSize, prelude::*};
+use ui::FloatingSurface as _;
+use ui::prelude::*;
 use ui_input::InputField;
 
 pub(crate) fn frame(title: impl Into<SharedString>, cx: &App) -> gpui::Div {
     v_flex()
-        .elevation_3(cx)
+        .dialog_surface(cx)
         .w(px(560.))
-        .p_4()
+        .px(ui::spec_rems(16.))
+        .pb(ui::spec_rems(16.))
         .gap_3()
-        .child(Headline::new(title.into()).size(HeadlineSize::XSmall))
+        .child(ui::dialog_title_bar(title))
 }
 
 pub(crate) fn hint(text: impl Into<SharedString>) -> Label {

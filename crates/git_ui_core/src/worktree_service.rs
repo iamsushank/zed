@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use ui::FloatingSurface as _;
 
 use anyhow::anyhow;
 use askpass::AskPassDelegate;
@@ -243,14 +244,12 @@ impl Render for WorktreeFetchFailedToast {
 
         h_flex()
             .id("worktree-fetch-failed-toast")
-            .elevation_3(cx)
+            .balloon_surface(cx)
             .gap_2()
             .py_1p5()
             .pl_2p5()
             .pr_1p5()
             .flex_none()
-            .bg(cx.theme().colors().surface_background)
-            .shadow_lg()
             .child(
                 Icon::new(IconName::XCircle)
                     .size(IconSize::Small)

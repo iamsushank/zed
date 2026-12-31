@@ -156,45 +156,51 @@ impl Render for RollbackDialog {
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
                 this.confirm(&menu::Confirm, window, cx)
             }))
-            .child(div().h(px(240.)).child(self.checklist.clone()))
-            .when(self.has_preview, |dialog| {
-                dialog.child(div().h(px(260.)).child(self.previewer.clone()))
-            })
             .child(
-                h_flex()
-                    .gap_3()
-                    .when(!can_confirm, |this| {
-                        this.child(
-                            Label::new("No files selected")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                ui::dialog_body()
+                    .child(div().h(px(240.)).child(self.checklist.clone()))
+                    .when(self.has_preview, |dialog| {
+                        dialog.child(div().h(px(260.)).child(self.previewer.clone()))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .when(!can_confirm, |this| {
+                                this.child(
+                                    Label::new("No files selected")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                            })
+                            .children(count(added, "added", Color::Created))
+                            .children(count(modified, "modified", Color::Modified))
+                            .children(count(deleted, "deleted", Color::Deleted)),
+                    )
+                    .when(!self.is_unstaged_only, |dialog| {
+                        dialog.child(
+                            Checkbox::new(
+                                "delete-added",
+                                (self.is_added_deleted && added > 0).into(),
+                            )
+                            .label("Delete local copies of added files")
+                            .disabled(added == 0)
+                            .on_click(cx.listener(
+                                |this, state: &ToggleState, _, cx| {
+                                    this.is_added_deleted = *state == ToggleState::Selected;
+                                    cx.notify();
+                                },
+                            )),
                         )
                     })
-                    .children(count(added, "added", Color::Created))
-                    .children(count(modified, "modified", Color::Modified))
-                    .children(count(deleted, "deleted", Color::Deleted)),
-            )
-            .when(!self.is_unstaged_only, |dialog| {
-                dialog.child(
-                    Checkbox::new("delete-added", (self.is_added_deleted && added > 0).into())
-                        .label("Delete local copies of added files")
-                        .disabled(added == 0)
-                        .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                            this.is_added_deleted = *state == ToggleState::Selected;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Label::new(warning)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .child(
+                        Label::new(warning)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
             )
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("close", "Close").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("close", "Close").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -202,7 +208,6 @@ impl Render for RollbackDialog {
                         "Rollback",
                         can_confirm,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }

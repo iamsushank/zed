@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use project::{LanguageServerPromptRequest, project_settings::ProjectSettings};
 use settings::Settings;
 use theme_settings::ThemeSettings;
+use ui::FloatingSurface as _;
 
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
@@ -437,7 +438,7 @@ impl Render for ResourceApprovalNotification {
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.dismiss(cx)))
             .occlude()
             .p_3()
-            .elevation_3(cx)
+            .balloon_surface(cx)
             .max_h(vh(0.6, window))
             .overflow_y_scroll()
             .gap_2()
@@ -450,7 +451,11 @@ impl Render for ResourceApprovalNotification {
                         h_flex()
                             .min_w_0()
                             .gap_1()
-                            .child(Label::new("Permission required").flex_shrink_0())
+                            .child(
+                                Label::new("Permission required")
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex_shrink_0(),
+                            )
                             .when_some(entry.host.clone(), |this, host| {
                                 this.child(
                                     div()
@@ -911,7 +916,7 @@ impl Render for LanguageServerPrompt {
             .occlude()
             .w_full()
             .max_h(vh(0.8, window))
-            .elevation_3(cx)
+            .balloon_surface(cx)
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
@@ -926,7 +931,10 @@ impl Render for LanguageServerPrompt {
                                 h_flex()
                                     .gap_2()
                                     .child(Icon::new(icon).color(color).size(IconSize::Small))
-                                    .child(Label::new(request.lsp_name.clone())),
+                                    .child(
+                                        Label::new(request.lsp_name.clone())
+                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                    ),
                             )
                             .child(
                                 h_flex()
@@ -991,6 +999,7 @@ impl Render for LanguageServerPrompt {
                         let this_handle = cx.entity();
                         Button::new(ix, action.title.clone())
                             .size(ButtonSize::Large)
+                            .color(Color::Accent)
                             .on_click(move |_, window, cx| {
                                 let this_handle = this_handle.clone();
                                 window
@@ -1057,6 +1066,7 @@ pub mod simple_message_notification {
         AnyElement, App, DismissEvent, EventEmitter, FocusHandle, Focusable, ParentElement, Render,
         ScrollHandle, SharedString, Styled, Task, WeakEntity,
     };
+    use ui::FloatingSurface as _;
     use ui::{
         ContextMenu, CopyButton, PopoverMenu, SplitButton, SplitButtonStyle, Tooltip,
         WithScrollbar, prelude::*,
@@ -1329,7 +1339,11 @@ pub mod simple_message_notification {
             let message = message.into();
             let mut notification = Self::new_from_builder(cx, {
                 let message = message.clone();
-                move |_, _| Label::new(message.clone()).into_any_element()
+                move |_, _| {
+                    Label::new(message.clone())
+                        .color(Color::Muted)
+                        .into_any_element()
+                }
             });
             notification.logged_message = Some(message);
             notification
@@ -1569,7 +1583,6 @@ pub mod simple_message_notification {
 
             Self::new(primary_message.clone(), cx)
                 .content_icon(IconName::Warning, Color::Error)
-                .button_style(ButtonStyle::Outlined)
                 .copy_text(primary_message)
                 .show_suppress_button(false)
                 .when_some(error.secondary_message(), |this, text| {
@@ -1720,12 +1733,15 @@ pub mod simple_message_notification {
                 || self.secondary_message.is_some()
                 || self.more_info_message.is_some();
 
+            // Lines the text of the first link up with the message above it.
             let suffix = h_flex()
-                .gap_1()
+                .ml(ui::spec_rems(-4.))
+                .flex_wrap()
+                .gap(ui::spec_rems(12.))
                 .children(self.primary_message.iter().map(|message| {
                     Button::new(("notification-primary", cx.entity_id()), message.clone())
                         .when_some(self.button_style, |button, style| button.style(style))
-                        .label_size(LabelSize::Small)
+                        .color(Color::Accent)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(on_click) = this.primary_on_click.as_ref() {
                                 (on_click)(window, cx)
@@ -1745,7 +1761,7 @@ pub mod simple_message_notification {
                 .children(self.secondary_message.clone().map(|message| {
                     let button = Button::new(("notification-secondary", cx.entity_id()), message)
                         .when_some(self.button_style, |button, style| button.style(style))
-                        .label_size(LabelSize::Small)
+                        .color(Color::Accent)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(on_click) = this.secondary_on_click.as_ref() {
                                 (on_click)(window, cx)
@@ -1777,7 +1793,7 @@ pub mod simple_message_notification {
                             .map(|(message, url)| {
                                 let url = url.clone();
                                 Button::new(message.clone(), message.clone())
-                                    .label_size(LabelSize::Small)
+                                    .color(Color::Accent)
                                     .end_icon(
                                         Icon::new(IconName::ArrowUpRight)
                                             .size(IconSize::Indicator)
@@ -1790,54 +1806,44 @@ pub mod simple_message_notification {
                     ),
                 );
 
-            // Wrap the icon to vertically align with the first line of the primary
-            // message (mirrors `ui::Callout`'s alignment pattern). The body, secondary
-            // text and suffix all share a single column to the right of the icon so
-            // they line up under one another even when an icon is present.
-            let body = h_flex()
-                .gap_2()
-                .items_start()
-                .when_some(
-                    self.content_icon.zip(self.content_icon_color),
-                    |el, (icon, color)| {
-                        el.child(
-                            h_flex()
-                                .h(line_height)
-                                .justify_center()
-                                .child(Icon::new(icon).size(IconSize::Small).color(color)),
-                        )
-                    },
-                )
+            let (icon, icon_color) = self
+                .content_icon
+                .zip(self.content_icon_color)
+                .unwrap_or((IconName::Info, Color::Info));
+            let icon = h_flex()
+                .flex_none()
+                .h(line_height)
+                .justify_center()
+                .child(Icon::new(icon).size(IconSize::Small).color(icon_color));
+
+            let body = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(ui::spec_rems(4.))
                 .child(
                     v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
+                        .gap_1()
                         .child(
-                            v_flex()
-                                .gap_1()
+                            div()
                                 .child(
                                     div()
-                                        .child(
-                                            div()
-                                                .id("message-notification-content")
-                                                .max_h(vh(0.6, window))
-                                                .overflow_y_scroll()
-                                                .track_scroll(&self.scroll_handle)
-                                                .child(main_content),
-                                        )
-                                        .vertical_scrollbar_for(&self.scroll_handle, window, cx),
+                                        .id("message-notification-content")
+                                        .max_h(vh(0.6, window))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.scroll_handle)
+                                        .child(main_content),
                                 )
-                                .when_some(self.secondary_content.clone(), |el, secondary| {
-                                    el.child(
-                                        Label::new(secondary)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                }),
+                                .vertical_scrollbar_for(&self.scroll_handle, window, cx),
                         )
-                        .when(has_suffix, |this| this.child(suffix)),
-                );
+                        .when_some(self.secondary_content.clone(), |el, secondary| {
+                            el.child(
+                                Label::new(secondary)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        }),
+                )
+                .when(has_suffix, |this| this.child(suffix));
 
             div()
                 .id("message-notification-wrapper")
@@ -1854,21 +1860,25 @@ pub mod simple_message_notification {
                         .when(show_close_button, |this| {
                             this.on_modifiers_changed(move |_, _, cx| cx.notify(entity))
                         })
-                        .p_3()
-                        .gap_2()
-                        .elevation_3(cx)
+                        .px(ui::spec_rems(12.))
+                        .py(ui::spec_rems(8.))
+                        .balloon_surface(cx)
+                        .text_size(ui::spec_rems(13.))
                         .child(
                             h_flex()
-                                .gap_4()
-                                .justify_between()
+                                .gap(ui::spec_rems(8.))
                                 .items_start()
+                                .child(icon)
                                 .child(
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap_0p5()
+                                        .gap(ui::spec_rems(4.))
                                         .when_some(self.title.clone(), |div, title| {
-                                            div.child(Label::new(title))
+                                            div.child(
+                                                Label::new(title)
+                                                    .weight(gpui::FontWeight::SEMIBOLD),
+                                            )
                                         })
                                         .child(div().max_w_96().child(body)),
                                 )
