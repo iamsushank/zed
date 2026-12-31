@@ -1,7 +1,8 @@
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use gpui::{App, Entity, TaskExt as _, actions};
-use language::Buffer;
+use language::{Buffer, Point};
+use multi_buffer::MultiBuffer;
 use project::Project;
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -56,6 +57,22 @@ pub(crate) fn assign_language(
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);
+}
+
+/// Anchors from the start of the first of `rows` to the start of the row after the last one.
+pub(crate) fn anchor_range_for_rows(
+    multibuffer: &MultiBuffer,
+    buffer: &Entity<Buffer>,
+    rows: &Range<u32>,
+    cx: &App,
+) -> Option<Range<multi_buffer::Anchor>> {
+    let max_row = buffer.read(cx).max_point().row;
+    let start = Point::new(rows.start.min(max_row), 0);
+    let end = Point::new(rows.end.min(max_row), 0);
+    Some(
+        multibuffer.buffer_point_to_anchor(buffer, start, cx)?
+            ..multibuffer.buffer_point_to_anchor(buffer, end, cx)?,
+    )
 }
 
 pub fn init(cx: &mut App) {
