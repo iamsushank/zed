@@ -70,6 +70,7 @@ menu.workspace = true
 multi_buffer.workspace = true
 ordered-float.workspace = true
 parking_lot.workspace = true
+paths.workspace = true
 pretty_assertions = { workspace = true, optional = true }
 project.workspace = true
 proptest = { workspace = true, optional = true }
@@ -83,6 +84,7 @@ serde_json.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 snippet.workspace = true
+spell_checker.workspace = true
 sum_tree.workspace = true
 task.workspace = true
 telemetry.workspace = true

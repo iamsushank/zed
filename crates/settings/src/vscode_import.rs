@@ -554,6 +554,7 @@ impl VsCodeSettings {
             context_server_timeout: None,
             load_direnv: None,
             git_hosting_providers: None,
+            spell_check: None,
             disable_ai: None,
         }
     }

@@ -5476,6 +5476,33 @@ Positive integer values
 }
 ```
 
+## Spell Check
+
+- Description: Underlining of possible typos in declared names, string literals, comments and text files.
+- Setting: `spell_check`
+- Default:
+
+```json [settings]
+{
+  "spell_check": {
+    "enabled": true,
+    "code": true,
+    "literals": true,
+    "comments": true,
+    "words": [],
+    "custom_dictionaries": [],
+    "default_dictionary": "project"
+  }
+}
+```
+
+**Options**
+
+- `code`, `literals`, `comments`: which parts of source files to check.
+- `words`: accepted words. The ones in project settings are accepted in that project only.
+- `custom_dictionaries`: word lists with one word per line, or Hunspell `.dic` files. A path starts with `~/` or is relative to the project. Only read from the user settings.
+- `default_dictionary`: where "Save to dictionary" adds a word: `project`, `application`, or an entry of `custom_dictionaries`. Only read from the user settings.
+
 ## Soft Wrap
 
 - Description: Whether or not to automatically wrap lines of text to fit editor / preferred width.

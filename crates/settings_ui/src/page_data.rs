@@ -3944,6 +3944,188 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    fn spelling_section() -> [SettingsPageItem; 8] {
+        [
+            SettingsPageItem::SectionHeader("Spelling"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Underline Typos",
+                description: "Underline possible typos in names, strings, comments and text files.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("spell_check.enabled"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .as_ref()?
+                            .enabled
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Process Code",
+                description: "Check the names that declarations introduce.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("spell_check.code"),
+                    pick: |settings_content| {
+                        settings_content.project.spell_check.as_ref()?.code.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .get_or_insert_default()
+                            .code = value;
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Process Literals",
+                description: "Check string literals.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("spell_check.literals"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .as_ref()?
+                            .literals
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .get_or_insert_default()
+                            .literals = value;
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Process Comments",
+                description: "Check comments.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("spell_check.comments"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .as_ref()?
+                            .comments
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .get_or_insert_default()
+                            .comments = value;
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Accepted Words",
+                description: "Words that are not typos: the application dictionary in the user settings, the project dictionary in the project settings.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("spell_check.words"),
+                        pick: |settings_content| {
+                            settings_content
+                                .project
+                                .spell_check
+                                .as_ref()?
+                                .words
+                                .as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .project
+                                .spell_check
+                                .get_or_insert_default()
+                                .words = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Custom Dictionaries",
+                description: "Word lists with one word per line or Hunspell .dic files. A path starts with ~/ or is relative to the project.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("spell_check.custom_dictionaries"),
+                        pick: |settings_content| {
+                            settings_content
+                                .project
+                                .spell_check
+                                .as_ref()?
+                                .custom_dictionaries
+                                .as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .project
+                                .spell_check
+                                .get_or_insert_default()
+                                .custom_dictionaries = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Default Dictionary",
+                description: "Where Save to dictionary writes to: project, application or the path of a custom dictionary.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("spell_check.default_dictionary"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .as_ref()?
+                            .default_dictionary
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project
+                            .spell_check
+                            .get_or_insert_default()
+                            .default_dictionary = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn languages_list_section(cx: &App) -> Box<[SettingsPageItem]> {
         // todo(settings_ui): Refresh on extension (un)/installed
         // Note that `crates/json_schema_store` solves the same problem, there is probably a way to unify the two
@@ -3987,6 +4169,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
                 inline_diagnostics_section(),
                 lsp_pull_diagnostics_section(),
                 lsp_highlights_section(),
+                spelling_section(),
                 languages_list_section(cx),
             )
         },

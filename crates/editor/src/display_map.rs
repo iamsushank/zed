@@ -182,6 +182,7 @@ pub enum HighlightKey {
     SearchWithinRange,
     SelectedTextHighlight,
     SyntaxTreeView(usize),
+    Typo,
     VimExchange,
 }
 

@@ -13,8 +13,9 @@ use settings_macros::{MergeFrom, with_fallible_options};
 use util::serde::default_true;
 
 use crate::{
-    AllLanguageSettingsContent, DelayMs, ExtendingVec, ParseStatus, ProjectTerminalSettingsContent,
-    RootUserSettings, SaturatingBool, SplicingVec, fallible_options,
+    AllLanguageSettingsContent, DelayMs, ExtendingSet, ExtendingVec, ParseStatus,
+    ProjectTerminalSettingsContent, RootUserSettings, SaturatingBool, SplicingVec,
+    fallible_options,
 };
 
 #[with_fallible_options]
@@ -81,6 +82,9 @@ pub struct ProjectSettingsContent {
     /// The list of custom Git hosting providers.
     pub git_hosting_providers: Option<ExtendingVec<GitHostingProviderConfig>>,
 
+    /// Underlining of possible typos in names, strings, comments and text files.
+    pub spell_check: Option<SpellCheckSettingsContent>,
+
     /// Whether to disable all AI features in Zed.
     ///
     /// Default: false
@@ -90,10 +94,48 @@ pub struct ProjectSettingsContent {
 crate::fallible_options::flattened_deserialize!(ProjectSettingsContent {
     sections: { all_languages, worktree },
     options: {
-        terminal, context_server_timeout, load_direnv, git_hosting_providers, disable_ai,
+        terminal, context_server_timeout, load_direnv, git_hosting_providers, spell_check,
+        disable_ai,
     },
     defaults: { lsp, dap, context_servers },
 });
+
+/// Spell checking related settings
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct SpellCheckSettingsContent {
+    /// Whether to underline possible typos.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// Whether to check the names that declarations introduce.
+    ///
+    /// Default: true
+    pub code: Option<bool>,
+    /// Whether to check string literals.
+    ///
+    /// Default: true
+    pub literals: Option<bool>,
+    /// Whether to check comments.
+    ///
+    /// Default: true
+    pub comments: Option<bool>,
+    /// Words accepted besides those of the bundled dictionaries. The ones in the user settings
+    /// are accepted in every project, the ones in project settings in that project.
+    ///
+    /// Default: []
+    pub words: Option<ExtendingSet<String>>,
+    /// More dictionaries: word lists with one word per line, or Hunspell `.dic` files. A path
+    /// starts with `~/` or is relative to the project. Only read from the user settings.
+    ///
+    /// Default: []
+    pub custom_dictionaries: Option<ExtendingSet<String>>,
+    /// The dictionary that "Save to dictionary" adds a word to: `project`, `application`, or an
+    /// entry of `custom_dictionaries`. Only read from the user settings.
+    ///
+    /// Default: project
+    pub default_dictionary: Option<String>,
+}
 
 /// When to scan content of linked directories.
 #[derive(
