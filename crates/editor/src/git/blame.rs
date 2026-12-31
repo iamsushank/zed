@@ -21,7 +21,7 @@ use project::{
     git_store::{GitStoreEvent, Repository},
 };
 use smallvec::SmallVec;
-use std::{sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 use sum_tree::SumTree;
 use text::BufferId;
 use workspace::Workspace;
@@ -498,6 +498,35 @@ impl GitBlame {
             cursor.seek_forward(&buffer_row, Bias::Right);
             Some((buffer_id, cursor.item()?.blame.clone()?))
         })
+    }
+
+    pub(crate) fn sync_buffer(&mut self, buffer_id: BufferId, cx: &mut App) {
+        self.sync(cx, buffer_id);
+    }
+
+    /// The blame of `rows` as of the last [`Self::sync_buffer`], one entry per run of lines.
+    pub(crate) fn entries_in_rows(
+        &self,
+        buffer_id: BufferId,
+        rows: Range<u32>,
+    ) -> impl Iterator<Item = &BlameEntry> {
+        let mut cursor = self
+            .buffers
+            .get(&buffer_id)
+            .map(|buffer| buffer.entries.cursor::<u32>(()));
+        if let Some(cursor) = cursor.as_mut() {
+            cursor.seek(&rows.start, Bias::Right);
+        }
+        std::iter::from_fn(move || {
+            let cursor = cursor.as_mut()?;
+            if *cursor.start() >= rows.end {
+                return None;
+            }
+            let entry = cursor.item()?;
+            cursor.next();
+            Some(entry.blame.as_ref())
+        })
+        .flatten()
     }
 
     pub fn max_author_length(&mut self, cx: &mut App) -> usize {

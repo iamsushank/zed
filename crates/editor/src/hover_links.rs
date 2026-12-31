@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, Focusable, HighlightStyle, Modifiers, Pixels,
-    Task, UnderlineStyle, WeakEntity, Window, px,
+    SharedString, Task, UnderlineStyle, WeakEntity, Window, px,
 };
 use language::{Bias, ToOffset};
 use linkify::{LinkFinder, LinkKind};
@@ -35,6 +35,8 @@ pub struct DefinitionLocations {
     pub kind: GotoDefinitionKind,
     pub locations: Vec<Location>,
     pub origin: Option<NavigationEntry>,
+    /// Heads the chooser, which a titled list always opens in.
+    pub title: Option<SharedString>,
 }
 
 impl PartialEq for OpenDefinitionLocations {
@@ -419,24 +421,34 @@ impl Editor {
                     })
                     .collect(),
                 origin,
+                title: None,
             }));
-            let focus_handle = self.focus_handle(cx);
-            window.defer(cx, move |window, cx| {
-                if window.is_action_available_in(&action, &focus_handle, cx) {
-                    focus_handle.dispatch_action(&action, window, cx);
-                } else {
-                    action
-                        .0
-                        .editor
-                        .update(cx, |editor, cx| {
-                            editor.open_definition_locations(&action, window, cx);
-                        })
-                        .ok();
-                }
-            });
+            self.dispatch_open_definition_locations(action, window, cx);
         } else {
             self.open_clicked_links(kind, links, origin, split, window, cx);
         }
+    }
+
+    pub(crate) fn dispatch_open_definition_locations(
+        &mut self,
+        action: OpenDefinitionLocations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = self.focus_handle(cx);
+        window.defer(cx, move |window, cx| {
+            if window.is_action_available_in(&action, &focus_handle, cx) {
+                focus_handle.dispatch_action(&action, window, cx);
+            } else {
+                action
+                    .0
+                    .editor
+                    .update(cx, |editor, cx| {
+                        editor.open_definition_locations(&action, window, cx);
+                    })
+                    .ok();
+            }
+        });
     }
 
     fn open_clicked_links(

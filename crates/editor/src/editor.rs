@@ -34,6 +34,7 @@ mod highlight_matching_bracket;
 pub mod hover_links;
 pub mod hover_popover;
 mod indent_guides;
+mod inheritance_markers;
 mod inlays;
 mod inline_input;
 pub mod items;
@@ -1286,6 +1287,7 @@ pub struct EditorSnapshot {
     show_breakpoints: Option<bool>,
     show_bookmarks: Option<bool>,
     git_blame_gutter_max_author_length: Option<usize>,
+    inheritance_icon_slots: usize,
     pub display_snapshot: DisplaySnapshot,
     pub placeholder_display_snapshot: Option<DisplaySnapshot>,
     is_focused: bool,
@@ -1317,6 +1319,8 @@ pub struct GutterDimensions {
     pub width: Pixels,
     pub margin: Pixels,
     pub git_blame_entries_width: Option<Pixels>,
+    /// The room for icons between the line numbers and the fold arrows.
+    pub icon_area_width: Pixels,
 }
 
 impl GutterDimensions {
@@ -1330,6 +1334,12 @@ impl GutterDimensions {
     fn default_gutter_margin(font_id: FontId, font_size: Pixels, cx: &App) -> Pixels {
         -cx.text_system().descent(font_id, font_size)
     }
+
+    /// The space between the line numbers and the right edge of the gutter.
+    pub(crate) fn line_number_right_padding(&self) -> Pixels {
+        self.icon_area_width + self.right_padding
+    }
+
     /// The full width of the space taken up by the gutter.
     pub fn full_width(&self) -> Pixels {
         self.margin + self.width
@@ -3195,6 +3205,7 @@ impl Editor {
             show_bookmarks: self.show_bookmarks,
             show_breakpoints: self.show_breakpoints,
             git_blame_gutter_max_author_length,
+            inheritance_icon_slots: self.code_vision.icon_slots(),
             scroll_anchor: self.scroll_manager.shared_scroll_anchor(cx),
             display_snapshot,
             placeholder_display_snapshot: self
@@ -12787,12 +12798,16 @@ impl EditorSnapshot {
                 px(0.)
             };
 
+            let icon_area_width =
+                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
+
             GutterDimensions {
                 left_padding,
                 right_padding,
-                width: line_gutter_width + left_padding + right_padding,
+                width: line_gutter_width + left_padding + icon_area_width + right_padding,
                 margin: GutterDimensions::default_gutter_margin(font_id, font_size, cx),
                 git_blame_entries_width,
+                icon_area_width,
             }
         } else if self.offset_content {
             GutterDimensions::default_with_margin(font_id, font_size, cx)

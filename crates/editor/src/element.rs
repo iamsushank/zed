@@ -2664,7 +2664,6 @@ impl EditorElement {
     fn layout_implementation_markers(
         &self,
         gutter: &Gutter<'_>,
-        markers: HashMap<DisplayRow, crate::code_vision::ImplementationMarker>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -2672,20 +2671,19 @@ impl EditorElement {
             return Vec::new();
         }
 
+        let dimensions = gutter.dimensions;
+        let x = dimensions.width - dimensions.line_number_right_padding();
+        let font_size = self.style.text.font_size.to_pixels(window.rem_size());
         self.editor.update(cx, |editor, cx| {
-            markers
+            editor
+                .implementation_markers(gutter.range.clone(), gutter.snapshot)
                 .into_iter()
-                .filter_map(|(row, marker)| {
-                    gutter.layout_item_skipping_folds(
-                        row,
-                        |cx, _| {
-                            editor
-                                .render_implementation_marker(row, marker, cx)
-                                .into_any_element()
-                        },
-                        window,
-                        cx,
-                    )
+                .filter(|(row, _)| gutter.can_show_item(*row))
+                .map(|(row, markers)| {
+                    let icons = editor
+                        .render_implementation_markers(row, &markers, font_size, cx)
+                        .into_any_element();
+                    gutter.prepaint_item_at(icons, x, row, window, cx)
                 })
                 .collect_vec()
         })
@@ -3019,7 +3017,7 @@ impl EditorElement {
                     + point(
                         gutter.hitbox.size.width
                             - shaped_line.width
-                            - gutter.dimensions.right_padding,
+                            - gutter.dimensions.line_number_right_padding(),
                         ix as f32 * gutter.line_height
                             - Pixels::from(
                                 scroll_top % ScrollPixelOffset::from(gutter.line_height),
@@ -7185,20 +7183,7 @@ impl Gutter<'_> {
         window: &mut Window,
         cx: &mut Context<'_, Editor>,
     ) -> Option<AnyElement> {
-        if !self.range.contains(&display_row) {
-            return None;
-        }
-
-        if self
-            .row_infos
-            .get((display_row.0.saturating_sub(self.range.start.0)) as usize)
-            .is_some_and(|row_info| {
-                row_info.expand_info.is_some()
-                    || row_info
-                        .diff_status
-                        .is_some_and(|status| status.is_deleted())
-            })
-        {
+        if !self.can_show_item(display_row) {
             return None;
         }
 
@@ -7206,9 +7191,35 @@ impl Gutter<'_> {
         Some(button)
     }
 
+    fn can_show_item(&self, display_row: DisplayRow) -> bool {
+        self.range.contains(&display_row)
+            && !self
+                .row_infos
+                .get((display_row.0.saturating_sub(self.range.start.0)) as usize)
+                .is_some_and(|row_info| {
+                    row_info.expand_info.is_some()
+                        || row_info
+                            .diff_status
+                            .is_some_and(|status| status.is_deleted())
+                })
+    }
+
     fn prepaint_button(
         &self,
-        mut button: AnyElement,
+        button: AnyElement,
+        row: DisplayRow,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let git_gutter_width = EditorElement::gutter_strip_width(self.line_height, cx)
+            + self.dimensions.git_blame_entries_width.unwrap_or_default();
+        self.prepaint_item_at(button, git_gutter_width + px(2.), row, window, cx)
+    }
+
+    fn prepaint_item_at(
+        &self,
+        mut item: AnyElement,
+        x: Pixels,
         row: DisplayRow,
         window: &mut Window,
         cx: &mut App,
@@ -7217,24 +7228,20 @@ impl Gutter<'_> {
             AvailableSpace::MinContent,
             AvailableSpace::Definite(self.line_height),
         );
-        let indicator_size = button.layout_as_root(available_space, window, cx);
-        let git_gutter_width = EditorElement::gutter_strip_width(self.line_height, cx)
-            + self.dimensions.git_blame_entries_width.unwrap_or_default();
-
-        let x = git_gutter_width + px(2.);
+        let item_size = item.layout_as_root(available_space, window, cx);
 
         let mut y = Pixels::from(
             (row.as_f64() - self.scroll_position.y) * ScrollPixelOffset::from(self.line_height),
         );
-        y += (self.line_height - indicator_size.height) / 2.;
+        y += (self.line_height - item_size.height) / 2.;
 
-        button.prepaint_as_root(
+        item.prepaint_as_root(
             self.hitbox.origin + point(x, y),
             available_space,
             window,
             cx,
         );
-        button
+        item
     }
 }
 
@@ -9990,21 +9997,8 @@ impl Element for EditorElement {
 
                     breakpoint_rows.retain(|k, _| !run_indicator_rows.contains(k));
 
-                    let mut implementation_marker_rows = self
-                        .editor
-                        .read(cx)
-                        .implementation_markers(start_row..end_row, &snapshot);
-                    implementation_marker_rows.retain(|row, _| {
-                        !run_indicator_rows.contains(row)
-                            && !breakpoint_rows.contains_key(row)
-                            && !bookmark_rows.contains(row)
-                    });
-                    let implementation_markers = self.layout_implementation_markers(
-                        &gutter,
-                        implementation_marker_rows,
-                        window,
-                        cx,
-                    );
+                    let implementation_markers =
+                        self.layout_implementation_markers(&gutter, window, cx);
                     let mut breakpoints = if show_breakpoints {
                         self.layout_breakpoints(&gutter, &breakpoint_rows, window, cx)
                     } else {
@@ -12116,6 +12110,7 @@ mod tests {
         const DIMENSIONS: GutterDimensions = GutterDimensions {
             left_padding: Pixels::ZERO,
             right_padding: Pixels::ZERO,
+            icon_area_width: Pixels::ZERO,
             width: px(30.0),
             margin: Pixels::ZERO,
             git_blame_entries_width: None,

@@ -2451,6 +2451,150 @@ async fn test_remote_call_hierarchy(cx: &mut TestAppContext, server_cx: &mut Tes
 }
 
 #[gpui::test]
+async fn test_remote_type_hierarchy(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(
+        path!("/code"),
+        json!({
+            "project1": {
+                ".git": {},
+                "src": {
+                    "lib.rs": "trait Shape: Named {}\ntrait Named {}\n"
+                }
+            },
+        }),
+    )
+    .await;
+
+    let (project, headless) = init_test(&fs, cx, server_cx).await;
+
+    fs.insert_tree(
+        path!("/code/project1/.zed"),
+        json!({
+            "settings.json": r#"
+          {
+            "languages": {"Rust":{"language_servers":["rust-analyzer"]}},
+            "lsp": {
+              "rust-analyzer": {
+                "binary": {
+                  "path": "~/.cargo/bin/rust-analyzer"
+                }
+              }
+            }
+          }"#
+        }),
+    )
+    .await;
+
+    let mut capabilities = lsp::ServerCapabilities::default();
+    lsp::set_type_hierarchy_provider(&mut capabilities, json!(true));
+
+    cx.update_entity(&project, |project, _| {
+        project.languages().register_test_language(LanguageConfig {
+            name: "Rust".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["rs".into()],
+                ..LanguageMatcher::default()
+            }),
+            ..LanguageConfig::default()
+        });
+        project.languages().register_fake_lsp_adapter(
+            "Rust",
+            FakeLspAdapter {
+                name: "rust-analyzer",
+                capabilities: capabilities.clone(),
+                ..FakeLspAdapter::default()
+            },
+        )
+    });
+
+    let mut fake_lsp = server_cx.update(|cx| {
+        headless.read(cx).languages.register_fake_lsp_server(
+            LanguageServerName("rust-analyzer".into()),
+            capabilities,
+            None,
+        )
+    });
+
+    cx.run_until_parked();
+
+    let worktree_id = project
+        .update(cx, |project, cx| {
+            project.languages().add(rust_lang());
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap()
+        .0
+        .read_with(cx, |worktree, _| worktree.id());
+
+    cx.run_until_parked();
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_buffer_with_lsp((worktree_id, rel_path("src/lib.rs")), cx)
+        })
+        .await
+        .unwrap();
+
+    cx.run_until_parked();
+
+    let fake_lsp = fake_lsp.next().await.unwrap();
+    let test_uri = lsp::Uri::from_file_path(path!("/code/project1/src/lib.rs")).unwrap();
+
+    let item = |name: &str, row: u32| lsp::TypeHierarchyItem {
+        name: name.to_string(),
+        kind: lsp::SymbolKind::INTERFACE,
+        tags: None,
+        detail: None,
+        uri: test_uri.clone(),
+        range: lsp::Range::new(lsp::Position::new(row, 0), lsp::Position::new(row, 14)),
+        selection_range: lsp::Range::new(lsp::Position::new(row, 6), lsp::Position::new(row, 11)),
+        data: Some(json!({ "id": name })),
+    };
+    fake_lsp.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>({
+        let shape = item("Shape", 0);
+        move |_, _| {
+            let shape = shape.clone();
+            async move { Ok(Some(vec![shape])) }
+        }
+    });
+    fake_lsp.set_request_handler::<lsp::request::TypeHierarchySupertypes, _, _>({
+        let named = item("Named", 1);
+        move |params, _| {
+            assert_eq!(params.item.data, Some(json!({ "id": "Shape" })));
+            let named = named.clone();
+            async move { Ok(Some(vec![named])) }
+        }
+    });
+
+    let items = project
+        .update(cx, |project, cx| {
+            project.prepare_type_hierarchy(&buffer, PointUtf16::new(0, 6), cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "Shape");
+
+    let supertypes = project
+        .update(cx, |project, cx| project.supertypes(items[0].clone(), cx))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(supertypes.len(), 1);
+    assert_eq!(supertypes[0].name, "Named");
+    assert_eq!(supertypes[0].buffer, buffer);
+    supertypes[0].buffer.read_with(cx, |item_buffer, _| {
+        assert_eq!(
+            supertypes[0].selection_range.to_point(item_buffer),
+            Point::new(1, 6)..Point::new(1, 11)
+        );
+    });
+}
+
+#[gpui::test]
 async fn test_remote_code_action_resolve(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);

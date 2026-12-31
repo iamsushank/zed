@@ -54,6 +54,50 @@ pub const DEFAULT_LSP_REQUEST_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_LSP_REQUEST_TIMEOUT: Duration =
     Duration::from_secs(DEFAULT_LSP_REQUEST_TIMEOUT_SECS);
 
+const TYPE_HIERARCHY_PROVIDER: &str = "typeHierarchyProvider";
+
+/// `lsp_types::ServerCapabilities` has no `typeHierarchyProvider`, so parsing the response
+/// straight into it would drop what the server announced.
+enum InitializeWithRawResult {}
+
+impl request::Request for InitializeWithRawResult {
+    type Params = InitializeParams;
+    type Result = Value;
+    const METHOD: &'static str = <request::Initialize as request::Request>::METHOD;
+}
+
+fn parse_initialize_result(result: Value) -> Result<InitializeResult> {
+    let type_hierarchy_provider = result
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get(TYPE_HIERARCHY_PROVIDER))
+        .cloned();
+    let mut result: InitializeResult = serde_json::from_value(result)?;
+    if let Some(provider) = type_hierarchy_provider {
+        set_type_hierarchy_provider(&mut result.capabilities, provider);
+    }
+    Ok(result)
+}
+
+/// Whether the server answers `textDocument/prepareTypeHierarchy`.
+pub fn supports_type_hierarchy(capabilities: &ServerCapabilities) -> bool {
+    capabilities
+        .experimental
+        .as_ref()
+        .and_then(|experimental| experimental.get(TYPE_HIERARCHY_PROVIDER))
+        .is_some_and(|provider| !matches!(provider, Value::Null | Value::Bool(false)))
+}
+
+/// Records the server's `typeHierarchyProvider` among its experimental capabilities, the only
+/// open-ended field of [`ServerCapabilities`], so that it also reaches remote clients.
+pub fn set_type_hierarchy_provider(capabilities: &mut ServerCapabilities, provider: Value) {
+    match &mut capabilities.experimental {
+        Some(Value::Object(experimental)) => {
+            experimental.insert(TYPE_HIERARCHY_PROVIDER.to_string(), provider);
+        }
+        experimental => *experimental = Some(json!({ TYPE_HIERARCHY_PROVIDER: provider })),
+    }
+}
+
 /// The shutdown timeout for LSP servers (including Prettier/Copilot).
 const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -1117,6 +1161,9 @@ impl LanguageServer {
                     call_hierarchy: Some(CallHierarchyClientCapabilities {
                         dynamic_registration: Some(true),
                     }),
+                    type_hierarchy: Some(TypeHierarchyClientCapabilities {
+                        dynamic_registration: Some(true),
+                    }),
                     document_symbol: Some(DocumentSymbolClientCapabilities {
                         hierarchical_document_symbol_support: Some(true),
                         dynamic_registration: Some(true),
@@ -1194,9 +1241,10 @@ impl LanguageServer {
     ) -> Task<Result<Arc<Self>>> {
         cx.background_spawn(async move {
             let response = self
-                .request::<request::Initialize>(params, timeout)
+                .request::<InitializeWithRawResult>(params, timeout)
                 .await
                 .into_response()
+                .and_then(parse_initialize_result)
                 .with_context(|| {
                     format!(
                         "initializing server {}, id {}",
@@ -2185,6 +2233,20 @@ mod tests {
     #[ctor::ctor(unsafe)]
     fn init_logger() {
         zlog::init_test();
+    }
+
+    #[test]
+    fn test_initialize_result_keeps_the_type_hierarchy_provider() {
+        let supports = |capabilities: Value| {
+            let result = parse_initialize_result(json!({ "capabilities": capabilities })).unwrap();
+            supports_type_hierarchy(&result.capabilities)
+        };
+        assert!(supports(json!({ "typeHierarchyProvider": true })));
+        assert!(supports(
+            json!({ "typeHierarchyProvider": {}, "experimental": { "other": 1 } })
+        ));
+        assert!(!supports(json!({ "typeHierarchyProvider": false })));
+        assert!(!supports(json!({})));
     }
 
     #[gpui::test]

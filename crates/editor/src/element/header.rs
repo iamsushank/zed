@@ -316,7 +316,7 @@ impl EditorElement {
             lines,
             gutter_background: cx.theme().colors().editor_gutter_background,
             content_background: self.style.background,
-            gutter_right_padding: gutter_dimensions.right_padding,
+            gutter_right_padding: gutter_dimensions.line_number_right_padding(),
         })
     }
 

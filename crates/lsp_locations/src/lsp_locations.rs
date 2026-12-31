@@ -179,7 +179,8 @@ fn handle_definition_locations(
         cx.propagate();
         return;
     };
-    if EditorSettings::get_global(cx).lsp_results_location != OpenResultsIn::Picker
+    if (action.title.is_none()
+        && EditorSettings::get_global(cx).lsp_results_location != OpenResultsIn::Picker)
         || action
             .locations
             .iter()
@@ -208,6 +209,7 @@ fn handle_definition_locations(
                 project,
                 action.editor.clone(),
                 action.origin.clone(),
+                action.title.clone(),
                 window,
                 cx,
             )
@@ -423,7 +425,7 @@ impl LspLocationsPicker {
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     workspace.toggle_modal(window, cx, |window, cx| {
-                        Self::new(kind, matches, project, editor, None, window, cx)
+                        Self::new(kind, matches, project, editor, None, None, window, cx)
                     });
                 })
                 .log_err();
@@ -437,11 +439,12 @@ impl LspLocationsPicker {
         project: Entity<Project>,
         editor: WeakEntity<Editor>,
         origin: Option<NavigationEntry>,
+        title: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let preview = picker_preview::editor_preview(project.clone(), window, cx);
-        let delegate = LspLocationsDelegate::new(kind, matches, project, editor, origin, cx);
+        let delegate = LspLocationsDelegate::new(kind, matches, project, editor, origin, title, cx);
         let picker =
             cx.new(|cx| {
                 Picker::list_with_preview(delegate, preview, window, cx)
@@ -534,6 +537,7 @@ struct LspLocationsDelegate {
     max_line_number: u32,
     scope: UsageScope,
     symbol_name: String,
+    title: Option<SharedString>,
 }
 
 impl LspLocationsDelegate {
@@ -543,6 +547,7 @@ impl LspLocationsDelegate {
         project: Entity<Project>,
         editor: WeakEntity<Editor>,
         origin: Option<NavigationEntry>,
+        title: Option<SharedString>,
         cx: &App,
     ) -> Self {
         for location_match in &mut all_matches {
@@ -603,6 +608,7 @@ impl LspLocationsDelegate {
             max_line_number: 0,
             scope,
             symbol_name,
+            title,
         };
         this.rebuild_entries();
         this
@@ -882,6 +888,27 @@ impl PickerDelegate for LspLocationsDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
+        if let Some(title) = self.title.clone() {
+            return Some(
+                v_flex()
+                    .child(
+                        h_flex()
+                            .h_9()
+                            .px_2p5()
+                            .child(Label::new(title).weight(gpui::FontWeight::SEMIBOLD)),
+                    )
+                    .child(Divider::horizontal())
+                    .child(
+                        h_flex()
+                            .h_9()
+                            .px_2p5()
+                            .flex_none()
+                            .overflow_hidden()
+                            .child(div().flex_1().child(editor.render(window, cx))),
+                    )
+                    .child(Divider::horizontal()),
+            );
+        }
         if !self.uses_scope() {
             return None;
         }
@@ -1175,6 +1202,57 @@ mod tests {
             active_picker(&mut cx).is_some(),
             "multiple references should open the picker"
         );
+    }
+
+    #[gpui::test]
+    async fn test_gutter_icon_offers_its_targets(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut cx = rust_cx(
+            lsp::ServerCapabilities {
+                references_provider: Some(lsp::OneOf::Left(true)),
+                implementation_provider: Some(lsp::ImplementationProviderCapability::Simple(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::References, _, _>(|_, _, _| async move {
+            Ok(Some(Vec::new()))
+        });
+        cx.set_request_handler::<lsp::request::GotoImplementation, _, _>(|uri, _, _| async move {
+            Ok(Some(lsp::GotoDefinitionResponse::Array(references(
+                uri,
+                &[(4, 15, 21), (5, 15, 21)],
+            ))))
+        });
+        cx.set_state(indoc! {"
+            trait Shape {}
+            struct Square;
+            struct Circle;
+
+            impl Shape for Square {}
+            impl Shape for Circle {}
+            ˇ"});
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+
+        let icon = (0..3)
+            .find_map(|row| cx.debug_bounds(format!("INHERITANCE-MARKER-{row}-0").leak()))
+            .expect("the trait has an icon");
+        cx.simulate_click(icon.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let modal = active_picker(&mut cx).expect("two implementations should open the picker");
+        cx.update(|_, cx| {
+            let delegate = &modal.read(cx).picker.read(cx).delegate;
+            assert_eq!(delegate.usage_count(), 2);
+            assert_eq!(
+                delegate.title.as_deref(),
+                Some("Choose Implementation of Shape (2 found)")
+            );
+        });
     }
 
     #[gpui::test]
