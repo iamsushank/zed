@@ -50,6 +50,8 @@ pub struct Limits {
 pub enum Truncation {
     Rows,
     Bytes,
+    /// A procedure gave more results, of which only the first is kept.
+    Results,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -108,9 +110,11 @@ pub struct Session {
 
 /// How [`cell`] reads a value whose bytes are not text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cells {
+enum Cells<'a> {
     /// Result grids: binary values as `0x…` hex.
     Display,
+    /// The rows of a table, with whether each of its columns is binary.
+    Table(&'a [bool]),
     /// Catalog queries: names and definitions, so bytes are read as UTF-8 whatever the
     /// column's type (MySQL flags `utf8mb3_bin` catalog columns BINARY).
     Text,
@@ -133,18 +137,48 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// A BLOB / BINARY type that the driver does not read as text: MySQL flags text in a
-/// binary collation (`utf8mb4_bin`) BINARY too, and only the `binary` collation is bytes.
+/// A BLOB / BINARY type that the driver does not read as text.
 fn is_binary_type(name: &str, is_text: bool) -> bool {
     let name = name.to_ascii_uppercase();
     (name.contains("BLOB") || name.contains("BINARY")) && !is_text
 }
 
+/// Whether column `index` holds bytes; `None` when only the value can tell. MySQL calls text in a
+/// binary collation (`utf8mb4_bin`) BINARY too, and sqlx drops the collation that tells them apart.
+fn is_binary_column(
+    is_mysql: bool,
+    name: &str,
+    is_text: bool,
+    index: usize,
+    mode: Cells,
+) -> Option<bool> {
+    match mode {
+        Cells::Text => Some(false),
+        Cells::Display | Cells::Table(_) if is_mysql && matches!(name, "BIT" | "GEOMETRY") => {
+            Some(true)
+        }
+        Cells::Table(columns) if is_mysql && let Some(is_binary) = columns.get(index) => {
+            Some(*is_binary)
+        }
+        Cells::Display | Cells::Table(_) => {
+            let is_binary = is_binary_type(name, is_text);
+            (!is_mysql || !is_binary).then_some(is_binary)
+        }
+    }
+}
+
+fn is_readable(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| {
+        text.chars()
+            .all(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
+    })
+}
+
 fn bytes_text(bytes: Vec<u8>, mode: Cells) -> String {
     match (String::from_utf8(bytes), mode) {
         (Ok(text), _) => text,
-        (Err(error), Cells::Display) => hex(error.as_bytes()),
         (Err(error), Cells::Text) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        (Err(error), Cells::Display | Cells::Table(_)) => hex(error.as_bytes()),
     }
 }
 
@@ -162,15 +196,21 @@ where
     }
     let is_binary = {
         let type_info = raw.type_info();
-        is_binary_type(
+        is_binary_column(
+            <R::Database as sqlx::Database>::NAME == "MySQL",
             type_info.name(),
             <String as sqlx::Type<R::Database>>::compatible(&type_info),
+            index,
+            mode,
         )
     };
-    if mode == Cells::Display && is_binary {
-        return <Vec<u8> as Decode<R::Database>>::decode(raw)
-            .ok()
-            .map(|bytes| hex(&bytes));
+    if is_binary != Some(false) {
+        let bytes = <Vec<u8> as Decode<R::Database>>::decode(raw).ok()?;
+        return Some(if is_binary.is_none() && is_readable(&bytes) {
+            bytes_text(bytes, mode)
+        } else {
+            hex(&bytes)
+        });
     }
     match <String as Decode<R::Database>>::decode(raw) {
         Ok(text) => Some(text),
@@ -183,12 +223,22 @@ where
     }
 }
 
+/// What happens to a statement whose result reached a limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtLimit {
+    /// The server is told to stop it.
+    Stop,
+    /// It runs to its end, as it may change data: stopping would undo or skip a part of that.
+    Finish,
+}
+
 /// Reads `stream` until its end or a limit, whichever comes first. The rows are decoded one by
 /// one, so what lies beyond the limit takes no memory.
 async fn drain<S, D, R>(
     stream: &mut S,
     limits: Limits,
-    mode: Cells,
+    at_limit: AtLimit,
+    mode: Cells<'_>,
     rows_affected: impl Fn(&D) -> u64,
 ) -> Result<QueryResult>
 where
@@ -202,14 +252,23 @@ where
     let mut result = QueryResult::default();
     let mut affected = 0;
     let mut bytes = 0usize;
+    let mut is_first_result = true;
     while let Some(item) = stream.next().await {
         let row = match item? {
             Either::Left(done) => {
                 affected += rows_affected(&done);
+                is_first_result = result.columns.is_empty();
                 continue;
             }
             Either::Right(row) => row,
         };
+        if !is_first_result {
+            result.truncation.get_or_insert(Truncation::Results);
+            continue;
+        }
+        if result.truncation.is_some() {
+            continue;
+        }
         if result.columns.is_empty() {
             result.columns = row
                 .columns()
@@ -222,11 +281,14 @@ where
         }
         if result.rows.len() >= limits.rows {
             result.truncation = Some(Truncation::Rows);
-            break;
-        }
-        if bytes >= limits.bytes {
+        } else if bytes >= limits.bytes {
             result.truncation = Some(Truncation::Bytes);
-            break;
+        }
+        if result.truncation.is_some() {
+            match at_limit {
+                AtLimit::Stop => break,
+                AtLimit::Finish => continue,
+            }
         }
         let cells: Vec<_> = (0..row.len())
             .map(|index| cell(&row, index, mode))
@@ -301,14 +363,20 @@ async fn stop(stopping: impl Future<Output = Result<()>>) {
 /// Runs `$sql` on `$connection`; `$stop` tells the server to stop it. Gives the outcome, and
 /// whether the connection can be used again.
 macro_rules! run_statement {
-    ($connection:expr, $sql:expr, $limits:expr, $mode:expr, $cancel:expr, $stop:expr) => {{
+    ($connection:expr, $sql:expr, $limits:expr, $at_limit:expr, $mode:expr, $cancel:expr, $stop:expr) => {{
         let mut stream = sqlx::raw_sql($sql).fetch_many(&mut *$connection);
         let outcome = tokio::select! {
-            result = drain(&mut stream, $limits, $mode, |done| done.rows_affected()) => result,
+            result = drain(&mut stream, $limits, $at_limit, $mode, |done| done.rows_affected()) => result,
             () = $cancel.cancelled() => Err(Error::cancelled()),
         };
         let is_cut = match &outcome {
-            Ok(result) => result.truncation.is_some(),
+            Ok(result) => {
+                $at_limit == AtLimit::Stop
+                    && matches!(
+                        result.truncation,
+                        Some(Truncation::Rows | Truncation::Bytes)
+                    )
+            }
             Err(error) => error.kind == ErrorKind::Cancelled,
         };
         let is_usable = if is_cut {
@@ -611,6 +679,7 @@ impl Session {
         self.fetch(
             text,
             Limits { rows: 0, bytes: 0 },
+            AtLimit::Finish,
             Cells::Text,
             &CancellationToken::new(),
         )
@@ -624,7 +693,13 @@ impl Session {
             bytes: usize::MAX,
         };
         let result = self
-            .fetch(query, limits, Cells::Text, &CancellationToken::new())
+            .fetch(
+                query,
+                limits,
+                AtLimit::Stop,
+                Cells::Text,
+                &CancellationToken::new(),
+            )
             .await?;
         Ok(result
             .rows
@@ -644,7 +719,13 @@ impl Session {
             bytes: usize::MAX,
         };
         Ok(self
-            .fetch(query, limits, Cells::Text, &CancellationToken::new())
+            .fetch(
+                query,
+                limits,
+                AtLimit::Stop,
+                Cells::Text,
+                &CancellationToken::new(),
+            )
             .await?
             .rows)
     }
@@ -654,7 +735,8 @@ impl Session {
         &mut self,
         text: &str,
         limits: Limits,
-        mode: Cells,
+        at_limit: AtLimit,
+        mode: Cells<'_>,
         cancel: &CancellationToken,
     ) -> Result<QueryResult> {
         let started = Instant::now();
@@ -665,17 +747,25 @@ impl Session {
             } => {
                 is_interrupted.store(false, Ordering::Relaxed);
                 let interrupt = is_interrupted.clone();
-                run_statement!(connection, text, limits, mode, cancel, async move {
-                    interrupt.store(true, Ordering::Relaxed);
-                    Ok(())
-                })
+                run_statement!(
+                    connection,
+                    text,
+                    limits,
+                    at_limit,
+                    mode,
+                    cancel,
+                    async move {
+                        interrupt.store(true, Ordering::Relaxed);
+                        Ok(())
+                    }
+                )
             }
             Connection::Postgres {
                 connection,
                 options,
                 backend,
             } => {
-                run_statement!(connection, text, limits, mode, cancel, async {
+                run_statement!(connection, text, limits, at_limit, mode, cancel, async {
                     match backend.as_deref() {
                         Some(backend) => stop_postgres(options, backend).await,
                         None => Ok(()),
@@ -687,7 +777,7 @@ impl Session {
                 options,
                 backend,
             } => {
-                run_statement!(connection, text, limits, mode, cancel, async {
+                run_statement!(connection, text, limits, at_limit, mode, cancel, async {
                     match backend.as_deref() {
                         Some(backend) => stop_mysql(options, backend).await,
                         None => Ok(()),
@@ -726,9 +816,31 @@ impl Session {
         limits: Limits,
         cancel: &CancellationToken,
     ) -> Result<QueryResult> {
+        self.execute_as(text, limits, Cells::Display, cancel).await
+    }
+
+    /// Runs a query for the rows of a table; `binary` says which of its columns hold bytes.
+    pub(crate) async fn execute_for_table(
+        &mut self,
+        text: &str,
+        limits: Limits,
+        binary: &[bool],
+        cancel: &CancellationToken,
+    ) -> Result<QueryResult> {
+        self.execute_as(text, limits, Cells::Table(binary), cancel)
+            .await
+    }
+
+    async fn execute_as(
+        &mut self,
+        text: &str,
+        limits: Limits,
+        mode: Cells<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<QueryResult> {
         self.check_statement(text)?;
         if self.is_read_only {
-            return self.execute_read_only(text, limits, cancel).await;
+            return self.execute_read_only(text, limits, mode, cancel).await;
         }
         let control = transaction_control(text, self.driver);
         if is_commit(text, self.driver) {
@@ -743,7 +855,7 @@ impl Session {
             self.is_in_transaction = true;
         }
         let was_in_transaction = self.is_in_transaction;
-        let mut result = self.execute_checked(text, limits, cancel).await;
+        let mut result = self.execute_checked(text, limits, mode, cancel).await;
         match (&result, self.driver) {
             // SQLite ends a transaction on some errors and when a change is interrupted, and
             // savepoints open and end one too.
@@ -805,6 +917,7 @@ impl Session {
         &mut self,
         text: &str,
         limits: Limits,
+        mode: Cells<'_>,
         cancel: &CancellationToken,
     ) -> Result<QueryResult> {
         if self.driver == DbDriver::Postgres {
@@ -813,12 +926,18 @@ impl Session {
                 self.prepared_columns(text).await?;
             }
             if is_cursor_query(text) {
-                return self.execute_with_cursor(text, limits, cancel).await;
+                return self.execute_with_cursor(text, limits, mode, cancel).await;
             }
         }
         let started = Instant::now();
-        let mut result = self.fetch(text, limits, Cells::Display, cancel).await?;
-        if result.columns.is_empty() && guard::is_read_only_query(text, self.driver) {
+        let is_reading = guard::is_read_only_query(text, self.driver);
+        let at_limit = if is_reading {
+            AtLimit::Stop
+        } else {
+            AtLimit::Finish
+        };
+        let mut result = self.fetch(text, limits, at_limit, mode, cancel).await?;
+        if result.columns.is_empty() && is_reading {
             result.columns = self.prepared_columns(text).await.unwrap_or_default();
             if !result.columns.is_empty() {
                 result.affected = None;
@@ -834,6 +953,7 @@ impl Session {
         &mut self,
         text: &str,
         limits: Limits,
+        mode: Cells<'_>,
         cancel: &CancellationToken,
     ) -> Result<QueryResult> {
         let started = Instant::now();
@@ -845,12 +965,15 @@ impl Session {
         // On its own line, so that a comment at the end of the statement stays one.
         let declare = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR\n{text}");
         let read = async {
-            self.fetch(&declare, limits, Cells::Text, cancel).await?;
+            self.fetch(&declare, limits, AtLimit::Stop, Cells::Text, cancel)
+                .await?;
             let fetch = format!(
                 "FETCH FORWARD {} FROM {CURSOR}",
                 limits.rows.saturating_add(1).min(i32::MAX as usize)
             );
-            let mut result = self.fetch(&fetch, limits, Cells::Display, cancel).await?;
+            let mut result = self
+                .fetch(&fetch, limits, AtLimit::Stop, mode, cancel)
+                .await?;
             if result.columns.is_empty() {
                 result.columns = self.prepared_columns(text).await?;
             }
@@ -883,15 +1006,16 @@ impl Session {
         &mut self,
         text: &str,
         limits: Limits,
+        mode: Cells<'_>,
         cancel: &CancellationToken,
     ) -> Result<QueryResult> {
         if self.driver == DbDriver::Sqlite {
-            return self.execute_checked(text, limits, cancel).await;
+            return self.execute_checked(text, limits, mode, cancel).await;
         }
         let run = async {
             self.begin_read_only().await?;
             self.is_in_transaction = true;
-            let result = self.execute_checked(text, limits, cancel).await;
+            let result = self.execute_checked(text, limits, mode, cancel).await;
             self.is_in_transaction = false;
             if self.is_open() {
                 self.command("ROLLBACK").await?;
@@ -1145,6 +1269,23 @@ mod tests {
     fn binary_types_and_text() {
         assert!(is_binary_type("LONGBLOB", false) && is_binary_type("VARBINARY", false));
         assert!(!is_binary_type("BLOB", true) && !is_binary_type("BYTEA", false));
+        for (name, mode, expected) in [
+            ("VARBINARY", Cells::Display, None),
+            ("VARBINARY", Cells::Table(&[false]), Some(false)),
+            ("VARBINARY", Cells::Table(&[true]), Some(true)),
+            ("VARBINARY", Cells::Table(&[]), None),
+            ("VARBINARY", Cells::Text, Some(false)),
+            ("INT", Cells::Display, Some(false)),
+            ("BIT", Cells::Table(&[false]), Some(true)),
+        ] {
+            assert_eq!(is_binary_column(true, name, false, 0, mode), expected);
+        }
+        assert_eq!(
+            is_binary_column(false, "BLOB", false, 0, Cells::Display),
+            Some(true)
+        );
+        assert!(is_readable("é\n".as_bytes()));
+        assert!(!is_readable(b"a\0") && !is_readable(&[0xff]));
         assert_eq!(hex(&[0xca, 0xfe, 0x01]), "0xCAFE01");
         assert_eq!(bytes_text(vec![0xff], Cells::Display), "0xFF");
         assert_eq!(bytes_text(b"name".to_vec(), Cells::Text), "name");

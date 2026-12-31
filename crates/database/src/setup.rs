@@ -263,7 +263,12 @@ pub(crate) fn mysql_options(
         .timezone((!time_zone.is_empty()).then(|| time_zone.to_owned()))
         .disable_statement_logging();
     if source.host.starts_with('/') {
-        options = options.socket(source.host.trim());
+        // The host still names the server for TLS, where a path is not a valid name.
+        options = options.socket(source.host.trim()).host("localhost");
+        if source.ssl == DbSslMode::Disable {
+            // MySQL 8 wants the plain password through a socket, which sqlx only sends with TLS.
+            options = options.ssl_mode(MySqlSslMode::Preferred);
+        }
     }
     if let Some(file) = setting_file(&source.ssl_ca_file) {
         options = options.ssl_ca(file);

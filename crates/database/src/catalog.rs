@@ -611,7 +611,13 @@ impl Session {
             table.offset,
             rows as u64,
         )?;
-        let mut result = self.execute(&query, table.limits, cancel).await?;
+        let binary: Vec<bool> = columns
+            .iter()
+            .map(|column| sql::binary_column(self.driver(), &column.data_type))
+            .collect();
+        let mut result = self
+            .execute_for_table(&query, table.limits, &binary, cancel)
+            .await?;
         if result.columns.is_empty() {
             result.columns = columns
                 .iter()

@@ -142,7 +142,7 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE n.nspname = {s} AND t.relname = {t} ORDER BY i.relname, k.ord"
         ),
         DbDriver::Mysql => format!(
-            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, column_name, \
+            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, COALESCE(column_name, '(expression)'), \
              CASE WHEN index_name = 'PRIMARY' THEN 'p' WHEN non_unique = 0 THEN 'u' END \
              FROM information_schema.statistics WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY index_name, seq_in_index"
@@ -422,9 +422,15 @@ pub fn binary_column(driver: DbDriver, data_type: &str) -> bool {
     let t = data_type.to_ascii_lowercase();
     match driver {
         DbDriver::Sqlite => t.contains("blob"),
-        DbDriver::Mysql => t.contains("blob") || t.contains("binary"),
+        DbDriver::Mysql => t.contains("blob") || t.contains("binary") || is_mysql_bit(&t),
         _ => false,
     }
+}
+
+fn is_mysql_bit(data_type: &str) -> bool {
+    data_type
+        .get(..3)
+        .is_some_and(|name| name.eq_ignore_ascii_case("bit"))
 }
 
 /// A value sent beside a statement.
@@ -578,6 +584,14 @@ pub fn edit_command(
             unknown.get_or_insert_with(|| column.to_owned());
             return String::new();
         };
+        // A BIT column compares and stores numbers: bytes sent beside a statement are read as text.
+        if driver == DbDriver::Mysql && is_mysql_bit(data_type) {
+            let number = hex_digits(value).and_then(|digits| u64::from_str_radix(digits, 16).ok());
+            bound.push(BoundValue::Text(
+                number.map_or_else(|| value.to_owned(), |number| number.to_string()),
+            ));
+            return "CAST(? AS UNSIGNED)".to_owned();
+        }
         let bytes = hex_digits(value)
             .filter(|_| binary_column(driver, data_type))
             .and_then(|digits| {
@@ -1258,6 +1272,21 @@ mod tests {
             ]
         );
         assert!(edit_command(DbDriver::Mysql, "db", "t", &insert, &types).is_err());
+
+        let bit = DbRowEdit::Delete {
+            key: vec![CellValue {
+                column: "flags".into(),
+                value: Some("0x0101".into()),
+            }],
+        };
+        let types = [("flags".to_owned(), "bit(16)".to_owned())];
+        assert_eq!(
+            edit_command(DbDriver::Mysql, "db", "t", &bit, &types).unwrap(),
+            (
+                "DELETE FROM `db`.`t` WHERE `flags` = CAST(? AS UNSIGNED)".to_owned(),
+                vec![BoundValue::Text("257".into())]
+            )
+        );
         for (data_type, cast) in [
             ("character(10)", "bpchar"),
             ("character(2)[]", "bpchar[]"),
@@ -1320,8 +1349,8 @@ mod tests {
             ),
             (
                 DbDriver::Mysql,
-                &["binary(16)", "varbinary(8)", "tinyblob", "longblob"],
-                &["varchar(16)", "bit(1)"],
+                &["binary(16)", "varbinary(8)", "tinyblob", "bit(1)"],
+                &["varchar(16)", "text"],
             ),
             (DbDriver::Postgres, &[], &["bytea", "text"]),
         ] {

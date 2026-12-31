@@ -688,6 +688,38 @@ async fn queries_stop_at_the_limits_and_keep_the_connection() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
+async fn a_cut_result_does_not_undo_the_change_that_made_it() -> Result<()> {
+    let server = Server::start().await;
+    let mut session = server.open().await;
+    run(&mut session, "CREATE TABLE t (a int, b text)").await?;
+    let insert =
+        "INSERT INTO t SELECT i, repeat('x', 1000) FROM generate_series(1, 50000) AS i RETURNING *";
+    let result = run(&mut session, insert).await?;
+    assert_eq!(result.rows.len(), 100);
+    assert_eq!(result.truncation, Some(Truncation::Rows));
+    assert_eq!(
+        value(&mut session, "SELECT count(*) FROM t")
+            .await
+            .as_deref(),
+        Some("50000")
+    );
+    session
+        .set_transaction_mode(TransactionMode::Manual)
+        .await?;
+    run(&mut session, "DELETE FROM t WHERE a <= 40000 RETURNING *").await?;
+    session.finish_transaction(true).await?;
+    assert_eq!(
+        value(&mut session, "SELECT count(*) FROM t")
+            .await
+            .as_deref(),
+        Some("10000")
+    );
+    session.finish_transaction(false).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
 async fn cancelling_stops_the_statement_on_the_server() -> Result<()> {
     let server = Server::start().await;
     let mut session = server.open().await;

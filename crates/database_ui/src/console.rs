@@ -40,6 +40,8 @@ pub(crate) const RESULT_LIMITS: Limits = Limits {
 };
 /// The results of later statements of a script are not kept, only their messages.
 const MAX_RESULTS: usize = 20;
+/// What all results of a console keep together.
+const MAX_RESULTS_BYTES: usize = 128 << 20;
 const MAX_MESSAGES: usize = 500;
 /// The text is saved when nothing was typed for this long.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -48,6 +50,9 @@ const MIN_RESULTS_HEIGHT: f32 = 80.;
 struct ResultTab {
     title: SharedString,
     grid: Entity<Grid>,
+    limits: Limits,
+    /// What its rows take in memory.
+    bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,9 +100,19 @@ pub(crate) fn summary(result: &QueryResult, limits: Limits) -> String {
     let cut = match result.truncation {
         Some(Truncation::Rows) => format!(", cut at {} rows", limits.rows),
         Some(Truncation::Bytes) => format!(", cut at {} MB", limits.bytes >> 20),
+        Some(Truncation::Results) => ", only the first result is shown".to_owned(),
         None => String::new(),
     };
     format!("{count}{cut} · {time}")
+}
+
+fn size_in_memory(result: &QueryResult) -> usize {
+    result
+        .rows
+        .iter()
+        .flatten()
+        .map(|cell| size_of::<Option<String>>() + cell.as_ref().map_or(0, String::len))
+        .sum()
 }
 
 /// The first line of a statement, for a tab or a message.
@@ -422,10 +437,11 @@ impl Console {
         let mut has_changed_schema = false;
         for statement in statements {
             let text = statement.text;
+            let limits = this.read_with(cx, |this, _| this.next_limits())?;
             let work: Work<QueryResult> = Box::new({
                 let text = text.clone();
                 move |session, cancel| {
-                    Box::pin(async move { session.execute(&text, RESULT_LIMITS, &cancel).await })
+                    Box::pin(async move { session.execute(&text, limits, &cancel).await })
                 }
             });
             let running = this.update(cx, |this, cx| {
@@ -440,7 +456,7 @@ impl Console {
             let is_failed = result.is_err();
             has_changed_schema |= !is_failed && changes_schema(&text);
             this.update_in(cx, |this, window, cx| {
-                this.add_result(&text, result, window, cx)
+                this.add_result(&text, result, limits, window, cx)
             })?;
             if is_failed {
                 break;
@@ -462,20 +478,32 @@ impl Console {
         Ok(())
     }
 
+    /// What the next result may keep beside the ones that are there.
+    fn next_limits(&self) -> Limits {
+        let used: usize = self.results.iter().map(|tab| tab.bytes).sum();
+        let left = MAX_RESULTS_BYTES.saturating_sub(used);
+        Limits {
+            bytes: if left < 1 << 20 {
+                0
+            } else {
+                left.min(RESULT_LIMITS.bytes)
+            },
+            ..RESULT_LIMITS
+        }
+    }
+
     fn add_result(
         &mut self,
         text: &str,
         result: Result<QueryResult>,
+        limits: Limits,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let line = first_line(text);
         match result {
             Ok(result) => {
-                self.add_message(
-                    format!("{line}\n{}", summary(&result, RESULT_LIMITS)),
-                    false,
-                );
+                self.add_message(format!("{line}\n{}", summary(&result, limits)), false);
                 if result.columns.is_empty() {
                     if self.results.is_empty() {
                         self.selected = None;
@@ -485,9 +513,18 @@ impl Console {
                         format!("The result is not shown: only the first {MAX_RESULTS} are kept"),
                         false,
                     );
+                } else if limits.bytes == 0 && result.truncation.is_some() {
+                    self.add_message(
+                        format!(
+                            "The result is not shown: the results of this console already take {} MB",
+                            MAX_RESULTS_BYTES >> 20
+                        ),
+                        false,
+                    );
                 } else {
                     let workspace = self.workspace.clone();
                     let driver = self.driver;
+                    let bytes = size_in_memory(&result);
                     let grid = cx.new(|cx| {
                         // The name of a table that does not exist, to be filled in.
                         Grid::new(workspace, driver, "table_name".into(), Arc::new(result), cx)
@@ -495,6 +532,8 @@ impl Console {
                     self.results.push(ResultTab {
                         title: format!("Result {}", self.results.len() + 1).into(),
                         grid,
+                        limits,
+                        bytes,
                     });
                     self.selected = Some(self.results.len() - 1);
                 }
@@ -788,7 +827,7 @@ impl Console {
             }))
         };
         let selected = self.selected.and_then(|index| self.results.get(index));
-        let status = selected.map(|tab| summary(tab.grid.read(cx).result(), RESULT_LIMITS));
+        let status = selected.map(|tab| summary(tab.grid.read(cx).result(), tab.limits));
         let is_cut = selected.is_some_and(|tab| tab.grid.read(cx).result().truncation.is_some());
         let mut tabs = vec![tab(None, "Messages".into(), cx).into_any_element()];
         for (index, result) in self.results.iter().enumerate() {

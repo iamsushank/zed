@@ -1262,6 +1262,30 @@ async fn test_results_say_when_they_are_cut(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_results_share_a_limit(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::with_library(cx).await;
+    let console = fixture.console(cx);
+    let large = "select printf('%.*c', 40000000, 'x') as a union all select 'next';";
+    fixture.run(&console, &format!("{}select 1;", large.repeat(4)), cx);
+    let messages: Vec<_> = console.read_with(cx, |console, _| {
+        console
+            .messages()
+            .iter()
+            .map(|message| message.text.clone())
+            .collect()
+    });
+    let count = |part: &str| messages.iter().filter(|text| text.contains(part)).count();
+    assert_eq!(count("cut at 32 MB"), 3, "{messages:?}");
+    assert_eq!(count("cut at 13 MB"), 1, "{messages:?}");
+    assert_eq!(count("already take 128 MB"), 1, "{messages:?}");
+    assert_eq!(console.read_with(cx, |console, _| console.grids().len()), 4);
+
+    // The next run starts without the results of the last one.
+    fixture.run(&console, "select 1", cx);
+    assert_eq!(console.read_with(cx, |console, _| console.grids().len()), 1);
+}
+
+#[gpui::test]
 async fn test_table_is_exported_whole(cx: &mut TestAppContext) {
     let (fixture, cx) = Fixture::with_library(cx).await;
     let view = fixture.table("authors", cx);

@@ -7,7 +7,7 @@ description: Browse PostgreSQL, MySQL, MariaDB and SQLite databases, run SQL, an
 
 The Database tool window shows the schemas, tables and other objects of your databases. From there you open SQL consoles and tables. PostgreSQL, MySQL, MariaDB and SQLite are supported.
 
-MySQL and MariaDB support is experimental: it has not been tested with a real server yet. Do not use it to change important data.
+The tool is tested with PostgreSQL 17, MySQL 8.4 and SQLite. MariaDB support is experimental: it has not been tested with a real server yet. Do not use it to change important data.
 
 One IDE connects only when you open a data source, test it, or run something. Opening a project or an empty console connects to nothing.
 
@@ -45,7 +45,7 @@ Choose **Open Console** on a data source. The text of the console is kept until 
 - **Stop** cancels the running statement.
 - **History** shows the last 500 statements. Statements with a password are not kept.
 
-Each statement with rows gets its own result, up to 20 of them. A result shows up to 10,000 rows or 32 MB, and a message says when it was cut. Completion offers the tables and columns that the tool window has read.
+Each statement with rows gets its own result, up to 20 of them. A result shows up to 10,000 rows or 32 MB, and all results of a console together up to 128 MB. A message says when a result was cut. When a procedure gives several results, only the first is shown. Completion offers the tables and columns that the tool window has read.
 
 With **Transaction: Auto**, each statement is committed at once. With **Transaction: Manual**, your changes wait for **Commit** or **Roll Back**.
 
