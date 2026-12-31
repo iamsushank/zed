@@ -340,19 +340,15 @@ impl ChangedFileEntry {
         let dir_path = self.dir_path.clone();
 
         ListItem::new(("changed-file", ix))
-            .spacing(ListItemSpacing::Sparse)
+            .spacing(ListItemSpacing::Dense)
+            .height(rems(24. / 15.))
             .indent_level(depth)
             .indent_step_size(px(TREE_INDENT))
             .start_slot(git_status_icon(self.status))
-            .child(
-                Label::new(file_name.clone())
-                    .size(LabelSize::Small)
-                    .truncate(),
-            )
+            .child(Label::new(file_name.clone()).truncate())
             .when_some(directory_label, |this, directory_label| {
                 this.child(
                     Label::new(directory_label)
-                        .size(LabelSize::Small)
                         .color(Color::Muted)
                         .truncate_start(),
                 )
@@ -476,7 +472,7 @@ impl ChangedFileDirectoryEntry {
         let folder_icon = FileIcons::get_folder_icon(expanded, path.as_std_path(), cx)
             .map(|icon| {
                 Icon::from_path(icon)
-                    .size(IconSize::Small)
+                    .size(IconSize::Custom(rems(16. / 15.)))
                     .color(Color::Muted)
             })
             .unwrap_or_else(|| {
@@ -485,20 +481,18 @@ impl ChangedFileDirectoryEntry {
                 } else {
                     IconName::Folder
                 };
-                Icon::new(icon).size(IconSize::Small).color(Color::Muted)
+                Icon::new(icon)
+                    .size(IconSize::Custom(rems(16. / 15.)))
+                    .color(Color::Muted)
             });
 
         ListItem::new(("changed-file-dir", ix))
-            .spacing(ListItemSpacing::Sparse)
+            .spacing(ListItemSpacing::Dense)
+            .height(rems(24. / 15.))
             .indent_level(self.depth)
             .indent_step_size(px(TREE_INDENT))
             .start_slot(folder_icon)
-            .child(
-                Label::new(self.name.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .truncate(),
-            )
+            .child(Label::new(self.name.clone()).color(Color::Muted).truncate())
             .tooltip({
                 let name = self.name.clone();
                 move |_, cx| Tooltip::with_meta("Toggle Folder", None, name.clone(), cx)
@@ -1803,25 +1797,26 @@ impl GitGraph {
         let colors = cx.theme().colors();
         h_flex()
             .id(id)
-            .h_6()
+            .h(rems(24. / 15.))
+            .flex_none()
             .w_full()
             .pl(px(8.0 + depth as f32 * 14.0))
             .pr_2()
             .gap_1p5()
             .cursor_pointer()
-            .hover(|style| style.bg(colors.ghost_element_hover))
-            .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
+            .map(|this| {
+                if selected {
+                    this.bg(colors.element_selected)
+                } else {
+                    this.hover(|style| style.bg(colors.ghost_element_hover))
+                }
+            })
             .child(
-                Label::new(label)
-                    .size(LabelSize::Small)
-                    .single_line()
-                    .truncate()
-                    .color(if selected {
-                        Color::Accent
-                    } else {
-                        Color::Default
-                    }),
+                Icon::new(icon)
+                    .size(IconSize::Custom(rems(16. / 15.)))
+                    .color(icon_color),
             )
+            .child(Label::new(label).single_line().truncate())
             .on_click(cx.listener(move |this, _, _, cx| match &target {
                 BranchSidebarTarget::Source(log_source) => {
                     this.set_log_source(log_source.clone(), cx)
@@ -1982,7 +1977,7 @@ impl GitGraph {
                     .border_color(colors.border_variant)
                     .child(
                         h_flex()
-                            .h_7()
+                            .h(rems(24. / 15.))
                             .px_1p5()
                             .gap_1()
                             .border_1()
@@ -1991,7 +1986,7 @@ impl GitGraph {
                             .bg(colors.toolbar_background)
                             .child(
                                 Icon::new(IconName::MagnifyingGlass)
-                                    .size(IconSize::Small)
+                                    .size(IconSize::Custom(rems(16. / 15.)))
                                     .color(Color::Muted),
                             )
                             .child(div().flex_1().child(self.branch_sidebar_filter.clone())),
@@ -3813,7 +3808,7 @@ impl GitGraph {
                         let focus_handle = self.focus_handle.clone();
                         IconButton::new("git-graph-search-prev", IconName::ChevronLeft)
                             .shape(ui::IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .tooltip(move |_, cx| {
                                 Tooltip::for_action_in(
                                     "Select Previous Match",
@@ -3836,7 +3831,7 @@ impl GitGraph {
                         let focus_handle = self.focus_handle.clone();
                         IconButton::new("git-graph-search-next", IconName::ChevronRight)
                             .shape(ui::IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .tooltip(move |_, cx| {
                                 Tooltip::for_action_in(
                                     "Select Next Match",
@@ -3867,7 +3862,6 @@ impl GitGraph {
                                         .unwrap_or(0),
                                     self.search_state.matches.len()
                                 ))
-                                .size(LabelSize::Small)
                                 .when(self.search_state.matches.is_empty(), |this| {
                                     this.color(Color::Disabled)
                                 }),
@@ -3881,7 +3875,7 @@ impl GitGraph {
                                     this.child(
                                         Icon::new(IconName::ArrowCircle)
                                             .color(Color::Accent)
-                                            .size(IconSize::Small)
+                                            .size(IconSize::Custom(rems(16. / 15.)))
                                             .with_rotate_animation(2)
                                             .into_any_element(),
                                     )
@@ -4072,11 +4066,11 @@ impl GitGraph {
         let colors = cx.theme().colors();
         let sidebar_visible = self.branch_sidebar_visible;
         v_flex()
-            .w(px(28.))
+            .w(rems(32. / 15.))
             .flex_none()
             .h_full()
             .py_1()
-            .gap_1()
+            .gap(rems(2. / 15.))
             .items_center()
             .border_r_1()
             .border_color(colors.border_variant)
@@ -4089,7 +4083,7 @@ impl GitGraph {
                         IconName::ChevronRight
                     },
                 )
-                .icon_size(IconSize::Small)
+                .icon_size(IconSize::Custom(rems(16. / 15.)))
                 .tooltip(Tooltip::text(if sidebar_visible {
                     "Hide Branch Filter"
                 } else {
@@ -4102,7 +4096,7 @@ impl GitGraph {
             )
             .child(
                 IconButton::new("git-log-refresh", IconName::ArrowCircle)
-                    .icon_size(IconSize::Small)
+                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                     .tooltip(Tooltip::text("Refresh"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh(cx);
@@ -4110,7 +4104,7 @@ impl GitGraph {
             )
             .child(
                 IconButton::new("git-log-head", IconName::GitBranch)
-                    .icon_size(IconSize::Small)
+                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                     .toggle_state(self.log_source == LogSource::Branch("HEAD".into()))
                     .tooltip(Tooltip::text("Show HEAD"))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4131,11 +4125,7 @@ impl GitGraph {
             .px_4()
             .border_l_1()
             .border_color(colors.border_variant)
-            .child(
-                Label::new("Select a commit to view changes")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(Label::new("Select a commit to view changes").color(Color::Muted))
     }
 
     fn render_embedded_filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4180,7 +4170,6 @@ impl GitGraph {
                         .with_handle(self.branch_filter_menu_handle.clone())
                         .trigger(
                             Button::new("git-log-branch-filter-trigger", pill_text)
-                                .label_size(LabelSize::Small)
                                 .color(if is_filtered {
                                     Color::Default
                                 } else {
@@ -4189,7 +4178,7 @@ impl GitGraph {
                                 .when(!is_filtered, |this| {
                                     this.end_icon(
                                         Icon::new(IconName::ChevronDown)
-                                            .size(IconSize::XSmall)
+                                            .size(IconSize::Custom(rems(16. / 15.)))
                                             .color(Color::Muted),
                                     )
                                 }),
@@ -4286,7 +4275,7 @@ impl GitGraph {
                             })
                             .child(
                                 Icon::new(IconName::Close)
-                                    .size(IconSize::XSmall)
+                                    .size(IconSize::Custom(rems(16. / 15.)))
                                     .color(Color::Muted),
                             ),
                     )
@@ -4301,7 +4290,6 @@ impl GitGraph {
                 .with_handle(self.user_filter_menu_handle.clone())
                 .trigger(
                     Button::new("git-log-user-filter-trigger", label)
-                        .label_size(LabelSize::Small)
                         .color(if is_filtered {
                             Color::Accent
                         } else {
@@ -4309,7 +4297,7 @@ impl GitGraph {
                         })
                         .end_icon(
                             Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(Color::Muted),
                         ),
                 )
@@ -4374,7 +4362,6 @@ impl GitGraph {
                 .with_handle(self.date_filter_menu_handle.clone())
                 .trigger(
                     Button::new("git-log-date-filter-trigger", label)
-                        .label_size(LabelSize::Small)
                         .color(if is_filtered {
                             Color::Accent
                         } else {
@@ -4382,7 +4369,7 @@ impl GitGraph {
                         })
                         .end_icon(
                             Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(Color::Muted),
                         ),
                 )
@@ -4441,7 +4428,6 @@ impl GitGraph {
                 .with_handle(self.paths_filter_menu_handle.clone())
                 .trigger(
                     Button::new("git-log-paths-filter-trigger", label)
-                        .label_size(LabelSize::Small)
                         .color(if is_filtered {
                             Color::Accent
                         } else {
@@ -4449,7 +4435,7 @@ impl GitGraph {
                         })
                         .end_icon(
                             Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(Color::Muted),
                         ),
                 )
@@ -4534,15 +4520,16 @@ impl GitGraph {
             .tab_group()
             .tab_stop(false)
             .w_full()
-            .px_1p5()
-            .py_1()
-            .gap_1p5()
+            .flex_none()
+            .h(rems(32. / 15.))
+            .px(rems(6. / 15.))
+            .gap(rems(2. / 15.))
             .items_center()
             .border_b_1()
             .border_color(colors.border_variant)
             .child(
                 h_flex()
-                    .h(px(24.))
+                    .h(rems(24. / 15.))
                     .w(px(190.))
                     .flex_none()
                     .px_1p5()
@@ -4556,7 +4543,7 @@ impl GitGraph {
                     .on_action(cx.listener(Self::confirm_search))
                     .child(
                         Icon::new(IconName::MagnifyingGlass)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Custom(rems(16. / 15.)))
                             .color(Color::Muted),
                     )
                     .child(
