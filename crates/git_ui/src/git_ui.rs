@@ -38,7 +38,10 @@ use crate::{
 };
 
 pub mod branch_diff;
+mod branch_operations;
 pub mod branch_picker;
+#[cfg(all(test, unix))]
+mod branch_tests;
 mod branch_tree;
 mod commit_context_menu;
 mod commit_modal;

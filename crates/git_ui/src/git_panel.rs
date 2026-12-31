@@ -6417,6 +6417,36 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// Runs Git commands that talk to a remote and can ask for a password, like a push does.
+    /// The caller shows the error.
+    pub(crate) fn run_remote_operation<T: 'static>(
+        &mut self,
+        kind: RemoteOperationKind,
+        command: impl Into<SharedString>,
+        operation: impl AsyncFnOnce(AskPassDelegate, &mut AsyncWindowContext) -> anyhow::Result<T>
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<T>> {
+        if !self.can_push_and_pull(cx) {
+            return Task::ready(Err(anyhow::anyhow!(
+                "Remotes cannot be used in a shared project"
+            )));
+        }
+        if !self.start_remote_operation(kind, cx) {
+            return Task::ready(Err(anyhow::anyhow!(
+                "Another fetch, pull or push is still running"
+            )));
+        }
+        let askpass = self.askpass_delegate(command, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let _clear_pending_remote_operation = cx.on_drop(&this, |this, cx| {
+                this.clear_remote_operation(cx);
+            });
+            operation(askpass, cx).await
+        })
+    }
+
     fn get_remote(
         &mut self,
         always_select: bool,

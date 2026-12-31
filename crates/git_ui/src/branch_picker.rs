@@ -26,6 +26,7 @@ use util::{ResultExt, maybe};
 use workspace::notifications::DetachAndPromptErr;
 use workspace::{ModalView, Workspace};
 
+use crate::branch_operations::BranchOperations;
 use crate::branch_picker;
 use crate::branch_tree::{
     BranchSection, TreeInput, TreeRow, build_tree, default_expanded, favorites_key, load_favorites,
@@ -36,9 +37,9 @@ use git_ui_core::notifications::show_error_toast;
 actions!(
     branch_picker,
     [
-        /// Deletes the selected git branch. For a remote-tracking branch, this only removes the local tracking ref.
+        /// Deletes the selected git branch. A branch of a remote is deleted there, after a question.
         DeleteBranch,
-        /// Force deletes the selected git branch. For a remote-tracking branch, this only removes the local tracking ref.
+        /// Force deletes the selected git branch. A branch of a remote is deleted there, after a question.
         ForceDeleteBranch,
         /// Show all branches.
         ShowAllBranches,
@@ -795,14 +796,7 @@ fn branch_menu_items(target: &Branch, current: Option<&str>, is_favorite: bool) 
         add(BranchMenuItem::Rename, "Rename…".to_string());
     }
     if !is_current {
-        add(
-            BranchMenuItem::Delete,
-            if target.is_remote() {
-                "Delete Local Tracking Branch".to_string()
-            } else {
-                "Delete".to_string()
-            },
-        );
+        add(BranchMenuItem::Delete, "Delete".to_string());
     }
     if !target.is_remote() {
         add(
@@ -1159,11 +1153,8 @@ enum PickerState {
     CheckoutRevision,
 }
 
-fn delete_branch_command(is_remote: bool, branch_name: &str, force: bool) -> String {
-    format!(
-        "branch {} {branch_name}",
-        delete_branch_flag(is_remote, force)
-    )
+fn delete_branch_command(branch_name: &str, force: bool) -> String {
+    format!("branch {} {branch_name}", delete_branch_flag(false, force))
 }
 
 struct BranchDeleteForceDeletePrompt {
@@ -1231,13 +1222,11 @@ impl DeleteBranchTooltip {
 
 impl Render for DeleteBranchTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Git always force-deletes remote-tracking refs (`git branch -dr` skips the
-        // merged check), so there is no separate force delete to offer for them.
         if self.is_remote {
             return Tooltip::with_meta_in(
-                "Delete Local Tracking Branch",
+                "Delete Remote Branch",
                 Some(&branch_picker::DeleteBranch),
-                "Does not delete the branch on the remote",
+                "Also deletes the branch on the remote",
                 &self.focus_handle,
                 cx,
             )
@@ -1616,6 +1605,13 @@ impl BranchListDelegate {
         self.enter_prompt_state(PickerState::CreateBranch, window, cx);
     }
 
+    fn operations(&self) -> Option<BranchOperations> {
+        Some(BranchOperations {
+            workspace: self.workspace.clone(),
+            repository: self.repo.clone()?,
+        })
+    }
+
     fn report_git_error(
         workspace: &WeakEntity<Workspace>,
         command: String,
@@ -1811,6 +1807,12 @@ impl BranchListDelegate {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        if branch.is_remote() {
+            if let Some(operations) = self.operations() {
+                operations.delete_remote_branch(branch.name().to_string(), window, cx);
+            }
+            return;
+        }
 
         let workspace = self.workspace.clone();
 
@@ -1819,22 +1821,17 @@ impl BranchListDelegate {
                 return Ok(());
             }
 
-            let is_remote = branch.is_remote();
             let branch_name = branch.name().to_string();
             let initial_result = repo
                 .update(cx, |repo, _| {
-                    repo.delete_branch(is_remote, branch_name.clone(), force)
+                    repo.delete_branch(false, branch_name.clone(), force)
                 })
                 .await?;
 
             let (result, attempted_force) = match initial_result {
                 Ok(()) => (Ok(()), force),
                 Err(error) => {
-                    if is_remote {
-                        log::error!("Failed to delete remote branch: {error}");
-                    } else {
-                        log::error!("Failed to delete branch: {error}");
-                    }
+                    log::error!("Failed to delete branch: {error}");
 
                     let force_delete_prompt = (!force)
                         .then(|| force_delete_prompt_for_branch_delete_error(&error, branch.name()))
@@ -1856,9 +1853,7 @@ impl BranchListDelegate {
                         }
 
                         let retry = repo
-                            .update(cx, |repo, _| {
-                                repo.delete_branch(is_remote, branch_name, true)
-                            })
+                            .update(cx, |repo, _| repo.delete_branch(false, branch_name, true))
                             .await?;
 
                         if let Err(error) = &retry {
@@ -1876,7 +1871,7 @@ impl BranchListDelegate {
                     cx.update(|_window, cx| {
                         show_error_toast(
                             workspace,
-                            delete_branch_command(is_remote, branch.name(), attempted_force),
+                            delete_branch_command(branch.name(), attempted_force),
                             error,
                             cx,
                         )
@@ -3479,6 +3474,39 @@ impl PickerDelegate for BranchListDelegate {
 }
 
 #[cfg(test)]
+impl BranchListDelegate {
+    pub(crate) fn open_menu_of(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let branch = self
+            .all_branches
+            .iter()
+            .find(|branch| branch.name() == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no branch {name}"));
+        self.open_branch_menu(branch, window, cx);
+    }
+
+    pub(crate) fn choose(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        let index = self
+            .matches
+            .iter()
+            .position(|entry| entry.name() == label)
+            .unwrap_or_else(|| panic!("no entry {label}"));
+        self.selected_index = index;
+        self.confirm(false, window, cx);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
@@ -4289,99 +4317,6 @@ mod tests {
                 .iter()
                 .all(|branch| branch.name() != branch_to_delete)
         );
-    }
-
-    #[gpui::test]
-    async fn test_delete_remote_branch(cx: &mut TestAppContext) {
-        init_test(cx);
-        let (_project, repository) = init_fake_repository(cx).await;
-        let branches = vec![
-            create_test_branch("main", true, Some("origin"), Some(1000)),
-            create_test_branch("feature-auth", false, Some("origin"), Some(900)),
-            create_test_branch("feature-ui", false, Some("fork"), Some(800)),
-            create_test_branch("develop", false, Some("private"), Some(700)),
-        ];
-
-        let branch_names = branches
-            .iter()
-            .map(|branch| branch.name().to_string())
-            .collect::<Vec<String>>();
-        let repo = repository.clone();
-        cx.spawn(async move |mut cx| {
-            for branch in branch_names {
-                repo.update(&mut cx, |repo, _| repo.create_branch(branch, None))
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        })
-        .await;
-        cx.run_until_parked();
-
-        let (branch_list, mut ctx) = init_branch_list_test(repository.into(), branches, cx).await;
-        let cx = &mut ctx;
-        // Enable remote filter
-        branch_list.update(cx, |branch_list, cx| {
-            branch_list.picker.update(cx, |picker, _cx| {
-                picker.delegate.branch_filter = BranchFilter::Remote;
-            });
-        });
-        update_branch_list_matches_with_empty_query(&branch_list, cx).await;
-
-        // Check matches, it should match all existing branches and no option to create new branch
-        let branch_to_delete = branch_list.update_in(cx, |branch_list, window, cx| {
-            branch_list.picker.update(cx, |picker, cx| {
-                assert_eq!(picker.delegate.matches.len(), 4);
-                let branch_to_delete = picker.delegate.matches.get(1).unwrap().name().to_string();
-                picker.delegate.delete_at(1, false, window, cx);
-                branch_to_delete
-            })
-        });
-        cx.run_until_parked();
-
-        let expected_branches = [
-            "origin/main",
-            "origin/feature-auth",
-            "fork/feature-ui",
-            "private/develop",
-        ]
-        .into_iter()
-        .filter(|name| name != &branch_to_delete)
-        .collect::<HashSet<_>>();
-        let repo_branches = branch_list
-            .update(cx, |branch_list, cx| {
-                branch_list.picker.update(cx, |picker, cx| {
-                    picker
-                        .delegate
-                        .repo
-                        .as_ref()
-                        .unwrap()
-                        .update(cx, |repo, _cx| repo.branches())
-                })
-            })
-            .await
-            .unwrap()
-            .unwrap()
-            .branches;
-        let repo_branches = repo_branches
-            .iter()
-            .map(|b| b.name())
-            .collect::<HashSet<_>>();
-        assert_eq!(&repo_branches, &expected_branches);
-
-        // Check matches, it should match one less branch than before
-        branch_list.update(cx, move |branch_list, cx| {
-            branch_list.picker.update(cx, move |picker, _cx| {
-                assert_eq!(picker.delegate.matches.len(), 3);
-                let branches = picker
-                    .delegate
-                    .matches
-                    .iter()
-                    .map(|be| be.name())
-                    .collect::<HashSet<_>>();
-                assert_eq!(branches, expected_branches);
-            })
-        });
     }
 
     #[gpui::test]
