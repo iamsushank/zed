@@ -13383,6 +13383,74 @@ async fn test_restore_file_prompt_escapes_markdown_in_file_name(cx: &mut gpui::T
 }
 
 #[gpui::test]
+async fn test_restore_file_replaces_unsaved_edits_unless_git_fails(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({ ".git": {}, "added.txt": "two", "changed.txt": "two" }),
+    )
+    .await;
+    let dot_git = Path::new(path!("/root/.git"));
+    fs.set_head_for_repo(dot_git, &[("changed.txt", "one".into())], "head");
+    fs.set_index_for_repo(
+        dot_git,
+        &[("added.txt", "one".into()), ("changed.txt", "one".into())],
+    );
+
+    let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/root/changed.txt"), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| buffer.set_text("unsaved", cx));
+
+    // The last commit does not have this file, so there is nothing to restore.
+    select_path(&panel, "root/added.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        assert!(!panel.has_git_changes(panel.selection.unwrap().entry_id));
+        panel.restore_file(&git::RestoreFile { skip_prompt: false }, window, cx)
+    });
+    assert!(!cx.has_pending_prompt());
+
+    select_path(&panel, "root/changed.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.has_git_changes(panel.selection.unwrap().entry_id));
+        panel.restore_file(&git::RestoreFile { skip_prompt: false }, window, cx)
+    });
+    fs.set_head_for_repo(dot_git, &[], "other-head");
+    cx.simulate_prompt_answer("Restore");
+    cx.run_until_parked();
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "unsaved",
+        "a failed restore must keep the edits"
+    );
+
+    fs.set_head_for_repo(dot_git, &[("changed.txt", "one".into())], "head");
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.restore_file(&git::RestoreFile { skip_prompt: false }, window, cx)
+    });
+    cx.simulate_prompt_answer("Restore");
+    cx.run_until_parked();
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "one");
+        assert!(!buffer.is_dirty());
+    });
+}
+
+#[gpui::test]
 async fn test_folder_indicator_selection(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

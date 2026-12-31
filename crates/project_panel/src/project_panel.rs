@@ -1545,7 +1545,8 @@ impl ProjectPanel {
                     git_entry.git_summary.index.modified + git_entry.git_summary.worktree.modified;
                 let total_deleted =
                     git_entry.git_summary.index.deleted + git_entry.git_summary.worktree.deleted;
-                return total_modified > 0 || total_deleted > 0;
+                return git_entry.git_summary.index.added == 0
+                    && (total_modified > 0 || total_deleted > 0);
             }
         }
         false
@@ -2914,7 +2915,9 @@ impl ProjectPanel {
 
             let snapshot = repository.read(cx).snapshot();
             let status = snapshot.status_for_path(&repo_path)?;
-            if !status.status.is_modified() && !status.status.is_deleted() {
+            if status.status.is_created()
+                || !status.status.is_modified() && !status.status.is_deleted()
+            {
                 return None;
             }
 
@@ -2960,25 +2963,21 @@ impl ProjectPanel {
                                 .ok();
                         })
                         .ok();
+                    return Ok(());
                 }
 
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.project.update(cx, |project, cx| {
-                            if let Some(buffer_id) = project
-                                .buffer_store()
-                                .read(cx)
-                                .buffer_id_for_project_path(&project_path)
-                            {
-                                if let Some(buffer) = project.buffer_for_id(*buffer_id, cx) {
-                                    buffer.update(cx, |buffer, cx| {
-                                        let _ = buffer.reload(cx);
-                                    });
-                                }
-                            }
-                        })
-                    })
-                    .ok();
+                let reload = panel.update(cx, |panel, cx| {
+                    let project = panel.project.read(cx);
+                    let buffer_id = *project
+                        .buffer_store()
+                        .read(cx)
+                        .buffer_id_for_project_path(&project_path)?;
+                    let buffer = project.buffer_for_id(buffer_id, cx)?;
+                    Some(buffer.update(cx, |buffer, cx| buffer.reload(cx)))
+                })?;
+                if let Some(reload) = reload {
+                    reload.await?;
+                }
 
                 anyhow::Ok(())
             })
@@ -4435,7 +4434,8 @@ impl ProjectPanel {
             let workspace = self.workspace.clone();
             window
                 .spawn(cx, async move |cx| {
-                    let project = workspace.update(cx, |workspace, _| workspace.project().clone())?;
+                    let project =
+                        workspace.update(cx, |workspace, _| workspace.project().clone())?;
                     let left_buffer = project
                         .update(cx, |project, cx| project.open_local_buffer(&file_path1, cx))
                         .await?;
