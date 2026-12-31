@@ -5263,23 +5263,47 @@ impl GitPanel {
             self.fill_co_authors(&mut message, cx);
         }
 
+        let changed_files = self
+            .change_entries
+            .iter()
+            .filter(|status_entry| {
+                !status_entry.status.is_created() && !self.is_unchecked(&status_entry.repo_path)
+            })
+            .map(|status_entry| status_entry.repo_path.clone())
+            .collect::<Vec<_>>();
         let task = if self.has_staged_changes() {
+            let needs_changes = !options.amend && !options.allow_empty && !self.is_merging(cx);
+            let retry_askpass = self.askpass_delegate("git commit", window, cx);
             self.remember_unchecked(&[], cx);
             // Repository serializes all git operations, so we can just send a commit immediately
+            let message = SharedString::from(message);
             let commit_task = active_repository.update(cx, |repo, cx| {
-                repo.commit(message.into(), None, options, askpass, cx)
+                repo.commit(message.clone(), None, options, askpass, cx)
             });
-            cx.background_spawn(async move { commit_task.await? })
+            cx.spawn(async move |_, cx| {
+                let Err(error) = commit_task.await? else {
+                    return Ok(());
+                };
+                // Right after a commit its files still count as staged, until the status was read
+                // again. Files that were edited in the meantime have to be staged first.
+                let is_nothing_staged = needs_changes
+                    && active_repository
+                        .update(cx, |repo, cx| repo.diff(DiffType::HeadToIndex, cx))
+                        .await
+                        .is_ok_and(|diff| diff.is_ok_and(|diff| diff.is_empty()));
+                if !is_nothing_staged || changed_files.is_empty() {
+                    return Err(error);
+                }
+                active_repository
+                    .update(cx, |repo, cx| repo.stage_entries(changed_files, cx))
+                    .await?;
+                active_repository
+                    .update(cx, |repo, cx| {
+                        repo.commit(message, None, options, retry_askpass, cx)
+                    })
+                    .await?
+            })
         } else {
-            let changed_files = self
-                .change_entries
-                .iter()
-                .filter(|status_entry| {
-                    !status_entry.status.is_created() && !self.is_unchecked(&status_entry.repo_path)
-                })
-                .map(|status_entry| status_entry.repo_path.clone())
-                .collect::<Vec<_>>();
-
             if changed_files.is_empty() && !options.amend && !self.is_merging(cx) {
                 error_spawn(self.nothing_to_commit_reason(), window, cx);
                 return;
@@ -13065,7 +13089,12 @@ mod tests {
         cx.run_until_parked();
         await_git_panel_entries(&panel, &mut cx).await;
         fs.with_git_state(path!("/project/.git").as_ref(), false, |state| {
-            state.index_contents = state.head_contents.clone();
+            let contents = HashMap::from_iter([(
+                RepoPath::new("file").expect("a relative path"),
+                b"modified\n".to_vec(),
+            )]);
+            state.head_contents = contents.clone();
+            state.index_contents = contents;
         })
         .expect("fake repository should exist");
 

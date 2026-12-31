@@ -4491,10 +4491,16 @@ async fn run_askpass_command(
         }
         output = git_process.output().fuse() => {
             let output = output?;
+            // `git commit` says on stdout that there is nothing to commit.
+            let message = if output.stderr.trim_ascii().is_empty() {
+                &output.stdout
+            } else {
+                &output.stderr
+            };
             anyhow::ensure!(
                 output.status.success(),
                 "{}",
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(message)
             );
             Ok(RemoteCommandOutput {
                 stdout: String::from_utf8_lossy(&output.stdout).to_string(),

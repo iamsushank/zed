@@ -776,6 +776,28 @@ async fn the_messages_of_commits_can_be_used_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn files_that_are_no_longer_staged_are_staged_again_for_a_commit(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    git(&fixture.root, &["add", "-A"]);
+    wait_until("the staged file", cx, |cx| {
+        fixture
+            .panel
+            .read_with(cx, |panel, _| panel.has_staged_changes())
+    })
+    .await;
+
+    git(&fixture.root, &["reset", "-q"]);
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.has_staged_changes());
+        panel.set_commit_message("Second", cx);
+        panel.commit_changes(Default::default(), window, cx);
+    });
+    wait_until("the commit", cx, |cx| fixture.changed_files(cx).is_empty()).await;
+    assert_eq!(git(&fixture.root, &["show", "HEAD:a.txt"]), "two\n");
+}
+
+#[gpui::test]
 async fn long_names_can_be_scrolled_to(cx: &mut TestAppContext) {
     let long_path = format!("folder/{}.txt", "long_name_".repeat(20));
     let (fixture, mut cx) = open(
