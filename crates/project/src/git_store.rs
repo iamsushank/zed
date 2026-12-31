@@ -4863,7 +4863,11 @@ impl GitStore {
         mut cx: AsyncApp,
     ) -> Result<proto::GetTreeDiffResponse> {
         let repository_id = RepositoryId(request.payload.repository_id);
-        let diff_type = if request.payload.includes_worktree {
+        let diff_type = if request.payload.includes_worktree && !request.payload.is_merge {
+            DiffTreeType::RevisionWithWorktree {
+                base: request.payload.base.into(),
+            }
+        } else if request.payload.includes_worktree {
             DiffTreeType::MergeBaseWithWorktree {
                 base: request.payload.base.into(),
             }
@@ -10081,6 +10085,9 @@ impl Repository {
                         DiffTreeType::MergeBaseWithWorktree { base } => {
                             (true, true, base, "HEAD".into())
                         }
+                        DiffTreeType::RevisionWithWorktree { base } => {
+                            (false, true, base, "HEAD".into())
+                        }
                         DiffTreeType::Since { base, head } => (false, false, base, head),
                     };
                     let response = client
@@ -10326,6 +10333,31 @@ impl Repository {
         )
     }
 
+    /// Moves a branch that is not checked out forward to `target`. Returns whether it moved.
+    pub fn fast_forward_branch(
+        &mut self,
+        branch_name: String,
+        target: String,
+    ) -> oneshot::Receiver<Result<bool>> {
+        self.send_job(
+            "fast_forward_branch",
+            Some(format!("git fetch . {target}:{branch_name}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.fast_forward_branch(branch_name, target).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!(
+                            "Updating a branch that is not checked out is not supported for \
+                             remote projects yet"
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     pub fn rebase_onto(&mut self, base: String) -> oneshot::Receiver<Result<()>> {
         self.send_recorded_job(
             "rebase_onto",
@@ -10345,6 +10377,12 @@ impl Repository {
         )
     }
 
+    /// The data of a commit, without asking for it. `None` if nobody has, or if it could not be
+    /// read.
+    pub fn commit_data_state(&self, sha: Oid) -> Option<&CommitDataState> {
+        self.commit_data.get(&sha)
+    }
+
     pub fn tags(&mut self) -> oneshot::Receiver<Result<Vec<String>>> {
         self.send_job("tags", None, move |repo, _cx| async move {
             match repo {
@@ -10352,16 +10390,43 @@ impl Repository {
                     backend.tags().await
                 }
                 RepositoryState::Remote(_) => {
-    /// The data of a commit, without asking for it. `None` if nobody has, or if it could not be
-    /// read.
-    pub fn commit_data_state(&self, sha: Oid) -> Option<&CommitDataState> {
-        self.commit_data.get(&sha)
-    }
-
                     anyhow::bail!("Listing tags is not supported for remote projects yet")
                 }
             }
         })
+    }
+
+    /// Returns the object that the tag named, with which `create_tag` restores it.
+    pub fn delete_tag(
+        &mut self,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<String>> {
+        let this = cx.weak_entity();
+        self.send_job(
+            "delete_tag",
+            Some(format!("git tag -d {name}").into()),
+            move |repo, mut cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        let ref_name = format!("refs/tags/{name}");
+                        let target = backend
+                            .revparse_batch(vec![ref_name.clone()])
+                            .await?
+                            .into_iter()
+                            .next()
+                            .flatten()
+                            .with_context(|| format!("tag '{name}' not found"))?;
+                        backend.delete_ref(ref_name).await?;
+                        this.update(&mut cx, |_, cx| cx.emit(RepositoryEvent::TagsChanged))?;
+                        Ok(target)
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
     }
 
     pub fn checkout_revision(&mut self, revision: String) -> oneshot::Receiver<Result<()>> {

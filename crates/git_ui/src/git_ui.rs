@@ -408,7 +408,7 @@ fn file_diff_entry(
                             Some(diff_base.clone())
                         }
                         // SoloDiffView does not load merge-base diffs.
-                        DiffBase::Merge { .. } => None,
+                        DiffBase::Merge { .. } | DiffBase::Revision { .. } => None,
                     }
                 })
                 .unwrap_or(DiffBase::Head);

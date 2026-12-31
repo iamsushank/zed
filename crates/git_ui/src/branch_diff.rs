@@ -161,7 +161,9 @@ impl BranchDiff {
         };
         let selected_branch = workspace.active_item_as::<Self>(cx).and_then(|item| {
             match item.read(cx).diff_base(cx) {
-                DiffBase::Merge { base_ref } => Some(base_ref.clone()),
+                DiffBase::Merge { base_ref } | DiffBase::Revision { base_ref } => {
+                    Some(base_ref.clone())
+                }
                 DiffBase::Head | DiffBase::Index | DiffBase::Staged => None,
             }
         });
@@ -222,14 +224,54 @@ impl BranchDiff {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        Self::deploy_with_diff_base(
+            workspace,
+            project,
+            intended_repo,
+            DiffBase::Merge { base_ref },
+            branch_diff,
+            entry,
+            window,
+            cx,
+        );
+    }
+
+    /// Shows what differs between `revision` itself and the working tree.
+    pub(crate) fn deploy_working_tree_diff(
+        workspace: &mut Workspace,
+        repository: Entity<Repository>,
+        revision: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        Self::deploy_with_diff_base(
+            workspace,
+            workspace.project().clone(),
+            repository,
+            DiffBase::Revision { base_ref: revision },
+            None,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    fn deploy_with_diff_base(
+        workspace: &mut Workspace,
+        project: Entity<Project>,
+        intended_repo: Entity<Repository>,
+        diff_base: DiffBase,
+        branch_diff: Option<Entity<diff_buffer_list::DiffBufferList>>,
+        entry: Option<GitStatusEntry>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
         let existing = workspace.items_of_type::<Self>(cx).find(|item| {
             let item = item.read(cx);
-            matches!(
-                item.diff_base(cx),
-                DiffBase::Merge { base_ref: existing_base_ref } if existing_base_ref == &base_ref
-            ) && item
-                .repo(cx)
-                .is_some_and(|repo| repo.read(cx).id == intended_repo.read(cx).id)
+            item.diff_base(cx) == &diff_base
+                && item
+                    .repo(cx)
+                    .is_some_and(|repo| repo.read(cx).id == intended_repo.read(cx).id)
                 && branch_diff.as_ref().is_none_or(|expected| {
                     item.diff.read(cx).branch_diff().entity_id() == expected.entity_id()
                 })
@@ -246,10 +288,10 @@ impl BranchDiff {
 
         let workspace_handle = cx.entity();
         let branch_diff = cx.new(|cx| {
-            Self::new_with_base_ref(
+            Self::new_with_diff_base(
                 project,
                 workspace_handle,
-                base_ref,
+                diff_base,
                 Some(intended_repo),
                 branch_diff,
                 window,
@@ -313,16 +355,29 @@ impl BranchDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_diff_base(
+            project,
+            workspace,
+            DiffBase::Merge { base_ref },
+            repo,
+            branch_diff,
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_diff_base(
+        project: Entity<Project>,
+        workspace: Entity<Workspace>,
+        diff_base: DiffBase,
+        repo: Option<Entity<Repository>>,
+        branch_diff: Option<Entity<diff_buffer_list::DiffBufferList>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let branch_diff = branch_diff.unwrap_or_else(|| {
             let git_store = project.read(cx).git_store().clone();
-            cx.new(|cx| {
-                diff_buffer_list::DiffBufferList::new(
-                    DiffBase::Merge { base_ref },
-                    git_store,
-                    repo,
-                    cx,
-                )
-            })
+            cx.new(|cx| diff_buffer_list::DiffBufferList::new(diff_base, git_store, repo, cx))
         });
         let branch_diff_for_addon = branch_diff.clone();
         let diff = cx.new(|cx| {
@@ -391,10 +446,14 @@ impl BranchDiff {
         self.diff.update(cx, |diff, cx| diff.autoscroll(cx));
     }
 
-    fn set_merge_base(&mut self, base_ref: SharedString, cx: &mut Context<Self>) {
+    fn set_base_ref(&mut self, base_ref: SharedString, cx: &mut Context<Self>) {
         self.diff.update(cx, |diff, cx| {
             diff.branch_diff().update(cx, |branch_diff, cx| {
-                branch_diff.set_diff_base(DiffBase::Merge { base_ref }, cx);
+                let diff_base = match branch_diff.diff_base() {
+                    DiffBase::Revision { .. } => DiffBase::Revision { base_ref },
+                    _ => DiffBase::Merge { base_ref },
+                };
+                branch_diff.set_diff_base(diff_base, cx);
             });
         });
     }
@@ -448,6 +507,13 @@ impl BranchDiff {
     }
 }
 
+fn short_ref_name(name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
+}
+
 impl EventEmitter<EditorEvent> for BranchDiff {}
 
 impl Focusable for BranchDiff {
@@ -489,6 +555,9 @@ impl Item for BranchDiff {
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         match self.diff_base(cx) {
             DiffBase::Merge { base_ref } => format!("Changes since {}", base_ref).into(),
+            DiffBase::Revision { base_ref } => {
+                format!("{} ↔ Working Tree", short_ref_name(base_ref)).into()
+            }
             DiffBase::Head | DiffBase::Index | DiffBase::Staged => "Changes".into(),
         }
     }
@@ -539,17 +608,15 @@ impl Item for BranchDiff {
         let Some(workspace) = self.workspace.upgrade() else {
             return Task::ready(None);
         };
-        let DiffBase::Merge { base_ref } = self.diff_base(cx).clone() else {
-            return Task::ready(None);
-        };
+        let diff_base = self.diff_base(cx).clone();
         let repo = self.repo(cx);
         let project = self.project.clone();
         let branch_diff = self.diff.read(cx).branch_diff().clone();
         Task::ready(Some(cx.new(|cx| {
-            Self::new_with_base_ref(
+            Self::new_with_diff_base(
                 project,
                 workspace,
-                base_ref,
+                diff_base,
                 repo,
                 Some(branch_diff),
                 window,
@@ -676,13 +743,17 @@ impl SerializableItem for BranchDiff {
         let db = project_diff::persistence::ProjectDiffDb::global(cx);
         window.spawn(cx, async move |cx| {
             let diff_base = db.get_project_diff_base(item_id, workspace_id)?;
-            let DiffBase::Merge { base_ref } = diff_base else {
-                anyhow::bail!("expected a merge base for a branch diff");
-            };
+            anyhow::ensure!(
+                matches!(
+                    diff_base,
+                    DiffBase::Merge { .. } | DiffBase::Revision { .. }
+                ),
+                "expected the base of a branch diff"
+            );
             let workspace = workspace.upgrade().context("workspace gone")?;
             cx.update(|window, cx| {
                 cx.new(|cx| {
-                    Self::new_with_base_ref(project, workspace, base_ref, None, None, window, cx)
+                    Self::new_with_diff_base(project, workspace, diff_base, None, None, window, cx)
                 })
             })
         })
@@ -696,10 +767,7 @@ impl SerializableItem for BranchDiff {
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
         let workspace_id = workspace.database_id()?;
-        let DiffBase::Merge { base_ref } = self.diff_base(cx).clone() else {
-            return None;
-        };
-        let diff_base = DiffBase::Merge { base_ref };
+        let diff_base = self.diff_base(cx).clone();
         let db = project_diff::persistence::ProjectDiffDb::global(cx);
         Some(cx.background_spawn(async move {
             db.save_project_diff_base(item_id, workspace_id, diff_base)
@@ -781,11 +849,12 @@ impl Render for BranchDiffToolbar {
             .read(cx)
             .calculate_changed_lines(cx);
         let diff_base = branch_diff.read(cx).diff_base(cx).clone();
-        let DiffBase::Merge { base_ref } = diff_base else {
+        let is_merge_base = diff_base.is_merge_base();
+        let (DiffBase::Merge { base_ref } | DiffBase::Revision { base_ref }) = diff_base else {
             return div();
         };
         let selected_base_ref = base_ref.clone();
-        let base_ref_label = format!("Base: {base_ref}");
+        let base_ref_label = format!("Base: {}", short_ref_name(&base_ref));
         let repository = branch_diff.read(cx).repo(cx);
         let workspace = branch_diff.read(cx).workspace.clone();
         let project = branch_diff.read(cx).project.clone();
@@ -809,7 +878,7 @@ impl Render for BranchDiffToolbar {
             .is_empty();
         let is_ai_enabled = AgentSettings::get_global(cx).enabled(cx);
 
-        let show_review_button = !is_multibuffer_empty && is_ai_enabled;
+        let show_review_button = is_merge_base && !is_multibuffer_empty && is_ai_enabled;
 
         h_flex()
             .my_neg_1()
@@ -858,7 +927,7 @@ impl Render for BranchDiffToolbar {
                                 } else {
                                     view_for_picker
                                         .update(cx, |branch_diff, cx| {
-                                            branch_diff.set_merge_base(base_ref, cx);
+                                            branch_diff.set_base_ref(base_ref, cx);
                                             cx.notify();
                                         })
                                         .ok();
@@ -1259,7 +1328,7 @@ mod tests {
             let active_item = workspace.active_item_as::<BranchDiff>(cx).unwrap();
             let active_base_ref = match active_item.read(cx).diff_base(cx) {
                 DiffBase::Merge { base_ref } => base_ref.to_string(),
-                DiffBase::Head | DiffBase::Index | DiffBase::Staged => {
+                DiffBase::Head | DiffBase::Index | DiffBase::Staged | DiffBase::Revision { .. } => {
                     panic!("expected active item to be a branch diff")
                 }
             };
@@ -1267,7 +1336,10 @@ mod tests {
                 .items_of_type::<BranchDiff>(cx)
                 .filter_map(|item| match item.read(cx).diff_base(cx) {
                     DiffBase::Merge { base_ref } => Some(base_ref.to_string()),
-                    DiffBase::Head | DiffBase::Index | DiffBase::Staged => None,
+                    DiffBase::Head
+                    | DiffBase::Index
+                    | DiffBase::Staged
+                    | DiffBase::Revision { .. } => None,
                 })
                 .collect::<Vec<_>>();
             (active_base_ref, base_refs)

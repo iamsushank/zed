@@ -180,7 +180,7 @@ impl SoloDiffView {
         cx: &mut AsyncApp,
     ) -> Result<LoadedDiffBuffer> {
         let (display_buffer, diff) = match diff_base {
-            DiffBase::Head | DiffBase::Merge { .. } => {
+            DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => {
                 let diff = project
                     .update(cx, |project, cx| {
                         project.open_uncommitted_diff(worktree_buffer.clone(), cx)
@@ -215,7 +215,9 @@ impl SoloDiffView {
 
     fn diff_hunk_renderer_for_diff_base(diff_base: &DiffBase) -> Arc<dyn DiffHunkRenderer> {
         match diff_base {
-            DiffBase::Head | DiffBase::Merge { .. } => Arc::new(DefaultDiffHunkRenderer),
+            DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => {
+                Arc::new(DefaultDiffHunkRenderer)
+            }
             DiffBase::Index => Arc::new(UnstagedDiffHunkRenderer),
             DiffBase::Staged => Arc::new(StagedDiffHunkRenderer),
         }
@@ -456,20 +458,22 @@ impl SoloDiffView {
                 DiffBase::Staged => {
                     unstage = true;
                 }
-                DiffBase::Head | DiffBase::Merge { .. } => match hunk.status.secondary {
-                    DiffHunkSecondaryStatus::HasSecondaryHunk
-                    | DiffHunkSecondaryStatus::SecondaryHunkAdditionPending => {
-                        stage = true;
+                DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => {
+                    match hunk.status.secondary {
+                        DiffHunkSecondaryStatus::HasSecondaryHunk
+                        | DiffHunkSecondaryStatus::SecondaryHunkAdditionPending => {
+                            stage = true;
+                        }
+                        DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk => {
+                            stage = true;
+                            unstage = true;
+                        }
+                        DiffHunkSecondaryStatus::NoSecondaryHunk
+                        | DiffHunkSecondaryStatus::SecondaryHunkRemovalPending => {
+                            unstage = true;
+                        }
                     }
-                    DiffHunkSecondaryStatus::OverlapsWithSecondaryHunk => {
-                        stage = true;
-                        unstage = true;
-                    }
-                    DiffHunkSecondaryStatus::NoSecondaryHunk
-                    | DiffHunkSecondaryStatus::SecondaryHunkRemovalPending => {
-                        unstage = true;
-                    }
-                },
+                }
             }
         }
 
@@ -482,7 +486,7 @@ impl SoloDiffView {
         let (show_stage_file, file_action_enabled) = match self.diff_base {
             DiffBase::Index => (true, stage_status.has_unstaged()),
             DiffBase::Staged => (false, stage_status.has_staged()),
-            DiffBase::Head | DiffBase::Merge { .. } => {
+            DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => {
                 let has_unstaged = stage_status.has_unstaged();
 
                 (has_unstaged, has_unstaged || stage_status.has_staged())
@@ -731,7 +735,7 @@ impl Item for SoloDiffView {
             DiffBase::Index | DiffBase::Staged => {
                 format!("{file_name} ({})", diff_base_label(&self.diff_base)).into()
             }
-            DiffBase::Head | DiffBase::Merge { .. } => file_name.into(),
+            DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => file_name.into(),
         }
     }
 
@@ -1407,7 +1411,7 @@ mod tests {
 
 fn diff_base_label(diff_base: &DiffBase) -> &'static str {
     match diff_base {
-        DiffBase::Head | DiffBase::Merge { .. } => "Uncommitted",
+        DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => "Uncommitted",
         DiffBase::Index => "Unstaged",
         DiffBase::Staged => "Staged",
     }
@@ -1433,7 +1437,7 @@ fn render_diff_base_picker(solo_diff: &Entity<SoloDiffView>, cx: &App) -> impl I
                     let has_changes = stage_status.is_some_and(|stage_status| match diff_base {
                         DiffBase::Index => stage_status.has_unstaged(),
                         DiffBase::Staged => stage_status.has_staged(),
-                        DiffBase::Head | DiffBase::Merge { .. } => true,
+                        DiffBase::Head | DiffBase::Merge { .. } | DiffBase::Revision { .. } => true,
                     });
                     let is_selected = diff_base == selected_diff_base;
                     let solo_diff = solo_diff.clone();

@@ -776,6 +776,21 @@ pub fn commit_hash_search_query(query: &str) -> Option<&str> {
         .filter(|query| query.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// Splits `origin/feature` into its remote and the branch there. Names of remotes can contain
+/// slashes, so the longest one that fits counts.
+pub fn split_remote_branch<'a>(
+    name: &'a str,
+    remotes: impl IntoIterator<Item = &'a str>,
+) -> Option<(&'a str, &'a str)> {
+    remotes
+        .into_iter()
+        .filter_map(|remote| {
+            let branch = name.strip_prefix(remote)?.strip_prefix('/')?;
+            (!branch.is_empty()).then_some((remote, branch))
+        })
+        .max_by_key(|(remote, _)| remote.len())
+}
+
 pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static str {
     match (is_remote_tracking_ref, force) {
         (true, true) => "-Dr",
@@ -880,6 +895,10 @@ pub trait GitRepository: Send + Sync {
 
     /// Rebases the currently checked out branch onto `base`.
     fn rebase_onto(&self, base: String) -> BoxFuture<'_, Result<()>>;
+
+    /// Moves a branch that is not checked out to `target`, if no commit gets lost by that.
+    /// Returns whether it moved.
+    fn fast_forward_branch(&self, name: String, target: String) -> BoxFuture<'_, Result<bool>>;
 
     /// Lists the names of all tags, newest first.
     fn tags(&self) -> BoxFuture<'_, Result<Vec<String>>>;
@@ -1992,15 +2011,18 @@ impl GitRepository for RealGitRepository {
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let git = self.git_binary_in_worktree();
         let working_directory = self.working_directory.clone();
-        let merge_base_ref = match &request {
-            DiffTreeType::MergeBaseWithWorktree { base } => Some(base.clone()),
+        let worktree_base = match &request {
+            DiffTreeType::MergeBaseWithWorktree { base }
+            | DiffTreeType::RevisionWithWorktree { base } => Some(base.clone()),
             DiffTreeType::MergeBase { .. } | DiffTreeType::Since { .. } => None,
         };
+        let compares_merge_base = matches!(request, DiffTreeType::MergeBaseWithWorktree { .. });
         let revisions = match &request {
             DiffTreeType::MergeBase { base, head } | DiffTreeType::Since { base, head } => {
                 vec![base, head]
             }
-            DiffTreeType::MergeBaseWithWorktree { base } => vec![base],
+            DiffTreeType::MergeBaseWithWorktree { base }
+            | DiffTreeType::RevisionWithWorktree { base } => vec![base],
         };
         let revisions_are_not_options = revisions
             .into_iter()
@@ -2032,6 +2054,17 @@ impl GitRepository for RealGitRepository {
             ]
             .map(OsString::from)
             .to_vec(),
+            DiffTreeType::RevisionWithWorktree { base } => [
+                "diff",
+                "--raw",
+                "-z",
+                "--abbrev=64",
+                "--no-renames",
+                base.as_str(),
+                "--",
+            ]
+            .map(OsString::from)
+            .to_vec(),
             DiffTreeType::Since { base, head } => [
                 "diff-tree",
                 "-r",
@@ -2058,7 +2091,7 @@ impl GitRepository for RealGitRepository {
 
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let mut tree_diff = stdout.parse::<TreeDiff>()?;
-                let Some(merge_base_ref) = merge_base_ref else {
+                let Some(worktree_base) = worktree_base else {
                     return Ok(tree_diff);
                 };
                 let Some(working_directory) = working_directory else {
@@ -2081,7 +2114,7 @@ impl GitRepository for RealGitRepository {
                 // Files the diff reports as deleted but that exist on disk
                 // (deleted from the index or from a commit, then recreated).
                 // `git diff` compares them against the index, so compare their
-                // disk contents against the merge base ourselves.
+                // disk contents against the base ourselves.
                 let recreated: Vec<(RepoPath, Oid)> = status
                     .entries
                     .iter()
@@ -2104,16 +2137,21 @@ impl GitRepository for RealGitRepository {
                     return Ok(tree_diff);
                 }
 
-                let merge_base_output = git
-                    .build_command(&["merge-base", merge_base_ref.as_ref(), "HEAD"])
-                    .output()
-                    .await?;
-                if !merge_base_output.status.success() {
-                    let stderr = String::from_utf8_lossy(&merge_base_output.stderr);
-                    anyhow::bail!("git merge-base failed: {stderr}");
-                }
-                let merge_base = String::from_utf8_lossy(&merge_base_output.stdout);
-                let merge_base = merge_base.trim();
+                let base = if compares_merge_base {
+                    let merge_base_output = git
+                        .build_command(&["merge-base", worktree_base.as_ref(), "HEAD"])
+                        .output()
+                        .await?;
+                    if !merge_base_output.status.success() {
+                        let stderr = String::from_utf8_lossy(&merge_base_output.stderr);
+                        anyhow::bail!("git merge-base failed: {stderr}");
+                    }
+                    String::from_utf8_lossy(&merge_base_output.stdout)
+                        .trim()
+                        .to_string()
+                } else {
+                    worktree_base.to_string()
+                };
 
                 for (path, old) in recreated {
                     let full_path = working_directory.join(path.as_std_path());
@@ -2123,7 +2161,8 @@ impl GitRepository for RealGitRepository {
                     };
                     let base_entry = git
                         .build_command(
-                            &["ls-tree", merge_base, "--", path.as_unix_str()].map(OsString::from),
+                            &["ls-tree", base.as_str(), "--", path.as_unix_str()]
+                                .map(OsString::from),
                         )
                         .output()
                         .await?;
@@ -2520,8 +2559,10 @@ impl GitRepository for RealGitRepository {
                             .unwrap_or(name),
                         Err(_) => name,
                     };
-                    let (_, branch_name) =
-                        name.split_once('/').context("Unexpected branch format")?;
+                    let remotes = git_binary.run(&["remote"]).await?;
+                    let (_, branch_name) = split_remote_branch(&name, remotes.lines())
+                        .or_else(|| name.split_once('/'))
+                        .context("Unexpected branch format")?;
                     let local_branch_ref = format!("refs/heads/{branch_name}");
                     if git_binary
                         .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
@@ -2603,6 +2644,33 @@ impl GitRepository for RealGitRepository {
                 let git_binary = git_binary?;
                 git_binary.run(&["rebase", &base]).await?;
                 anyhow::Ok(())
+            })
+            .boxed()
+    }
+
+    fn fast_forward_branch(&self, name: String, target: String) -> BoxFuture<'_, Result<bool>> {
+        let git_binary = self.git_binary_in_worktree();
+
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?;
+                let branch = format!("refs/heads/{name}");
+                let commit = format!("{branch}^{{commit}}");
+                let before = git_binary.run(&["rev-parse", "--verify", &commit]).await?;
+                // Git refuses this if it is no fast-forward or if a worktree has the branch.
+                git_binary
+                    .run(&[
+                        "fetch",
+                        "--no-tags",
+                        "--no-prune",
+                        "--no-write-fetch-head",
+                        "--no-recurse-submodules",
+                        ".",
+                        &format!("{target}:{branch}"),
+                    ])
+                    .await?;
+                let after = git_binary.run(&["rev-parse", "--verify", &commit]).await?;
+                anyhow::Ok(before != after)
             })
             .boxed()
     }
@@ -4902,6 +4970,119 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_revision_worktree_diff(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_init_repo(repo_dir.path());
+        let write = |name: &str, text: &str| fs::write(repo_dir.path().join(name), text).unwrap();
+        let commit = |message: &str| {
+            git_command(repo_dir.path(), ["add", "."]);
+            git_command(repo_dir.path(), ["commit", "-m", message]);
+        };
+        write("own.txt", "base\n");
+        commit("base");
+        git_command(repo_dir.path(), ["branch", "-M", "main"]);
+        git_command(repo_dir.path(), ["checkout", "-b", "other"]);
+        write("theirs.txt", "theirs\n");
+        commit("theirs");
+        git_command(repo_dir.path(), ["checkout", "main"]);
+        write("own.txt", "own\n");
+        let oid = |revision: &str| -> Oid {
+            git_command_output(repo_dir.path(), ["rev-parse", revision])
+                .parse()
+                .unwrap()
+        };
+
+        let repository = RealGitRepository::new(
+            &repo_dir.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        let diff = async || {
+            repository
+                .diff_tree(DiffTreeType::RevisionWithWorktree {
+                    base: "refs/heads/other".into(),
+                })
+                .await
+                .unwrap()
+                .entries
+        };
+        let own = (
+            RepoPath::new("own.txt").unwrap(),
+            TreeDiffStatus::Modified {
+                old: oid("other:own.txt"),
+            },
+        );
+        let theirs = RepoPath::new("theirs.txt").unwrap();
+        let old = oid("other:theirs.txt");
+        assert_eq!(
+            diff().await,
+            HashMap::from_iter([
+                own.clone(),
+                (theirs.clone(), TreeDiffStatus::Deleted { old })
+            ])
+        );
+        write("theirs.txt", "changed\n");
+        assert_eq!(
+            diff().await,
+            HashMap::from_iter([own.clone(), (theirs, TreeDiffStatus::Modified { old })])
+        );
+        write("theirs.txt", "theirs\n");
+        assert_eq!(diff().await, HashMap::from_iter([own]));
+    }
+
+    #[gpui::test]
+    async fn test_fast_forward_branch(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_init_repo(repo_dir.path());
+        let commit = |message: &str| {
+            git_command(repo_dir.path(), ["commit", "--allow-empty", "-m", message]);
+        };
+        commit("one");
+        git_command(repo_dir.path(), ["branch", "-M", "main"]);
+        git_command(repo_dir.path(), ["branch", "behind"]);
+        commit("two");
+        git_command(repo_dir.path(), ["checkout", "-b", "ahead", "HEAD~"]);
+        commit("own");
+        // Pruning must not touch other branches.
+        git_command(repo_dir.path(), ["config", "fetch.prune", "true"]);
+        let commit_of = |name: &str| git_command_output(repo_dir.path(), ["rev-parse", name]);
+
+        let repository = RealGitRepository::new(
+            &repo_dir.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        let update = |name: &str, target: &str| {
+            repository.fast_forward_branch(name.to_string(), format!("refs/heads/{target}"))
+        };
+        assert!(update("behind", "main").await.unwrap());
+        assert_eq!(commit_of("behind"), commit_of("main"));
+        assert!(!update("behind", "main").await.unwrap());
+        // The branch has own commits, or it is checked out.
+        let before = commit_of("ahead");
+        update("behind", "ahead").await.unwrap_err();
+        assert_eq!(commit_of("behind"), commit_of("main"));
+        update("ahead", "main").await.unwrap_err();
+        assert_eq!(commit_of("ahead"), before);
+        // A missing branch is not created.
+        update("missing", "main").await.unwrap_err();
+        assert_eq!(
+            git_command_output(repo_dir.path(), ["branch", "--list", "missing"]),
+            ""
+        );
+    }
+
     #[cfg(unix)]
     #[gpui::test]
     async fn test_merge_base_worktree_diff_handles_recreated_symlink(cx: &mut TestAppContext) {
@@ -5275,6 +5456,9 @@ mod tests {
                 head: option.clone(),
             },
             DiffTreeType::MergeBaseWithWorktree {
+                base: option.clone(),
+            },
+            DiffTreeType::RevisionWithWorktree {
                 base: option.clone(),
             },
             DiffTreeType::Since {

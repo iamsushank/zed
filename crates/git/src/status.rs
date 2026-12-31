@@ -506,6 +506,10 @@ pub enum DiffTreeType {
     MergeBaseWithWorktree {
         base: SharedString,
     },
+    /// The files that differ between `base` itself and the working tree.
+    RevisionWithWorktree {
+        base: SharedString,
+    },
     Since {
         base: SharedString,
         head: SharedString,
