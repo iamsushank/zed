@@ -491,7 +491,8 @@ impl GitRepository for FakeGitRepository {
                 repo.fs.with_git_state(&repo.dot_git_path, false, |state| {
                     state.load_revisions_calls.push(revisions.clone());
                     // Like `git cat-file --batch`, which reads one revision per line.
-                    if let Some(revision) = revisions.iter().find(|revision| revision.contains('\n'))
+                    if let Some(revision) =
+                        revisions.iter().find(|revision| revision.contains('\n'))
                     {
                         bail!("revision spec {revision:?} contains a newline");
                     }
@@ -1377,6 +1378,7 @@ impl GitRepository for FakeGitRepository {
     ) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
             for path in paths {
+                state.unmerged_paths.remove(&path);
                 match state.head_contents.get(&path) {
                     Some(content) => state.index_contents.insert(path, content.clone()),
                     None => state.index_contents.remove(&path),

@@ -1738,3 +1738,5 @@ mod view_commit_tests {
         assert_eq!(tagged_commit, Some(selected_commit.to_string()));
     }
 }
+#[cfg(test)]
+mod changes_tests;

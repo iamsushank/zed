@@ -1226,6 +1226,10 @@ impl RefEdit {
     }
 }
 
+/// Without this Git expands `*`, `?` and `[…]` in the names of files, so that a command also
+/// acts on other files.
+const LITERAL_PATHSPECS: &str = "GIT_LITERAL_PATHSPECS";
+
 impl RealGitRepository {
     pub fn new(
         dotgit_path: &Path,
@@ -1635,6 +1639,7 @@ impl GitRepository for RealGitRepository {
             let output = git
                 .build_command(&args)
                 .envs(env.iter())
+                .env(LITERAL_PATHSPECS, "1")
                 .args(paths.iter().map(|path| path.as_unix_str()))
                 .output()
                 .await?;
@@ -2787,6 +2792,7 @@ impl GitRepository for RealGitRepository {
                     let output = git
                         .build_command(&["reset", "--quiet", "--"])
                         .envs(env.iter())
+                        .env(LITERAL_PATHSPECS, "1")
                         .args(paths.iter().map(|p| p.as_std_path()))
                         .output()
                         .await?;
@@ -2812,6 +2818,45 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
+
+                // Stash finds files through the index, so it fails for those whose deletion is
+                // staged.
+                let output = git
+                    .build_command(&[
+                        "diff",
+                        "--cached",
+                        "--name-only",
+                        "--no-renames",
+                        "--diff-filter=D",
+                        "-z",
+                        "--",
+                    ])
+                    .envs(env.iter())
+                    .env(LITERAL_PATHSPECS, "1")
+                    .args(paths.iter().map(|path| path.as_unix_str()))
+                    .output()
+                    .await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "Failed to stash:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let deleted = String::from_utf8(output.stdout)?;
+                if !deleted.is_empty() {
+                    let output = git
+                        .build_command(&["reset", "--quiet", "--"])
+                        .envs(env.iter())
+                        .env(LITERAL_PATHSPECS, "1")
+                        .args(deleted.split_terminator('\0'))
+                        .output()
+                        .await?;
+                    anyhow::ensure!(
+                        output.status.success(),
+                        "Failed to stash:\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+
                 let mut args = vec!["stash", "push", "--quiet", "--include-untracked"];
                 if let Some(message) = message.as_deref() {
                     args.extend_from_slice(&["--message", message]);
@@ -2820,6 +2865,7 @@ impl GitRepository for RealGitRepository {
                 let output = git
                     .build_command(&args)
                     .envs(env.iter())
+                    .env(LITERAL_PATHSPECS, "1")
                     .args(paths.iter().map(|p| p.as_unix_str()))
                     .output()
                     .await?;
