@@ -1341,7 +1341,8 @@ impl Editor {
                 .child(Label::new("...").size(LabelSize::Small)),
         };
 
-        let completion = if is_refreshing || self.active_edit_prediction.is_none() {
+        // Each step of the animation redraws the window, so it only runs while something loads.
+        let completion = if is_refreshing {
             completion
                 .with_animation(
                     "loading-completion",
