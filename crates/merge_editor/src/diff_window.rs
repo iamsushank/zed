@@ -25,7 +25,7 @@ use workspace::{
 };
 
 use crate::{
-    NextDifference, PreviousDifference,
+    NextDifference, PreviousDifference, anchor_range_for_rows,
     connector_band::{ConnectorBand, render_connector_bands},
     diff_model::{
         ComputedDiff, DEFAULT_CONTEXT_LINES, DiffHunkInfo, DiffHunkKind, DiffViewMode,
@@ -548,33 +548,27 @@ impl SideBySideDiffView {
                 DiffHunkKind::Deleted => DiffHunkStatusKind::Deleted,
             };
 
-            let start = Point::new(hunk.left_rows.start.min(left_buf.max_point().row), 0);
-            let end = Point::new(hunk.left_rows.end.min(left_buf.max_point().row), 0);
-            if let (Some(sa), Some(ea)) = (
-                left_mb.buffer_point_to_anchor(&self.left_buffer, start, cx),
-                left_mb.buffer_point_to_anchor(&self.left_buffer, end, cx),
-            ) {
+            if let Some(range) =
+                anchor_range_for_rows(left_mb, &self.left_buffer, &hunk.left_rows, cx)
+            {
                 left_markers.push(ScrollbarChangeMarker {
-                    range: sa..ea,
+                    range: range.clone(),
                     kind: marker_kind,
                 });
                 if !hunk.left_rows.is_empty() {
-                    left_row_highlights.push((sa..ea, left_color, hunk.kind));
+                    left_row_highlights.push((range, left_color, hunk.kind));
                 }
             }
 
-            let start = Point::new(hunk.right_rows.start.min(right_buf.max_point().row), 0);
-            let end = Point::new(hunk.right_rows.end.min(right_buf.max_point().row), 0);
-            if let (Some(sa), Some(ea)) = (
-                right_mb.buffer_point_to_anchor(&self.right_buffer, start, cx),
-                right_mb.buffer_point_to_anchor(&self.right_buffer, end, cx),
-            ) {
+            if let Some(range) =
+                anchor_range_for_rows(right_mb, &self.right_buffer, &hunk.right_rows, cx)
+            {
                 right_markers.push(ScrollbarChangeMarker {
-                    range: sa..ea,
+                    range: range.clone(),
                     kind: marker_kind,
                 });
                 if !hunk.right_rows.is_empty() {
-                    right_row_highlights.push((sa..ea, right_color, hunk.kind));
+                    right_row_highlights.push((range, right_color, hunk.kind));
                 }
             }
 

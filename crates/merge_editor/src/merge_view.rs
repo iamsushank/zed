@@ -1,7 +1,8 @@
 use std::{pin::pin, sync::Arc, time::Duration};
 
 use anyhow::Result;
-use editor::{Editor, EditorEvent, RowHighlightOptions};
+use buffer_diff::DiffHunkStatusKind;
+use editor::{Editor, EditorEvent, RowHighlightOptions, ScrollbarChangeMarker};
 use futures::{FutureExt as _, select_biased};
 use git::repository::RepoPath;
 use gpui::{
@@ -9,7 +10,7 @@ use gpui::{
     IntoElement, KeyContext, Render, SharedString, Subscription, Task, WeakEntity, Window, point,
     px,
 };
-use language::{Buffer, BufferEvent, Capability, Point};
+use language::{Buffer, BufferEvent, Capability};
 use menu::Cancel;
 use project::{Project, git_store::Repository};
 use theme::ActiveTheme as _;
@@ -22,7 +23,7 @@ use workspace::{
 };
 
 use crate::{
-    NextDifference, PreviousDifference,
+    NextDifference, PreviousDifference, anchor_range_for_rows,
     connector_band::{ConnectorBand, render_connector_bands},
     diff3::ChangeKind,
     git_ops::{ConflictBlobs, ConflictSide, load_conflict_blobs, write_and_stage_file},
@@ -539,6 +540,15 @@ impl MergeEditorView {
         }
     }
 
+    fn marker_kind_for_change(change: &MergeChange) -> DiffHunkStatusKind {
+        match change.kind {
+            // Scrollbar marks only come in the diff colours; "deleted" is the red one.
+            ChangeKind::Conflict => DiffHunkStatusKind::Deleted,
+            ChangeKind::Left => DiffHunkStatusKind::Modified,
+            ChangeKind::Right | ChangeKind::Both => DiffHunkStatusKind::Added,
+        }
+    }
+
     fn highlight_editor_range(
         editor: &Entity<Editor>,
         buffer: &Entity<Buffer>,
@@ -546,22 +556,21 @@ impl MergeEditorView {
         byte_range: &std::ops::Range<usize>,
         change: &MergeChange,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<ScrollbarChangeMarker> {
         let rows = MergeModel::byte_range_to_rows(text, byte_range);
-        if rows.is_empty() {
-            return;
+        if rows.is_empty() && change.is_resolved() {
+            return None;
         }
-        let max_row = buffer.read(cx).max_point().row;
-        let mb = editor.read(cx).buffer().clone();
-        let mb_ref = mb.read(cx);
-        let start = Point::new(rows.start.min(max_row), 0);
-        let end = Point::new(rows.end.min(max_row), 0);
-        let (Some(sa), Some(ea)) = (
-            mb_ref.buffer_point_to_anchor(buffer, start, cx),
-            mb_ref.buffer_point_to_anchor(buffer, end, cx),
-        ) else {
-            return;
-        };
+        let multibuffer = editor.read(cx).buffer().read(cx);
+        let range = anchor_range_for_rows(multibuffer, buffer, &rows, cx)?;
+        // The scrollbar shows only what is left to do, unlike the highlights.
+        let marker = (!change.is_resolved()).then(|| ScrollbarChangeMarker {
+            range: range.clone(),
+            kind: Self::marker_kind_for_change(change),
+        });
+        if rows.is_empty() {
+            return marker;
+        }
         let color = Self::color_fn_for_change(change);
         let opts = RowHighlightOptions {
             autoscroll: false,
@@ -569,24 +578,25 @@ impl MergeEditorView {
         };
         editor.update(cx, |editor, cx| {
             if change.is_resolved() {
-                editor.highlight_rows::<MergeResolvedHighlight>(sa..ea, color, opts, cx);
+                editor.highlight_rows::<MergeResolvedHighlight>(range, color, opts, cx);
             } else {
                 match change.kind {
                     ChangeKind::Conflict => {
-                        editor.highlight_rows::<MergeConflictHighlight>(sa..ea, color, opts, cx);
+                        editor.highlight_rows::<MergeConflictHighlight>(range, color, opts, cx);
                     }
                     ChangeKind::Left => {
-                        editor.highlight_rows::<MergeLeftHighlight>(sa..ea, color, opts, cx);
+                        editor.highlight_rows::<MergeLeftHighlight>(range, color, opts, cx);
                     }
                     ChangeKind::Right => {
-                        editor.highlight_rows::<MergeRightHighlight>(sa..ea, color, opts, cx);
+                        editor.highlight_rows::<MergeRightHighlight>(range, color, opts, cx);
                     }
                     ChangeKind::Both => {
-                        editor.highlight_rows::<MergeBothHighlight>(sa..ea, color, opts, cx);
+                        editor.highlight_rows::<MergeBothHighlight>(range, color, opts, cx);
                     }
                 }
             }
         });
+        marker
     }
 
     fn apply_highlights(&mut self, cx: &mut Context<Self>) {
@@ -611,8 +621,12 @@ impl MergeEditorView {
         let result_ed = self.result_editor.clone();
         let theirs_ed = self.theirs_editor.clone();
 
+        let mut yours_markers = Vec::new();
+        let mut result_markers = Vec::new();
+        let mut theirs_markers = Vec::new();
+
         for change in &changes {
-            Self::highlight_editor_range(
+            let yours_marker = Self::highlight_editor_range(
                 &yours_ed,
                 &yours_buf,
                 &left_text,
@@ -620,15 +634,16 @@ impl MergeEditorView {
                 change,
                 cx,
             );
-            Self::highlight_editor_range(
+            yours_markers.extend(yours_marker.filter(|_| change.changes_side(MergeSide::Left)));
+            result_markers.extend(Self::highlight_editor_range(
                 &result_ed,
                 &result_buf,
                 &result_text,
                 &change.result_range,
                 change,
                 cx,
-            );
-            Self::highlight_editor_range(
+            ));
+            let theirs_marker = Self::highlight_editor_range(
                 &theirs_ed,
                 &theirs_buf,
                 &right_text,
@@ -636,6 +651,17 @@ impl MergeEditorView {
                 change,
                 cx,
             );
+            theirs_markers.extend(theirs_marker.filter(|_| change.changes_side(MergeSide::Right)));
+        }
+
+        for (editor, markers) in [
+            (yours_ed, yours_markers),
+            (result_ed, result_markers),
+            (theirs_ed, theirs_markers),
+        ] {
+            editor.update(cx, |editor, cx| {
+                editor.set_scrollbar_change_markers(markers, cx)
+            });
         }
     }
 
@@ -1166,7 +1192,8 @@ mod tests {
     use super::*;
     use crate::git_ops::conflicted_repo_paths;
     use git::status::{FileStatus, UnmergedStatus, UnmergedStatusCode};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
+    use language::Point;
     use project::{FakeFs, Project};
     use serde_json::json;
     use settings::SettingsStore;
@@ -1360,6 +1387,333 @@ mod tests {
                 Some("Fix the 'parser'")
             ),
             ("Yours (main)".to_string(), "Theirs (0123456)".to_string())
+        );
+    }
+
+    fn lines(rows: std::ops::Range<u32>) -> String {
+        rows.map(|row| format!("line {row}\n")).collect()
+    }
+
+    // Left changes row 100 and inserts 50 rows, right changes row 300 and deletes row 900, both
+    // change row 500 alike, and they conflict on row 700.
+    fn conflicting_texts() -> (String, String, String) {
+        let base = lines(0..1000);
+        let inserted = (0..50)
+            .map(|row| format!("inserted {row}\n"))
+            .collect::<String>();
+        let ours = base
+            .replace("line 100\n", "ours 100\n")
+            .replace("line 500\n", "both 500\n")
+            .replace("line 700\n", "ours 700\n")
+            .replace("line 800\n", &format!("{inserted}line 800\n"));
+        let theirs = base
+            .replace("line 300\n", "theirs 300\n")
+            .replace("line 500\n", "both 500\n")
+            .replace("line 700\n", "theirs 700\n")
+            .replace("line 900\n", "");
+        (ours, base, theirs)
+    }
+
+    async fn open_view(
+        ours: String,
+        base: String,
+        theirs: String,
+        cx: &mut TestAppContext,
+    ) -> (Entity<MergeEditorView>, &mut VisualTestContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", json!({ ".git": {} })).await;
+        let project = Project::test(fs, ["/project".as_ref()], cx).await;
+        cx.run_until_parked();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let repository = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .expect("repository should exist");
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            let workspace_handle = workspace.weak_handle();
+            let view = cx.new(|cx| {
+                MergeEditorView::new_from_blobs(
+                    repository,
+                    RepoPath::new("a.txt").expect("repo path"),
+                    ConflictBlobs {
+                        base: Some(base),
+                        ours: Some(ours),
+                        theirs: Some(theirs),
+                    },
+                    project.clone(),
+                    workspace_handle,
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+            view
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Pane {
+        Yours,
+        Result,
+        Theirs,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Mark {
+        Added,
+        Modified,
+        Conflict,
+    }
+
+    #[track_caller]
+    fn assert_marks(
+        view: &Entity<MergeEditorView>,
+        pane: Pane,
+        expected: &[(Mark, u32)],
+        cx: &mut VisualTestContext,
+    ) {
+        cx.run_until_parked();
+        let quads = view.read_with(cx, |view, cx| {
+            let editor = match pane {
+                Pane::Yours => &view.yours_editor,
+                Pane::Result => &view.result_editor,
+                Pane::Theirs => &view.theirs_editor,
+            };
+            editor.read(cx).scrollbar_marker_quads()
+        });
+        let colors = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            expected
+                .iter()
+                .map(|(mark, _)| {
+                    gpui::Background::from(match mark {
+                        Mark::Added => colors.version_control_added,
+                        Mark::Modified => colors.version_control_modified,
+                        Mark::Conflict => colors.version_control_deleted,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            quads.iter().map(|quad| quad.background).collect::<Vec<_>>(),
+            colors,
+            "{pane:?}"
+        );
+
+        // The height of the scrollbar is unknown here, so compare the spacing of the marks.
+        let (Some(first), Some(last)) = (quads.first(), quads.last()) else {
+            return;
+        };
+        let (Some((_, first_row)), Some((_, last_row))) = (expected.first(), expected.last())
+        else {
+            return;
+        };
+        if first_row == last_row {
+            return;
+        }
+        let pixels_per_row =
+            (last.bounds.origin.y - first.bounds.origin.y).as_f32() / (last_row - first_row) as f32;
+        for (quad, (_, row)) in quads.iter().zip(expected) {
+            let expected_y =
+                first.bounds.origin.y.as_f32() + (row - first_row) as f32 * pixels_per_row;
+            assert!(
+                (quad.bounds.origin.y.as_f32() - expected_y).abs() <= 2.,
+                "{pane:?} row {row}: {:?} instead of {expected_y}",
+                quad.bounds.origin.y
+            );
+        }
+    }
+
+    fn change_index(view: &Entity<MergeEditorView>, row: u32, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| {
+            view.model
+                .changes
+                .iter()
+                .position(|change| {
+                    MergeModel::byte_range_to_rows(&view.model.base_text, &change.result_range)
+                        .start
+                        == row
+                })
+                .expect("change at row")
+        })
+    }
+
+    fn wait_for_result_sync(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(RESULT_SYNC_DEBOUNCE);
+        cx.run_until_parked();
+    }
+
+    use Mark::{Added, Conflict, Modified};
+
+    const YOURS_MARKS: [(Mark, u32); 4] = [
+        (Modified, 100),
+        (Added, 500),
+        (Conflict, 700),
+        (Modified, 800),
+    ];
+    const RESULT_MARKS: [(Mark, u32); 6] = [
+        (Modified, 100),
+        (Added, 300),
+        (Added, 500),
+        (Conflict, 700),
+        (Modified, 800),
+        (Added, 900),
+    ];
+    const THEIRS_MARKS: [(Mark, u32); 4] =
+        [(Added, 300), (Added, 500), (Conflict, 700), (Added, 900)];
+
+    #[gpui::test]
+    async fn test_scrollbars_mark_the_changes_of_each_pane(cx: &mut TestAppContext) {
+        let (ours, base, theirs) = conflicting_texts();
+        let (view, cx) = open_view(ours, base, theirs, cx).await;
+
+        assert_marks(&view, Pane::Yours, &YOURS_MARKS, cx);
+        assert_marks(&view, Pane::Result, &RESULT_MARKS, cx);
+        assert_marks(&view, Pane::Theirs, &THEIRS_MARKS, cx);
+    }
+
+    #[gpui::test]
+    async fn test_scrollbars_have_no_marks_without_changes(cx: &mut TestAppContext) {
+        let text = lines(0..1000);
+        let (view, cx) = open_view(text.clone(), text.clone(), text, cx).await;
+
+        for pane in [Pane::Yours, Pane::Result, Pane::Theirs] {
+            assert_marks(&view, pane, &[], cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_scrollbar_marks_follow_accept_and_ignore(cx: &mut TestAppContext) {
+        let (ours, base, theirs) = conflicting_texts();
+        let (view, cx) = open_view(ours, base, theirs, cx).await;
+        let conflict = change_index(&view, 700, cx);
+        let insertion = change_index(&view, 800, cx);
+
+        view.update(cx, |view, cx| {
+            view.apply_chunk(conflict, MergeSide::Left, cx)
+        });
+        assert_marks(&view, Pane::Result, &RESULT_MARKS, cx);
+
+        view.update(cx, |view, cx| {
+            view.apply_chunk(conflict, MergeSide::Right, cx)
+        });
+        // The accepted conflict is now two rows tall, which moves the marks below it.
+        assert_marks(
+            &view,
+            Pane::Result,
+            &[
+                (Modified, 100),
+                (Added, 300),
+                (Added, 500),
+                (Modified, 801),
+                (Added, 901),
+            ],
+            cx,
+        );
+        assert_marks(
+            &view,
+            Pane::Yours,
+            &[(Modified, 100), (Added, 500), (Modified, 800)],
+            cx,
+        );
+        assert_marks(
+            &view,
+            Pane::Theirs,
+            &[(Added, 300), (Added, 500), (Added, 900)],
+            cx,
+        );
+
+        view.update(cx, |view, cx| {
+            view.ignore_chunk(insertion, MergeSide::Left, cx)
+        });
+        assert_marks(
+            &view,
+            Pane::Result,
+            &[(Modified, 100), (Added, 300), (Added, 500), (Added, 901)],
+            cx,
+        );
+        assert_marks(&view, Pane::Yours, &[(Modified, 100), (Added, 500)], cx);
+
+        view.update(cx, |view, cx| view.apply_non_conflicting(None, cx));
+        for pane in [Pane::Yours, Pane::Result, Pane::Theirs] {
+            assert_marks(&view, pane, &[], cx);
+        }
+
+        view.update(cx, |view, cx| view.revert_resolved(cx));
+        assert_marks(&view, Pane::Yours, &YOURS_MARKS, cx);
+        assert_marks(&view, Pane::Result, &RESULT_MARKS, cx);
+        assert_marks(&view, Pane::Theirs, &THEIRS_MARKS, cx);
+
+        view.update(cx, |view, cx| {
+            view.accept_whole_side(ConflictSide::Ours, cx)
+        });
+        for pane in [Pane::Yours, Pane::Result, Pane::Theirs] {
+            assert_marks(&view, pane, &[], cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_scrollbar_marks_follow_edits_and_undo(cx: &mut TestAppContext) {
+        let (ours, base, theirs) = conflicting_texts();
+        let (view, cx) = open_view(ours, base, theirs, cx).await;
+        let insertion = change_index(&view, 800, cx);
+        let result_editor = view.read_with(cx, |view, _| view.result_editor.clone());
+        let shifted = RESULT_MARKS.map(|(mark, row)| (mark, row + 100));
+
+        result_editor.update_in(cx, |editor, window, cx| {
+            let typed = "typed\n".repeat(100);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::zero()..Point::zero()])
+            });
+            editor.insert(&typed, window, cx);
+        });
+        wait_for_result_sync(cx);
+        assert_marks(&view, Pane::Result, &shifted, cx);
+
+        result_editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&Default::default(), window, cx)
+        });
+        wait_for_result_sync(cx);
+        assert_marks(&view, Pane::Result, &RESULT_MARKS, cx);
+
+        view.update(cx, |view, cx| {
+            view.apply_chunk(insertion, MergeSide::Left, cx)
+        });
+        wait_for_result_sync(cx);
+        assert_marks(
+            &view,
+            Pane::Result,
+            &[
+                (Modified, 100),
+                (Added, 300),
+                (Added, 500),
+                (Conflict, 700),
+                (Added, 950),
+            ],
+            cx,
+        );
+
+        // Undo takes the text back but not the decision, so the insertion stays unmarked.
+        result_editor.update_in(cx, |editor, window, cx| {
+            editor.undo(&Default::default(), window, cx)
+        });
+        wait_for_result_sync(cx);
+        assert_marks(
+            &view,
+            Pane::Result,
+            &[
+                (Modified, 100),
+                (Added, 300),
+                (Added, 500),
+                (Conflict, 700),
+                (Added, 900),
+            ],
+            cx,
         );
     }
 }
