@@ -38,7 +38,9 @@ use futures::{
 use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
-    operation::{CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome},
+    operation::{
+        CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
+    },
     parse_git_remote_url,
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
@@ -9777,7 +9779,11 @@ impl Repository {
         })
     }
 
-    pub fn create_ref(&mut self, ref_name: String, commit: String) -> oneshot::Receiver<Result<()>> {
+    pub fn create_ref(
+        &mut self,
+        ref_name: String,
+        commit: String,
+    ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let this = self.this.clone();
         self.send_job(
@@ -10482,6 +10488,31 @@ impl Repository {
                         environment,
                         ..
                     }) => backend.control_operation(kind, control, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn reword_commit(&mut self, commit: Oid, message: String) -> oneshot::Receiver<Result<()>> {
+        self.send_recorded_job(
+            "reword_commit",
+            "Git edit commit message",
+            Vec::new(),
+            Some(format!("git commit-tree {}", commit.display_short()).into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .reword_commit(commit.to_string(), message, environment)
+                            .await
+                    }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Not supported for remote projects yet")
                     }

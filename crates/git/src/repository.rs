@@ -1260,6 +1260,15 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    fn reword_commit(
+        &self,
+        _commit: String,
+        _message: String,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The branches of remotes, such as `origin/main`, that contain `commit`.
     fn remote_branches_containing(
         &self,
@@ -1610,6 +1619,23 @@ impl GitRepository for RealGitRepository {
                     &commit,
                 )
                 .await
+            })
+            .boxed()
+    }
+
+    fn reword_commit(
+        &self,
+        commit: String,
+        message: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let git_binary = git_binary?.envs(operation::environment(&env));
+                operation::reword_commit(&git_binary, &git_dir, &commit, &message).await
             })
             .boxed()
     }
@@ -4314,7 +4340,7 @@ impl GitBinary {
     }
 
     #[allow(clippy::disallowed_methods)]
-    fn build_command_with_config<S>(
+    pub(crate) fn build_command_with_config<S>(
         &self,
         config: &[(&str, &str)],
         args: &[S],

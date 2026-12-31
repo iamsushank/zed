@@ -28,7 +28,7 @@ use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, SwitchWorktree};
 mod commit_operations;
 
 #[cfg(test)]
-pub(crate) use commit_operations::{NewBranchDialog, ResetDialog};
+pub(crate) use commit_operations::{MessageDialog, NewBranchDialog, ResetDialog};
 
 #[derive(Clone)]
 pub(crate) struct BranchOperations {

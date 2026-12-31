@@ -356,6 +356,16 @@ pub(crate) fn commit_context_menu(
                     .item(run("Revert Commit", CommitOperation::Revert).disabled(is_merge))
                     .item(run("Undo Commit…", CommitOperation::Undo).disabled(!can_undo))
                     .separator()
+                    .item(
+                        operation_entry(
+                            "Edit Commit Message…",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.show_message_dialog(sha, window, cx)
+                            },
+                        )
+                        .icon(IconName::Pencil),
+                    )
                     .item(run("Drop Commit", CommitOperation::Drop).disabled(is_merge))
                     .item(operation_entry(
                         "Push All up to Here…",

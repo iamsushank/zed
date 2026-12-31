@@ -2,7 +2,7 @@
 
 use crate::{
     CreateTagModal,
-    branch_operations::{NewBranchDialog, ResetDialog},
+    branch_operations::{MessageDialog, NewBranchDialog, ResetDialog},
     git_graph::GitGraph,
     shelf_tests::{Fixture, click, git, open_prepared, wait_until},
 };
@@ -519,4 +519,70 @@ async fn the_log_goes_to_the_parent_and_the_child(cx: &mut TestAppContext) {
             .is_some_and(|text| text.trim() == "two")
     })
     .await;
+}
+
+async fn change_message(log: &Log, commit: Oid, message: &str, cx: &mut VisualTestContext) {
+    log.choose(commit, "Edit Commit Message…", cx);
+    let dialog = log.fixture.modal::<MessageDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.message_editor.update(cx, |editor, cx| {
+            assert!(!editor.text(cx).is_empty());
+            editor.set_text(message, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    click("dialog-button-edit-message", cx);
+}
+
+#[gpui::test]
+async fn the_message_of_a_commit_is_changed(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(
+        |root| {
+            three_files(root);
+            git(root, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+            commit(root, "side", "side\n", "side");
+            git(root, &["checkout", "-q", "main"]);
+            git(root, &["merge", "-q", "--no-edit", "side"]);
+            std::fs::write(root.join("one"), "staged\n").unwrap();
+            git(root, &["add", "one"]);
+            std::fs::write(root.join("two"), "changed\n").unwrap();
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let root = log.root().to_path_buf();
+    let status = git(&root, &["status", "--porcelain"]);
+    let tree = log.id("HEAD^{tree}");
+    let parents = |revision: &str| {
+        git(&root, &["log", "-1", "--format=%P", revision])
+            .split_whitespace()
+            .count()
+    };
+    let author = |revision: &str| git(&root, &["log", "-1", "--format=%an %ae %ad", revision]);
+    let two = log.id("HEAD~1^");
+    let author_before = author(&two.to_string());
+    let side = log.id("side");
+
+    change_message(&log, two, "second\n\nWith a body", cx).await;
+    log.fixture.wait_for_message("Commit message of", cx).await;
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%B", "HEAD~1^"]).trim(),
+        "second\n\nWith a body"
+    );
+    assert_eq!(author("HEAD~1^"), author_before);
+    assert_eq!(parents("HEAD"), 2);
+    assert_eq!(log.id("HEAD^2"), side);
+    assert_eq!(log.id("HEAD^{tree}"), tree);
+    assert_eq!(git(&root, &["status", "--porcelain"]), status);
+    assert_eq!(git(&root, &["branch", "--show-current"]).trim(), "main");
+    log.settle(cx).await;
+
+    change_message(&log, log.id("HEAD"), "the merge", cx).await;
+    wait_until("the message of the merge", cx, |_| {
+        git(&root, &["log", "-1", "--format=%s"]).trim() == "the merge"
+    })
+    .await;
+    assert_eq!(parents("HEAD"), 2);
+    assert_eq!(git(&root, &["status", "--porcelain"]), status);
 }

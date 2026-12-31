@@ -1,9 +1,11 @@
 use crate::repository::{GitBinary, LITERAL_PATHSPECS};
 use crate::{REBASE_APPLY_DIR, REBASE_MERGE_DIR, REFTABLE_DIR, SEQUENCER_DIR};
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use collections::{HashMap, HashSet};
+use futures::AsyncWriteExt as _;
 use gpui::SharedString;
 use std::path::Path;
+use util::command::Stdio;
 
 /// A command of Git that can stop half-way and wait for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,6 +446,161 @@ async fn drop_commit(git: &GitBinary, git_dir: &Path, commit: &str) -> Result<Op
         }
     }
     outcome(git, git_dir, OperationKind::Rebase, result, 0).await
+}
+
+/// A commit as Git stores it.
+struct CommitObject {
+    headers: String,
+    message: Vec<u8>,
+}
+
+impl CommitObject {
+    async fn read(git: &GitBinary, id: &str) -> Result<Self> {
+        // The message may be in another encoding than UTF-8.
+        let output = git
+            .build_command(&["cat-file", "commit", id])
+            .output()
+            .await?;
+        let end = output
+            .stdout
+            .windows(2)
+            .position(|bytes| bytes == b"\n\n")
+            .filter(|_| output.status.success());
+        let Some((headers, message)) = end.and_then(|end| output.stdout.split_at_checked(end))
+        else {
+            bail!("git cat-file: cannot read commit {id}");
+        };
+        Ok(Self {
+            headers: String::from_utf8_lossy(headers).into_owned(),
+            message: message.get(2..).unwrap_or_default().to_vec(),
+        })
+    }
+
+    fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers
+            .lines()
+            .filter_map(move |line| line.strip_prefix(name)?.strip_prefix(' '))
+    }
+
+    fn value<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        self.values(name).next()
+    }
+
+    /// Stores the commit with other parents, and returns its id.
+    async fn write(&self, git: &GitBinary, parents: &[String]) -> Result<String> {
+        let (Some(tree), Some(author)) = (self.value("tree"), self.value("author")) else {
+            bail!("git cat-file: the commit has no tree or no author");
+        };
+        let (name, rest) = author.split_once(" <").unwrap_or((author, ""));
+        let (email, date) = rest.split_once("> ").unwrap_or((rest, ""));
+        let encoding = self.value("encoding").unwrap_or("UTF-8");
+        let mut command = git.build_command_with_config(
+            &[("i18n.commitEncoding", encoding)],
+            &["commit-tree", tree],
+        );
+        for parent in parents {
+            command.args(["-p", parent]);
+        }
+        let mut process = command
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_AUTHOR_DATE", date)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = process
+            .stdin
+            .take()
+            .context("git commit-tree process has no stdin")?;
+        stdin.write_all(&self.message).await?;
+        drop(stdin);
+        let output = process.output().await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "git commit-tree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_string())
+    }
+}
+
+/// Changes the message of a commit of the current branch. The commits after it are stored again
+/// with their files unchanged, so neither the index nor the files on disk are touched.
+pub(crate) async fn reword_commit(
+    git: &GitBinary,
+    git_dir: &Path,
+    commit: &str,
+    message: &str,
+) -> Result<()> {
+    if let Some(current) = operation_in_progress(git, git_dir).await {
+        bail!(Refusal(format!(
+            "Finish or abort the current git {} first",
+            current.kind.command()
+        )));
+    }
+    let message = message.trim();
+    if message.is_empty() {
+        bail!(Refusal("The commit message is empty".into()));
+    }
+    let head = git.run(&["rev-parse", "HEAD"]).await?;
+    if !is_contained(git, commit, &head).await? {
+        bail!(Refusal("The commit is not in the current branch".into()));
+    }
+    // Fails on a detached HEAD, which is moved itself then.
+    let reference = git
+        .run(&["symbolic-ref", "--quiet", "HEAD"])
+        .await
+        .unwrap_or_else(|_| "HEAD".to_string());
+    let later = git
+        .run(&[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--ancestry-path",
+            &format!("{commit}..{head}"),
+        ])
+        .await?;
+
+    let mut replacements = HashMap::default();
+    for id in std::iter::once(commit).chain(later.lines()) {
+        let mut object = CommitObject::read(git, id).await?;
+        if id == commit {
+            object.message = format!("{message}\n").into_bytes();
+            object.headers = object
+                .headers
+                .lines()
+                .filter(|line| !line.starts_with("encoding "))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let parents = object
+            .values("parent")
+            .map(|parent| {
+                replacements
+                    .get(parent)
+                    .cloned()
+                    .unwrap_or_else(|| parent.to_string())
+            })
+            .collect::<Vec<_>>();
+        let replacement = object.write(git, &parents).await?;
+        replacements.insert(id.to_string(), replacement);
+    }
+    let Some(new_head) = replacements.get(&head) else {
+        bail!("the last commit of the branch was not rewritten");
+    };
+    // The old value makes Git refuse if the branch has moved in the meantime.
+    git.run(&[
+        "update-ref",
+        "--no-deref",
+        "-m",
+        &format!("reword: {}", message.lines().next().unwrap_or_default()),
+        &reference,
+        new_head,
+        &head,
+    ])
+    .await?;
+    Ok(())
 }
 
 /// Git runs its editor with a POSIX shell, on Windows too.

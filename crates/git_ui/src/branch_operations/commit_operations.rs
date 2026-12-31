@@ -155,18 +155,32 @@ impl BranchOperations {
         name: &str,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        let (title, button, gerund) = match operation {
+        let (title, button, action, warning) = match operation {
             CommitOperation::CherryPick | CommitOperation::Revert => return Ok(true),
-            CommitOperation::Undo => ("Undo Commit", "Undo Commit", "Undoing"),
-            CommitOperation::Drop => ("Drop Commit", "Drop", "Dropping"),
+            CommitOperation::Undo => ("Undo Commit", "Undo Commit", "Undoing it", None),
+            CommitOperation::Drop => (
+                "Drop Commit",
+                "Drop",
+                "Dropping it",
+                Some(format!(
+                    "Drop commit {name} from the current branch? Its changes are removed."
+                )),
+            ),
         };
-        let mut warnings = Vec::new();
-        if operation == CommitOperation::Drop {
-            warnings.push(format!(
-                "Drop commit {name} from the current branch? Its changes are removed."
-            ));
-        }
+        self.confirm_rewriting_history(title, button, action, warning, commit, cx)
+            .await
+    }
 
+    async fn confirm_rewriting_history(
+        &self,
+        title: &str,
+        button: &str,
+        action: &str,
+        warning: Option<String>,
+        commit: Oid,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let mut warnings = Vec::from_iter(warning);
         let pushed_to = self
             .repository
             .update(cx, |repository, _| {
@@ -185,7 +199,7 @@ impl BranchOperations {
                 )));
             }
             warnings.push(format!(
-                "The commit is already pushed to {}. {gerund} it rewrites published history; \
+                "The commit is already pushed to {}. {action} rewrites published history; \
                  pushing afterwards needs a force push.",
                 pushed_to.join(", ")
             ));
@@ -209,6 +223,47 @@ impl BranchOperations {
                 }
             });
         })
+    }
+
+    pub fn show_message_dialog(&self, commit: Oid, window: &mut Window, cx: &mut App) {
+        self.run(
+            "commit-tree",
+            async move |this, cx| {
+                let title = "Edit Commit Message";
+                if !this
+                    .confirm_rewriting_history(title, "Continue", title, None, commit, cx)
+                    .await?
+                {
+                    return Ok(());
+                }
+                let details = this.commit_details(commit, cx).await?;
+                let operations = this.clone();
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        MessageDialog::new(operations, commit, details, window, cx)
+                    });
+                })
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn reword(&self, commit: Oid, message: String, window: &mut Window, cx: &mut App) {
+        let short = commit.display_short();
+        self.run(
+            format!("commit-tree {short}"),
+            async move |this, cx| {
+                this.repository
+                    .update(cx, |repository, _| {
+                        repository.reword_commit(commit, message)
+                    })
+                    .await??;
+                this.show_message(format!("Commit message of {short} changed"), cx)
+            },
+            window,
+            cx,
+        );
     }
 
     pub fn copy_message(&self, commit: Oid, window: &mut Window, cx: &mut App) {
@@ -721,6 +776,107 @@ impl Render for NewBranchDialog {
                         "Create",
                         !name.is_empty() && !is_taken,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                        cx,
+                    )),
+            )
+    }
+}
+
+pub(crate) struct MessageDialog {
+    operations: BranchOperations,
+    commit: Oid,
+    label: SharedString,
+    initial_message: SharedString,
+    pub(crate) message_editor: gpui::Entity<Editor>,
+    _subscription: Subscription,
+}
+
+impl MessageDialog {
+    fn new(
+        operations: BranchOperations,
+        commit: Oid,
+        details: CommitDetails,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial_message = details.message;
+        let message_editor = cx.new(|cx| {
+            let mut editor = Editor::auto_height(8, 20, window, cx);
+            editor.set_text(initial_message.trim(), window, cx);
+            editor.move_to_beginning(&Default::default(), window, cx);
+            editor
+        });
+        let subscription = cx.subscribe(&message_editor, |_, _, event, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                cx.notify();
+            }
+        });
+        Self {
+            operations,
+            commit,
+            label: format!(
+                "Edit message for commit {} by {}",
+                commit.display_short(),
+                details.author_name
+            )
+            .into(),
+            initial_message,
+            message_editor,
+            _subscription: subscription,
+        }
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn confirm(&mut self, _: &git::Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.message_editor.read(cx).text(cx);
+        if message.trim().is_empty() {
+            return;
+        }
+        if message.trim() != self.initial_message.trim() {
+            self.operations.reword(self.commit, message, window, cx);
+        }
+        cx.emit(DismissEvent);
+    }
+}
+
+impl EventEmitter<DismissEvent> for MessageDialog {}
+impl ModalView for MessageDialog {}
+
+impl Focusable for MessageDialog {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.message_editor.focus_handle(cx)
+    }
+}
+
+impl Render for MessageDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_empty = self.message_editor.read(cx).text(cx).trim().is_empty();
+        dialog_frame("Edit Commit Message", false, cx)
+            // Has the keys of the editor for a commit message.
+            .key_context("GitCommit")
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .child(
+                Label::new(self.label.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(h_flex().child(text_field(&self.message_editor, cx)))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("cancel", "Cancel").on_click(
+                        cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
+                    ))
+                    .child(confirm_button(
+                        "edit-message",
+                        "OK",
+                        !is_empty,
+                        cx.listener(|this, _, window, cx| this.confirm(&git::Commit, window, cx)),
                         cx,
                     )),
             )
