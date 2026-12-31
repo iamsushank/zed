@@ -7897,6 +7897,8 @@ impl GitPanel {
         let is_branch_mode = self.is_branch_mode();
         let tree_view = GitPanelSettings::get_global(cx).tree_view;
         let focus_handle = self.list_focus_handle.clone();
+        let shelve_focus_handle = focus_handle.clone();
+        let shelve_disabled_reason = self.shelve_disabled_reason(cx);
 
         let view_diff_button = IconButton::new("diff-button", IconName::Diff)
             .icon_size(IconSize::Small)
@@ -7954,7 +7956,26 @@ impl GitPanel {
                                     })),
                             )
                             .child(
-                                IconButton::new("update-project", IconName::Download)
+                                IconButton::new("shelve-silently", IconName::Download)
+                                    .icon_size(IconSize::Small)
+                                    .disabled(shelve_disabled_reason.is_some())
+                                    .tooltip(move |_window, cx| match shelve_disabled_reason {
+                                        Some(reason) => {
+                                            Tooltip::with_meta("Shelve Silently", None, reason, cx)
+                                        }
+                                        None => Tooltip::for_action_in(
+                                            "Shelve Silently",
+                                            &ShelveSilently,
+                                            &shelve_focus_handle,
+                                            cx,
+                                        ),
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.shelve_silently(&ShelveSilently, window, cx);
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("update-project", IconName::ArrowDownLeft)
                                     .icon_size(IconSize::Small)
                                     .tooltip(Tooltip::text("Update Project"))
                                     .on_click(cx.listener(|this, _, window, cx| {

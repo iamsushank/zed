@@ -684,7 +684,7 @@ impl BranchAction {
 
     fn icon(self) -> IconName {
         match self {
-            BranchAction::UpdateProject => IconName::Download,
+            BranchAction::UpdateProject => IconName::ArrowDownLeft,
             BranchAction::Commit => IconName::GitCommit,
             BranchAction::Push => IconName::ArrowUp,
             BranchAction::IncomingAndOutgoing => IconName::GitGraph,
@@ -735,7 +735,7 @@ impl BranchMenuItem {
             BranchMenuItem::CompareWithCurrent => IconName::DiffSplit,
             BranchMenuItem::DiffWithWorkingTree => IconName::Diff,
             BranchMenuItem::MergeIntoCurrent => IconName::GitMergeConflict,
-            BranchMenuItem::Update => IconName::Download,
+            BranchMenuItem::Update => IconName::ArrowDownLeft,
             BranchMenuItem::Push => IconName::ArrowUp,
             BranchMenuItem::Rename => IconName::Pencil,
             BranchMenuItem::Delete => IconName::Trash,
@@ -2281,7 +2281,7 @@ impl PickerDelegate for BranchListDelegate {
                                 h_flex()
                                     .gap_0p5()
                                     .child(
-                                        IconButton::new("branch-fetch", IconName::ArrowDownLeft)
+                                        IconButton::new("branch-fetch", IconName::GitFetch)
                                             .icon_size(IconSize::Small)
                                             .tooltip(Tooltip::text("Fetch"))
                                             .on_click(cx.listener(|_, _, window, cx| {

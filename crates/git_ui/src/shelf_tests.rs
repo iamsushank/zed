@@ -494,6 +494,34 @@ async fn the_commit_list_shelves_its_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_toolbar_button_shelves_the_selection(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until("the list of changes", cx, |cx| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.select_file("b.txt", window, cx)
+        })
+    })
+    .await;
+    let bounds = cx
+        .debug_bounds("ICON-Download")
+        .expect("the Shelve Silently button");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    fixture.wait_for_message("Shelved 1 file", cx).await;
+    assert_eq!(
+        fixture.shelved(cx),
+        [("Uncommitted changes".to_string(), vec!["b.txt".to_string()])]
+    );
+    assert_eq!(fixture.read("a.txt"), "two\n");
+    assert_eq!(fixture.read("b.txt"), "one\n");
+}
+
+#[gpui::test]
 async fn the_tab_lists_and_unshelves(cx: &mut TestAppContext) {
     let (fixture, mut cx) = open(
         &[("src/ui/a.txt", "one\n"), ("src/ui/b.txt", "one\n")],
