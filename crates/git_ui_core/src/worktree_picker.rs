@@ -34,8 +34,8 @@ use util::{
     paths::{PathExt, PathStyle},
 };
 use workspace::{
-    ModalView, MultiWorkspace, MultiWorkspaceEvent, OpenMode, RemovalIntent, Workspace,
-    dock::DockPosition, notifications::DetachAndPromptErr,
+    ModalView, MultiWorkspace, MultiWorkspaceEvent, OpenMode, OpenOptions, RemovalIntent,
+    Workspace, WorkspaceMatching, dock::DockPosition, notifications::DetachAndPromptErr,
 };
 
 use crate::notifications::show_error_toast;
@@ -2734,9 +2734,45 @@ pub fn open_worktree_paths_in_new_window(
         })
         .detach_and_log_err(cx);
     } else {
-        workspace
-            .open_workspace_for_paths(OpenMode::NewWindow, paths, window, cx)
-            .detach_and_log_err(cx);
+        let requesting_window = window.window_handle().downcast::<MultiWorkspace>();
+        let app_state = workspace.app_state().clone();
+        cx.spawn(async move |_, cx| {
+            // Opening a project that is already open brings it forward. In this window that would
+            // replace the current project instead of opening a new window.
+            let is_open_in_this_window = requesting_window
+                .map(|window| {
+                    window.read_with(cx, |multi_workspace, cx| {
+                        multi_workspace.workspaces().any(|workspace| {
+                            let roots = workspace.read(cx).root_paths(cx);
+                            roots.len() == paths.len()
+                                && roots
+                                    .iter()
+                                    .all(|root| paths.iter().any(|path| path == root.as_ref()))
+                        })
+                    })
+                })
+                .transpose()?
+                .unwrap_or(false);
+            cx.update(|cx| {
+                workspace::open_paths(
+                    &paths,
+                    app_state,
+                    OpenOptions {
+                        requesting_window,
+                        open_mode: OpenMode::NewWindow,
+                        workspace_matching: if is_open_in_this_window {
+                            WorkspaceMatching::None
+                        } else {
+                            WorkspaceMatching::default()
+                        },
+                        ..OpenOptions::default()
+                    },
+                    cx,
+                )
+            })
+            .await
+        })
+        .detach_and_log_err(cx);
     }
 }
 
