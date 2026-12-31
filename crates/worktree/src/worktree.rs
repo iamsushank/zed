@@ -5164,6 +5164,8 @@ impl BackgroundScanner {
             SEQUENCER_DIR,
         ];
 
+        let operation_dirs_in_dot_git = [REBASE_MERGE_DIR, REBASE_APPLY_DIR, SEQUENCER_DIR];
+
         let mut dot_git_abs_paths = Vec::new();
         let mut work_dirs_needing_exclude_update = Vec::new();
 
@@ -5203,6 +5205,14 @@ impl BackgroundScanner {
                 }
 
                 if let Some((dot_git_abs_path, path_in_git_dir)) = dot_git_paths {
+                    // A rebase can end by removing nothing but its directory.
+                    let is_operation_boundary = operation_dirs_in_dot_git
+                        .iter()
+                        .any(|directory| path_in_git_dir == Path::new(directory))
+                        && matches!(
+                            event.kind,
+                            Some(PathEventKind::Created | PathEventKind::Removed)
+                        );
                     let is_ignored = skipped_file_names_in_dot_git.iter().any(|skipped| {
                         path_in_git_dir
                             .file_name()
@@ -5213,14 +5223,15 @@ impl BackgroundScanner {
                             && path_in_git_dir != Path::new(REPO_EXCLUDE))
                         || (skipped_dirs_in_dot_git.iter().any(|skipped_git_subdir| {
                             path_in_git_dir.starts_with(skipped_git_subdir)
-                        }) && !delta_source_input_changed(
-                            snapshot,
-                            &dot_git_abs_path,
-                            &path_in_git_dir,
-                            self.fs.as_ref(),
-                            self.watcher.as_ref(),
-                        )
-                        .await)
+                        }) && !is_operation_boundary
+                            && !delta_source_input_changed(
+                                snapshot,
+                                &dot_git_abs_path,
+                                &path_in_git_dir,
+                                self.fs.as_ref(),
+                                self.watcher.as_ref(),
+                            )
+                            .await)
                         || path_in_git_dir.extension().is_some_and(|ext| ext == "lock")
                         || (path_in_git_dir.components().count() == 1
                             && path_in_git_dir
@@ -8157,8 +8168,8 @@ mod tests {
         NullWatcher, RemovedEntries, STREAM_BLOCK_BYTES, ScanRequest, ScanState,
         UpdateIgnoreStatusJob, Worktree, alternate_source_common_dir,
         discover_delta_source_common_dir, discover_root_repo_common_dir,
-        entries_by_inode_for_snapshot, is_dot_git,
-        source_common_dir_after_failed_discovery, stream_utf8_into_rope, watch_delta_source_inputs,
+        entries_by_inode_for_snapshot, is_dot_git, source_common_dir_after_failed_discovery,
+        stream_utf8_into_rope, watch_delta_source_inputs,
     };
     use collections::{HashMap, HashSet};
     use fs::{FakeFs, Fs, RemoveOptions, RenameOptions};

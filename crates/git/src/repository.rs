@@ -1,4 +1,7 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::operation::{
+    self, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
+};
 use crate::stash::GitStash;
 use crate::status::{
     DiffTreeType, FileStatus, GitStatus, StatusCode, TrackedStatus, TreeDiff, TreeDiffStatus,
@@ -1172,6 +1175,25 @@ pub trait GitRepository: Send + Sync {
 
     fn repair_worktrees(&self) -> BoxFuture<'_, Result<()>>;
 
+    /// The merge, rebase, … that has stopped half-way.
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<OperationInProgress>> {
+        async { None }.boxed()
+    }
+
+    fn control_operation(
+        &self,
+        _kind: OperationKind,
+        _control: OperationControl,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        async { bail!("Stopped operations are not supported by this repository") }.boxed()
+    }
+
+    /// The files with changes of the user that skipping or aborting would throw away.
+    fn changes_lost_by_reset(&self, _kind: OperationKind) -> BoxFuture<'_, Result<Vec<String>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
     fn set_trusted(&self, trusted: bool);
     fn is_trusted(&self) -> bool;
 
@@ -1247,7 +1269,7 @@ impl RefEdit {
 
 /// Without this Git expands `*`, `?` and `[…]` in the names of files, so that a command also
 /// acts on other files.
-const LITERAL_PATHSPECS: &str = "GIT_LITERAL_PATHSPECS";
+pub(crate) const LITERAL_PATHSPECS: &str = "GIT_LITERAL_PATHSPECS";
 
 impl RealGitRepository {
     pub fn new(
@@ -1446,6 +1468,40 @@ fn parse_remote_urls(stdout: &str) -> HashMap<String, String> {
 }
 
 impl GitRepository for RealGitRepository {
+    fn operation_in_progress(&self) -> BoxFuture<'_, Option<OperationInProgress>> {
+        let git_binary = self.git_binary();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move { operation::operation_in_progress(&git_binary, &git_dir).await })
+            .boxed()
+    }
+
+    fn control_operation(
+        &self,
+        kind: OperationKind,
+        control: OperationControl,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                let git_binary = git_binary?.envs(operation::environment(&env));
+                operation::control_operation(&git_binary, &git_dir, kind, control).await
+            })
+            .boxed()
+    }
+
+    fn changes_lost_by_reset(&self, kind: OperationKind) -> BoxFuture<'_, Result<Vec<String>>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(
+                async move { operation::changes_lost_by_reset(&git_binary?, &git_dir, kind).await },
+            )
+            .boxed()
+    }
+
     fn path(&self) -> PathBuf {
         self.git_dir.clone()
     }

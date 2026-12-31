@@ -1,4 +1,5 @@
 mod branch_mode;
+mod stopped_operation;
 
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
@@ -37,6 +38,7 @@ use editor::{EditorStyle, RewrapOptions};
 use file_icons::FileIcons;
 use futures::StreamExt as _;
 use git::Oid;
+use git::operation::OperationKind;
 use git::repository::{
     Branch, CommitData, CommitDetails, CommitOptions, CommitSummary, DiffType, FetchOptions,
     GitAccess, GitCommitTemplate, GitCommitter, InitialGraphCommitData, LogOrder, LogSource,
@@ -432,13 +434,13 @@ fn git_panel_context_menu(
                 context_menu.isolate_submenu_key_context()
             })
             .context(focus_handle.clone())
-            .action_disabled_when(!has_unstaged_changes, "Stage All", StageAll.boxed_clone())
-            .action_disabled_when(!has_staged_changes, "Unstage All", UnstageAll.boxed_clone())
             .action_disabled_when(
                 !has_staged_tracked_changes,
-                "Restore All Changes",
+                "Rollback…",
                 RestoreTrackedFiles.boxed_clone(),
             )
+            .action_disabled_when(!has_unstaged_changes, "Stage All", StageAll.boxed_clone())
+            .action_disabled_when(!has_staged_changes, "Unstage All", UnstageAll.boxed_clone())
             .separator()
             .action_disabled_when(
                 !(has_new_changes || has_tracked_changes),
@@ -479,11 +481,6 @@ fn git_panel_context_menu(
                     .action("Copy Relative Path", CopyRelativePath.boxed_clone())
             })
             .separator()
-            .action_disabled_when(
-                !has_staged_tracked_changes,
-                "Discard Tracked Changes",
-                RestoreTrackedFiles.boxed_clone(),
-            )
             .action_disabled_when(
                 !has_untracked_files,
                 "Trash Untracked Files",
@@ -648,6 +645,8 @@ pub(crate) enum RemoteOperationKind {
     Fetch,
     Pull,
     Push,
+    /// Continue, Skip or Abort of a merge, rebase, … that has stopped half-way.
+    StoppedOperation,
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -5281,7 +5280,7 @@ impl GitPanel {
                 .map(|status_entry| status_entry.repo_path.clone())
                 .collect::<Vec<_>>();
 
-            if changed_files.is_empty() && !options.amend {
+            if changed_files.is_empty() && !options.amend && !self.is_merging(cx) {
                 error_spawn(self.nothing_to_commit_reason(), window, cx);
                 return;
             }
@@ -5911,17 +5910,19 @@ impl GitPanel {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Option<FetchOptions>> {
+    ) -> Task<anyhow::Result<Option<FetchOptions>>> {
         let repo = self.active_repository.clone();
         let workspace = self.workspace.clone();
 
         cx.spawn_in(window, async move |_, cx| {
-            let repo = repo?;
+            let repo = repo.context("No active repository")?;
             let remotes = repo
                 .update(cx, |repo, _| repo.get_remotes(None, false))
-                .await
-                .ok()?
-                .log_err()?;
+                .await??;
+            anyhow::ensure!(
+                !remotes.is_empty(),
+                "No remote available to fetch from. Add a remote first."
+            );
 
             let mut remotes: Vec<_> = remotes.into_iter().map(FetchOptions::Remote).collect();
             if remotes.len() > 1 {
@@ -5936,10 +5937,9 @@ impl GitPanel {
                         window,
                         cx,
                     )
-                })
-                .ok()?
-                .await?;
-            remotes.get(selection).cloned()
+                })?
+                .await;
+            Ok(selection.and_then(|selection| remotes.get(selection).cloned()))
         })
     }
 
@@ -5949,23 +5949,16 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-
-        let Some(repo) = self.active_repository.clone() else {
+        let Some(repo) = self.begin_remote_operation(RemoteOperationKind::Fetch, cx) else {
             return;
         };
-        if !self.start_remote_operation(RemoteOperationKind::Fetch, cx) {
-            return;
-        }
 
         telemetry::event!("Git Fetched");
         let askpass = self.askpass_delegate("git fetch", window, cx);
         let this = cx.weak_entity();
 
         let fetch_options = if is_fetch_all {
-            Task::ready(Some(FetchOptions::All))
+            Task::ready(Ok(Some(FetchOptions::All)))
         } else {
             self.get_fetch_options(window, cx)
         };
@@ -5976,8 +5969,14 @@ impl GitPanel {
                     this.clear_remote_operation(cx);
                 });
 
-                let Some(fetch_options) = fetch_options.await else {
-                    return Ok(());
+                let fetch_options = match fetch_options.await {
+                    Ok(Some(fetch_options)) => fetch_options,
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        log::error!("Failed to choose what to fetch: {error:?}");
+                        this.update(cx, |this, cx| this.show_error_toast("fetch", error, cx))?;
+                        return Ok(());
+                    }
                 };
                 let fetch = repo.update(cx, |repo, cx| {
                     repo.fetch(fetch_options.clone(), Some(askpass), cx)
@@ -6101,18 +6100,10 @@ impl GitPanel {
     }
 
     pub(crate) fn pull(&mut self, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-        let Some(repo) = self.active_repository.clone() else {
+        let Some((repo, branch)) = self.begin_branch_operation(RemoteOperationKind::Pull, cx)
+        else {
             return;
         };
-        let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
-        };
-        if !self.start_remote_operation(RemoteOperationKind::Pull, cx) {
-            return;
-        }
 
         telemetry::event!("Git Pulled");
         let remote = self.get_remote(false, false, window, cx);
@@ -6171,18 +6162,10 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_push_and_pull(cx) {
-            return;
-        }
-        let Some(repo) = self.active_repository.clone() else {
+        let Some((repo, branch)) = self.begin_branch_operation(RemoteOperationKind::Push, cx)
+        else {
             return;
         };
-        let Some(branch) = repo.read(cx).branch.clone() else {
-            return;
-        };
-        if !self.start_remote_operation(RemoteOperationKind::Push, cx) {
-            return;
-        }
 
         telemetry::event!("Git Pushed");
 
@@ -6208,14 +6191,6 @@ impl GitPanel {
             let remote = match remote.await {
                 Ok(Some(remote)) => remote,
                 Ok(None) => {
-                    this.update(cx, |this, cx| {
-                        this.show_error_toast(
-                            "push",
-                            anyhow::anyhow!("No remote available to push to. Add a remote to be able to publish changes."),
-                            cx,
-                        )
-                    })
-                    .ok();
                     return Ok(());
                 }
                 Err(e) => {
@@ -6398,6 +6373,53 @@ impl GitPanel {
         !self.project.read(cx).is_via_collab()
     }
 
+    /// Says why the operation cannot run now.
+    fn begin_remote_operation(
+        &mut self,
+        kind: RemoteOperationKind,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Repository>> {
+        if !self.can_push_and_pull(cx) {
+            self.show_notice("Not available in a shared project", cx);
+            return None;
+        }
+        let Some(repository) = self.active_repository.clone() else {
+            self.show_notice("The project has no Git repository", cx);
+            return None;
+        };
+        if !self.start_remote_operation(kind, cx) {
+            self.show_notice("Another remote operation is in progress", cx);
+            return None;
+        }
+        Some(repository)
+    }
+
+    /// Like [`Self::begin_remote_operation`] for an operation on the current branch.
+    fn begin_branch_operation(
+        &mut self,
+        kind: RemoteOperationKind,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Repository>, Branch)> {
+        let repository = self.begin_remote_operation(kind, cx)?;
+        let branch = repository.read(cx).branch.clone();
+        if branch.is_none() {
+            self.clear_remote_operation(cx);
+            let action = match kind {
+                RemoteOperationKind::Push => "Push",
+                _ => "Update",
+            };
+            let reason = if repository.read(cx).operation.is_some() {
+                "Finish or abort the rebase first"
+            } else if repository.read(cx).head_commit.is_none() {
+                "The branch has no commits yet"
+            } else {
+                "HEAD is detached. Check out a branch first"
+            };
+            self.show_notice(format!("{action} failed: {reason}"), cx);
+        }
+        Some((repository, branch?))
+    }
+
     fn start_remote_operation(
         &mut self,
         kind: RemoteOperationKind,
@@ -6476,6 +6498,14 @@ impl GitPanel {
                 })?
                 .await??;
 
+            anyhow::ensure!(
+                !current_remotes.is_empty(),
+                if is_push {
+                    "No remote available to push to. Add a remote to be able to publish changes."
+                } else {
+                    "No remote available to pull from. Add a remote first."
+                }
+            );
             let current_remotes: Vec<_> = current_remotes
                 .into_iter()
                 .map(|remotes| remotes.name)
@@ -6483,7 +6513,11 @@ impl GitPanel {
             let selection = cx
                 .update(|window, cx| {
                     picker_prompt::prompt(
-                        "Pick which remote to push to",
+                        if is_push {
+                            "Pick which remote to push to"
+                        } else {
+                            "Pick which remote to pull from"
+                        },
                         current_remotes.clone(),
                         workspace,
                         window,
@@ -8372,6 +8406,7 @@ impl GitPanel {
         } else if !self.has_staged_changes()
             && !self.commits_unstaged_changes()
             && !self.amend_pending
+            && !self.is_merging(cx)
         {
             Some(self.nothing_to_commit_reason())
         } else if self.pending_commit.is_some() {
@@ -8381,6 +8416,17 @@ impl GitPanel {
         } else {
             None
         }
+    }
+
+    /// A merge is concluded by a commit, even if it leaves nothing to commit.
+    fn is_merging(&self, cx: &App) -> bool {
+        self.active_repository.as_ref().is_some_and(|repository| {
+            repository
+                .read(cx)
+                .operation
+                .as_ref()
+                .is_some_and(|operation| operation.kind == OperationKind::Merge)
+        })
     }
 
     pub fn commit_button_title(&self) -> &'static str {
@@ -11827,6 +11873,7 @@ impl Render for GitPanel {
                                 .min_h_0()
                                 .h_full()
                                 .children(self.render_changes_header(window, cx))
+                                .children(self.render_operation_banner(cx))
                                 .when(!self.commit_editor_layout.is_expanded(), |this| {
                                     this.map(|this| {
                                         if let Some(repo) = self.active_repository.clone()
@@ -17976,7 +18023,7 @@ mod tests {
             .borrow()
             .clone()
             .expect("remote menu should be created");
-        assert_menu_keyboard_navigation(&panel, &menu, 0, 4, cx);
+        assert_menu_keyboard_navigation(&panel, &menu, 1, 4, cx);
         cx.dispatch_action(menu::Cancel);
         draw_panel_frames(cx);
         panel.update_in(cx, |panel, window, _| {
@@ -18188,7 +18235,7 @@ mod tests {
             .clone()
             .expect("changes mode menu should be created");
 
-        assert_menu_keyboard_navigation(&panel, &menu, 0, 4, cx);
+        assert_menu_keyboard_navigation(&panel, &menu, 1, 4, cx);
         cx.dispatch_action(menu::Cancel);
         draw_panel_frames(cx);
         panel.update_in(cx, |panel, window, _| {
@@ -18401,7 +18448,7 @@ mod tests {
             );
             menu
         });
-        assert_menu_keyboard_navigation(&panel, &menu, 0, 4, cx);
+        assert_menu_keyboard_navigation(&panel, &menu, 1, 4, cx);
 
         cx.simulate_keystrokes("shift-x");
         cx.executor()
@@ -18498,6 +18545,7 @@ mod tests {
         });
         draw_panel_frames(cx);
         cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(menu::SelectNext);
         cx.dispatch_action(menu::Confirm);
         cx.run_until_parked();
 
@@ -18668,7 +18716,7 @@ mod tests {
             .expect("changes mode menu should be created");
         let selected_entry = panel.read_with(cx, |panel, _| panel.selected_entry);
         cx.simulate_keystrokes("home");
-        parent_menu.read_with(cx, |menu, _| assert_eq!(menu.selected_index(), Some(0)));
+        parent_menu.read_with(cx, |menu, _| assert_eq!(menu.selected_index(), Some(1)));
         panel.read_with(cx, |panel, _| {
             assert_eq!(panel.selected_entry, selected_entry)
         });

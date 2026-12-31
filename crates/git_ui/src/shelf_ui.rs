@@ -603,7 +603,7 @@ fn show_unshelved(
 }
 
 /// The list of conflicts is made from the status, which is updated some time after the files.
-fn resolve_conflicts(
+pub(crate) fn resolve_conflicts(
     repository: Entity<Repository>,
     paths: Vec<String>,
     window: &mut Window,

@@ -5942,6 +5942,27 @@ async fn test_noisy_dot_git_events_do_not_emit_git_repo_update(
             "event for {path} should emit UpdatedGitRepositories"
         );
     }
+
+    for path in [
+        path!("/main_repo/.git/rebase-merge"),
+        path!("/main_repo/.git/rebase-apply"),
+        path!("/main_repo/.git/sequencer"),
+    ] {
+        for (kind, is_reported) in [
+            (PathEventKind::Created, true),
+            (PathEventKind::Changed, false),
+            (PathEventKind::Removed, true),
+        ] {
+            let count_before = repo_update_count.get();
+            fs.emit_fs_event(path, Some(kind));
+            cx.run_until_parked();
+            assert_eq!(
+                repo_update_count.get() > count_before,
+                is_reported,
+                "{kind:?} of {path}"
+            );
+        }
+    }
 }
 
 #[gpui::test]

@@ -1193,6 +1193,7 @@ mod remote_button {
             RemoteOperationKind::Fetch => "Fetch in Progress…",
             RemoteOperationKind::Pull => "Pull in Progress…",
             RemoteOperationKind::Push => "Push in Progress…",
+            RemoteOperationKind::StoppedOperation => "Git Operation in Progress…",
         }
     }
 
@@ -1745,3 +1746,6 @@ mod view_commit_tests {
 }
 #[cfg(test)]
 mod changes_tests;
+
+#[cfg(test)]
+mod operation_tests;

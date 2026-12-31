@@ -38,6 +38,7 @@ use futures::{
 use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
+    operation::{OperationControl, OperationInProgress, OperationKind, OperationOutcome},
     parse_git_remote_url,
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
@@ -777,6 +778,8 @@ pub struct RepositorySnapshot {
     pub head_commit: Option<CommitDetails>,
     pub scan_id: u64,
     pub merge: MergeDetails,
+    /// The merge, rebase, … that has stopped half-way. Unknown for remote projects.
+    pub operation: Option<OperationInProgress>,
     pub remote_origin_url: Option<String>,
     pub remote_upstream_url: Option<String>,
     pub stash_entries: GitStash,
@@ -6235,6 +6238,7 @@ impl RepositorySnapshot {
             head_commit: None,
             scan_id: 0,
             merge: Default::default(),
+            operation: None,
             remote_origin_url: None,
             remote_upstream_url: None,
             stash_entries: Default::default(),
@@ -10448,6 +10452,54 @@ impl Repository {
                 }
             },
         )
+    }
+
+    /// Continues, skips a commit of, or aborts the operation that has stopped half-way.
+    pub fn control_operation(
+        &mut self,
+        kind: OperationKind,
+        control: OperationControl,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        let description = match control {
+            OperationControl::Continue => "Git continue",
+            OperationControl::Skip => "Git skip",
+            OperationControl::Abort => "Git abort",
+        };
+        self.send_recorded_job(
+            "control_operation",
+            description,
+            Vec::new(),
+            Some(description.into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.control_operation(kind, control, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    /// The files with changes of the user that skipping or aborting would throw away.
+    pub fn changes_lost_by_reset(
+        &mut self,
+        kind: OperationKind,
+    ) -> oneshot::Receiver<Result<Vec<String>>> {
+        self.send_job("changes_lost_by_reset", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.changes_lost_by_reset(kind).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
     }
 
     pub fn check_for_pushed_commits(&mut self) -> oneshot::Receiver<Result<Vec<SharedString>>> {
@@ -14712,9 +14764,13 @@ async fn compute_snapshot(
         })
         .await;
     log::debug!("new merge details: {merge_details:?}");
+    let operation = backend.operation_in_progress().await;
 
     this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+        if conflicts_changed
+            || statuses_by_path != this.snapshot.statuses_by_path
+            || operation != this.snapshot.operation
+        {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         if stash_entries != this.snapshot.stash_entries {
@@ -14723,6 +14779,7 @@ async fn compute_snapshot(
 
         this.snapshot.scan_id += 1;
         this.snapshot.merge = merge_details;
+        this.snapshot.operation = operation;
         this.snapshot.statuses_by_path = statuses_by_path;
         this.snapshot.stash_entries = stash_entries;
 
