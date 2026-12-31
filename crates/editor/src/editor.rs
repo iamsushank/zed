@@ -10401,6 +10401,8 @@ impl Editor {
                     jsx_tag_auto_close::refresh_enabled_for_buffer(self, &buffer, cx);
                 }
 
+                // A large file is parsed after it was opened, and has no declarations before.
+                self.refresh_code_vision(cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
             multi_buffer::Event::DiffHunksToggled => {

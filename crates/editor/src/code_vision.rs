@@ -1807,6 +1807,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_icons_of_a_file_that_is_parsed_after_it_was_opened(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        let mut cx = EditorLspTestContext::new(go_language(), inheritance_capabilities(), cx).await;
+        let _requests = serve_go_shapes(&mut cx);
+        cx.set_state(GO_SOURCE);
+        settle(&mut cx);
+        let markers = shown_markers(&mut cx);
+        assert!(!markers.is_empty());
+
+        // What a refresh finds before the file is parsed.
+        cx.update_editor(|editor, _, cx| {
+            let buffer = editor.buffer.read(cx).as_singleton().expect("one buffer");
+            editor.update_code_vision_declarations(&buffer, Vec::new(), cx);
+        });
+        assert_eq!(shown_markers(&mut cx), Vec::new());
+
+        cx.update_buffer(|buffer, cx| {
+            buffer.set_sync_parse_timeout(None);
+            buffer.reparse(cx, false);
+        });
+        // Resizing the editor, as `settle` does, would refresh the icons as well.
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        assert_eq!(shown_markers(&mut cx), markers);
+    }
+
+    #[gpui::test]
     async fn test_no_icons_without_the_capabilities(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
         let mut cx = EditorLspTestContext::new(
