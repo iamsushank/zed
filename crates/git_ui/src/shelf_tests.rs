@@ -25,28 +25,37 @@ use zed_actions::shelf::{
     ShelveSilently, ShowDiff, ShowShelf, Unshelve, UnshelveSilently,
 };
 
-struct Fixture {
+pub(crate) struct Fixture {
     _directory: TempDir,
-    root: PathBuf,
-    project: Entity<Project>,
-    workspace: Entity<Workspace>,
-    panel: Entity<GitPanel>,
+    pub(crate) root: PathBuf,
+    pub(crate) project: Entity<Project>,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) panel: Entity<GitPanel>,
 }
 
-fn git(directory: &Path, arguments: &[&str]) -> String {
-    let output = gpui::block_on(
+fn run_git(directory: &Path, arguments: &[&str]) -> std::process::Output {
+    gpui::block_on(
         util::command::new_command("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
             .args(arguments)
             .current_dir(directory)
             .output(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+pub(crate) fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = run_git(directory, arguments);
     assert!(output.status.success(), "{arguments:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
 
-async fn wait_until(
+pub(crate) fn git_fails(directory: &Path, arguments: &[&str]) {
+    let output = run_git(directory, arguments);
+    assert!(!output.status.success(), "{arguments:?}: {output:?}");
+}
+
+pub(crate) async fn wait_until(
     what: &str,
     cx: &mut VisualTestContext,
     mut is_done: impl FnMut(&mut VisualTestContext) -> bool,
@@ -69,27 +78,51 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 }
 
 /// Opens a repository with the committed `files` and then writes `changes`.
-async fn open(
+pub(crate) async fn open(
     files: &[(&str, &str)],
     changes: &[(&str, &str)],
+    cx: &mut TestAppContext,
+) -> (Fixture, VisualTestContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            let write = |files: &[(&str, &str)]| {
+                for (path, content) in files {
+                    let path = root.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, content).unwrap();
+                }
+            };
+            write(files);
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "-q", "-m", "one"]);
+            write(changes);
+        },
+        cx,
+    )
+    .await;
+    let count = changes.len();
+    wait_until("the status", &mut cx, |cx| {
+        fixture.changed_files(cx).len() == count
+    })
+    .await;
+    (fixture, cx)
+}
+
+/// Opens a new repository after `prepare` has filled it.
+pub(crate) async fn open_prepared(
+    prepare: impl FnOnce(&Path),
     cx: &mut TestAppContext,
 ) -> (Fixture, VisualTestContext) {
     zlog::init_test();
     cx.executor().allow_parking();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap().join("repo");
-    let write = |files: &[(&str, &str)]| {
-        for (path, content) in files {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, content).unwrap();
-        }
-    };
-    write(files);
+    std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "one"]);
-    write(changes);
+    git(&root, &["config", "user.name", "Test"]);
+    git(&root, &["config", "user.email", "test@example.com"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    prepare(&root);
 
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -133,24 +166,19 @@ async fn open(
         workspace,
         panel,
     };
-    let count = changes.len();
-    wait_until("the status", &mut cx, |cx| {
-        fixture.changed_files(cx).len() == count
-    })
-    .await;
     (fixture, cx)
 }
 
 impl Fixture {
-    fn read(&self, path: &str) -> String {
+    pub(crate) fn read(&self, path: &str) -> String {
         std::fs::read_to_string(self.root.join(path)).unwrap()
     }
 
-    fn write(&self, path: &str, content: &str) {
+    pub(crate) fn write(&self, path: &str, content: &str) {
         std::fs::write(self.root.join(path), content).unwrap();
     }
 
-    fn changed_files(&self, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(crate) fn changed_files(&self, cx: &mut VisualTestContext) -> Vec<String> {
         self.project.read_with(cx, |project, cx| {
             project
                 .active_repository(cx)
@@ -189,7 +217,7 @@ impl Fixture {
     }
 
     /// Everything that was shown in a message.
-    fn messages(&self, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(crate) fn messages(&self, cx: &mut VisualTestContext) -> Vec<String> {
         self.workspace.read_with(cx, |workspace, cx| {
             workspace
                 .session_notifications()
@@ -201,7 +229,7 @@ impl Fixture {
         })
     }
 
-    async fn wait_for_message(&self, text: &str, cx: &mut VisualTestContext) {
+    pub(crate) async fn wait_for_message(&self, text: &str, cx: &mut VisualTestContext) {
         for _ in 0..200 {
             cx.run_until_parked();
             if self
