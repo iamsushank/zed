@@ -5654,6 +5654,8 @@ dependencies = [
  "text",
  "theme",
  "theme_settings",
+ "time",
+ "time_format",
  "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-cpp",

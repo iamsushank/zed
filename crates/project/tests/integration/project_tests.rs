@@ -12345,6 +12345,129 @@ async fn test_dynamic_call_hierarchy_followups_use_prepared_server(cx: &mut gpui
 }
 
 #[gpui::test]
+async fn test_type_hierarchy_is_asked_once_the_server_registers_it(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({ "one.rs": "trait One {}\ntrait Two {}" }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp("Rust", FakeLspAdapter::default());
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/one.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let item = |name: &str, row: u32| lsp::TypeHierarchyItem {
+        name: name.to_string(),
+        kind: lsp::SymbolKind::INTERFACE,
+        tags: None,
+        detail: None,
+        uri: Uri::from_file_path(path!("/dir/one.rs")).unwrap(),
+        range: lsp::Range::new(lsp::Position::new(row, 0), lsp::Position::new(row, 12)),
+        selection_range: lsp::Range::new(lsp::Position::new(row, 6), lsp::Position::new(row, 9)),
+        data: Some(json!({ "id": name })),
+    };
+    let prepare_count = Arc::new(atomic::AtomicUsize::new(0));
+    fake_server.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>({
+        let prepare_count = prepare_count.clone();
+        let item = item("One", 0);
+        move |_, _| {
+            prepare_count.fetch_add(1, atomic::Ordering::SeqCst);
+            let item = item.clone();
+            async move { Ok(Some(vec![item])) }
+        }
+    });
+    fake_server.set_request_handler::<lsp::request::TypeHierarchySupertypes, _, _>({
+        let supertype = item("Two", 1);
+        move |params, _| {
+            assert_eq!(params.item.data, Some(json!({ "id": "One" })));
+            let supertype = supertype.clone();
+            async move { Ok(Some(vec![supertype])) }
+        }
+    });
+
+    let items = project
+        .update(cx, |project, cx| {
+            project.prepare_type_hierarchy(&buffer, 6, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(items.is_empty());
+    assert_eq!(prepare_count.load(atomic::Ordering::SeqCst), 0);
+
+    let register = lsp::Registration {
+        id: "type-hierarchy".to_string(),
+        method: "textDocument/prepareTypeHierarchy".to_string(),
+        register_options: Some(json!({
+            "documentSelector": [{ "language": "rust", "scheme": "file" }],
+        })),
+    };
+    fake_server
+        .request::<lsp::request::RegisterCapability>(
+            lsp::RegistrationParams {
+                registrations: vec![register],
+            },
+            DEFAULT_LSP_REQUEST_TIMEOUT,
+        )
+        .await
+        .into_response()
+        .unwrap();
+    cx.executor().run_until_parked();
+
+    let item = project
+        .update(cx, |project, cx| {
+            project.prepare_type_hierarchy(&buffer, 6, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let supertypes = project
+        .update(cx, |project, cx| project.supertypes(item, cx))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(supertypes.len(), 1);
+    assert_eq!(supertypes[0].name, "Two");
+
+    fake_server
+        .request::<lsp::request::UnregisterCapability>(
+            lsp::UnregistrationParams {
+                unregisterations: vec![lsp::Unregistration {
+                    id: "type-hierarchy".to_string(),
+                    method: "textDocument/prepareTypeHierarchy".to_string(),
+                }],
+            },
+            DEFAULT_LSP_REQUEST_TIMEOUT,
+        )
+        .await
+        .into_response()
+        .unwrap();
+    cx.executor().run_until_parked();
+    let items = project
+        .update(cx, |project, cx| {
+            project.prepare_type_hierarchy(&buffer, 6, cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(items.is_empty());
+}
+
+#[gpui::test]
 async fn test_dynamic_rename_registration_routes_prepare_rename(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

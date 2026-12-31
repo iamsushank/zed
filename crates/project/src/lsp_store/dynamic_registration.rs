@@ -722,6 +722,29 @@ impl LspStore {
                         |capabilities| &mut capabilities.call_hierarchy_provider,
                     )?;
                 }
+                "textDocument/prepareTypeHierarchy" => {
+                    let document_selector =
+                        parse_text_document_registration(reg.register_options.as_ref())?;
+                    let provider = reg
+                        .register_options
+                        .unwrap_or(serde_json::Value::Bool(true));
+                    let mut capabilities = lsp::ServerCapabilities {
+                        experimental: server.capabilities().experimental,
+                        ..lsp::ServerCapabilities::default()
+                    };
+                    lsp::set_type_hierarchy_provider(&mut capabilities, provider);
+                    if let Some(experimental) = capabilities.experimental {
+                        self.register_dynamic_text_document_capability(
+                            &server,
+                            &reg.method,
+                            reg.id,
+                            experimental,
+                            document_selector,
+                            cx,
+                            |capabilities| &mut capabilities.experimental,
+                        )?;
+                    }
+                }
                 "textDocument/definition" => {
                     let document_selector =
                         parse_text_document_registration(reg.register_options.as_ref())?;
@@ -1187,6 +1210,14 @@ impl LspStore {
                         unreg,
                         cx,
                         |capabilities| &mut capabilities.call_hierarchy_provider,
+                    )?;
+                }
+                "textDocument/prepareTypeHierarchy" => {
+                    self.unregister_dynamic_text_document_capability(
+                        &server,
+                        unreg,
+                        cx,
+                        |capabilities| &mut capabilities.experimental,
                     )?;
                 }
                 "textDocument/definition" => {

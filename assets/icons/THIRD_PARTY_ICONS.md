@@ -190,6 +190,19 @@ Coloured completion item kind icons copied unmodified from the OpenIDEA source t
 - type.svg / type_dark.svg (from expui/nodes/type.svg)
 - variable.svg / variable_dark.svg (from expui/nodes/variable.svg)
 
+## Editor gutter icons (assets/icons/gutter/)
+
+Coloured inheritance markers of the editor gutter, copied unmodified from the OpenIDEA source tree (`src/ui/expui/gutter/`, originally JetBrains IntelliJ Platform "expui" icons from intellij-community, Apache-2.0). Each icon has a light file (`name.svg`) and a dark file (`name_dark.svg`), keeping their copyright comments.
+
+- implementedMethod.svg / implementedMethod_dark.svg (from expui/gutter/implementedMethod.svg)
+- implementingMethod.svg / implementingMethod_dark.svg (from expui/gutter/implementingMethod.svg)
+- overridenMethod.svg / overridenMethod_dark.svg (from expui/gutter/overridenMethod.svg)
+- overridingMethod.svg / overridingMethod_dark.svg (from expui/gutter/overridingMethod.svg)
+
+The person of the author hint above declarations is OpenIDEA's own path from `src/editor/core/cm/codeLens.ts`:
+
+- author.svg
+
 ## Drawings from the OpenIDEA source code
 
 - git_ref_label.svg (the reference label of `src/features/vcs/GitLog.module.css`)

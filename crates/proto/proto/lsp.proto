@@ -174,6 +174,28 @@ message GetOutgoingCallsResponse {
   repeated CallHierarchyOutgoingCall calls = 1;
 }
 
+message PrepareTypeHierarchy {
+  uint64 project_id = 1;
+  uint64 buffer_id = 2;
+  Anchor position = 3;
+  repeated VectorClockEntry version = 4;
+}
+
+message PrepareTypeHierarchyResponse {
+  repeated CallHierarchyItem items = 1;
+}
+
+message GetSupertypes {
+  uint64 project_id = 1;
+  uint64 buffer_id = 2;
+  CallHierarchyItem item = 3;
+  repeated VectorClockEntry version = 4;
+}
+
+message GetSupertypesResponse {
+  repeated CallHierarchyItem items = 1;
+}
+
 message GetProjectSymbols {
   uint64 project_id = 1;
   string query = 2;
@@ -1069,6 +1091,8 @@ message LspQuery {
     PrepareCallHierarchy prepare_call_hierarchy = 22;
     GetIncomingCalls get_incoming_calls = 23;
     GetOutgoingCalls get_outgoing_calls = 24;
+    PrepareTypeHierarchy prepare_type_hierarchy = 25;
+    GetSupertypes get_supertypes = 26;
   }
 }
 
@@ -1102,6 +1126,8 @@ message LspResponse {
     PrepareCallHierarchyResponse prepare_call_hierarchy_response = 20;
     GetIncomingCallsResponse get_incoming_calls_response = 21;
     GetOutgoingCallsResponse get_outgoing_calls_response = 22;
+    PrepareTypeHierarchyResponse prepare_type_hierarchy_response = 23;
+    GetSupertypesResponse get_supertypes_response = 24;
   }
   uint64 server_id = 7;
 }

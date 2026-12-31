@@ -163,6 +163,8 @@ messages!(
     (GetIncomingCallsResponse, Background),
     (GetOutgoingCalls, Background),
     (GetOutgoingCallsResponse, Background),
+    (GetSupertypes, Background),
+    (GetSupertypesResponse, Background),
     (OpenUnstagedDiff, Foreground),
     (OpenUnstagedDiffResponse, Foreground),
     (OpenUncommittedDiff, Foreground),
@@ -245,6 +247,8 @@ messages!(
     (Ping, Foreground),
     (PrepareCallHierarchy, Background),
     (PrepareCallHierarchyResponse, Background),
+    (PrepareTypeHierarchy, Background),
+    (PrepareTypeHierarchyResponse, Background),
     (PrepareRename, Background),
     (PrepareRenameResponse, Background),
     (ProjectEntryResponse, Foreground),
@@ -527,6 +531,8 @@ request_messages!(
     (PrepareCallHierarchy, PrepareCallHierarchyResponse),
     (GetIncomingCalls, GetIncomingCallsResponse),
     (GetOutgoingCalls, GetOutgoingCallsResponse),
+    (PrepareTypeHierarchy, PrepareTypeHierarchyResponse),
+    (GetSupertypes, GetSupertypesResponse),
     (PrepareRename, PrepareRenameResponse),
     (RefreshInlayHints, Ack),
     (RefreshSemanticTokens, Ack),
@@ -717,6 +723,8 @@ lsp_messages!(
     (PrepareCallHierarchy, PrepareCallHierarchyResponse, true),
     (GetIncomingCalls, GetIncomingCallsResponse, true),
     (GetOutgoingCalls, GetOutgoingCallsResponse, true),
+    (PrepareTypeHierarchy, PrepareTypeHierarchyResponse, true),
+    (GetSupertypes, GetSupertypesResponse, true),
 );
 
 entity_messages!(
@@ -1123,6 +1131,8 @@ impl LspQuery {
             Some(lsp_query::Request::PrepareCallHierarchy(_)) => ("PrepareCallHierarchy", false),
             Some(lsp_query::Request::GetIncomingCalls(_)) => ("GetIncomingCalls", false),
             Some(lsp_query::Request::GetOutgoingCalls(_)) => ("GetOutgoingCalls", false),
+            Some(lsp_query::Request::PrepareTypeHierarchy(_)) => ("PrepareTypeHierarchy", false),
+            Some(lsp_query::Request::GetSupertypes(_)) => ("GetSupertypes", false),
             None => ("<unknown>", true),
         }
     }

@@ -89,6 +89,8 @@ telemetry.workspace = true
 text.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
+time.workspace = true
+time_format.workspace = true
 tree-sitter-c = { workspace = true, optional = true }
 tree-sitter-html = { workspace = true, optional = true }
 tree-sitter-rust = { workspace = true, optional = true }

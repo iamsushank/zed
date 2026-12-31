@@ -619,10 +619,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opened_first_time = self.scroll_manager.visible_line_count.is_none();
-        self.scroll_manager.visible_line_count = Some(lines);
-        if opened_first_time {
-            self.update_data_on_scroll(false, window, cx);
+        let previous_lines = self.scroll_manager.visible_line_count.replace(lines);
+        match previous_lines {
+            None => self.update_data_on_scroll(false, window, cx),
+            Some(previous_lines) if lines > previous_lines => self.refresh_code_vision(cx),
+            Some(_) => {}
         }
     }
 
