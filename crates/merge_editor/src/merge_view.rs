@@ -974,21 +974,6 @@ impl MergeEditorView {
                     .border_color(colors.border),
             )
             .child(
-                h_flex().flex_1().min_w_0().justify_center().px_2().child(
-                    Label::new("Result")
-                        .size(LabelSize::Small)
-                        .weight(gpui::FontWeight::MEDIUM),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(BAND_WIDTH))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(colors.border),
-            )
-            .child(
                 h_flex().flex_1().min_w_0().px_2().child(
                     Label::new(self.theirs_title.clone())
                         .size(LabelSize::Small)
