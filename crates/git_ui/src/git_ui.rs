@@ -37,6 +37,7 @@ use crate::{
     solo_diff_view::SoloDiffView,
 };
 
+mod branch_comparison;
 pub mod branch_diff;
 mod branch_operations;
 pub mod branch_picker;

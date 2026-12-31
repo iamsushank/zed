@@ -6,16 +6,17 @@ use git::repository::{Branch, delete_branch_flag};
 use git::{GitHostingProviderRegistry, normalize_branch_name, parse_git_remote_url};
 use gpui::http_client::Url;
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent, ParentElement, PromptLevel,
-    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, actions, rems,
+    Action, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent,
+    ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Task, WeakEntity,
+    Window, actions, rems,
 };
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::git_store::{Repository, RepositoryEvent};
 use project::project_settings::ProjectSettings;
 use settings::Settings;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use time::OffsetDateTime;
 use ui::{
     Banner, ContextMenu, Divider, HighlightedLabel, Indicator, KeyBinding, ListItem,
@@ -26,7 +27,7 @@ use util::{ResultExt, maybe};
 use workspace::notifications::DetachAndPromptErr;
 use workspace::{ModalView, Workspace};
 
-use crate::branch_operations::BranchOperations;
+use crate::branch_operations::{BranchOperations, NamedRevision};
 use crate::branch_picker;
 use crate::branch_tree::{
     BranchSection, TreeInput, TreeRow, build_tree, default_expanded, favorites_key, load_favorites,
@@ -709,108 +710,265 @@ impl BranchAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum BranchMenuItem {
     Checkout,
+    CheckoutAndUpdate,
+    OpenWorktree,
     NewBranchFrom,
+    NewWorktreeFrom,
     CheckoutAndRebase,
     CompareWithCurrent,
     DiffWithWorkingTree,
+    ShowHistory,
     RebaseCurrentOnto,
     MergeIntoCurrent,
+    PullUsingRebase,
+    PullUsingMerge,
     Update,
     Push,
+    TrackedBranch,
     Rename,
-    Delete,
+    CopyName,
     ToggleFavorite { favorite: bool },
+    Delete,
+    LoadingRemotes,
+    PushTag,
+    PushTagTo(SharedString),
 }
 
 impl BranchMenuItem {
-    fn icon(self) -> IconName {
+    fn icon(&self) -> IconName {
         match self {
-            BranchMenuItem::Checkout => IconName::Check,
+            BranchMenuItem::Checkout | BranchMenuItem::CheckoutAndUpdate => IconName::Check,
+            BranchMenuItem::OpenWorktree | BranchMenuItem::NewWorktreeFrom => IconName::Folder,
             BranchMenuItem::NewBranchFrom => IconName::GitBranchPlus,
             BranchMenuItem::CheckoutAndRebase | BranchMenuItem::RebaseCurrentOnto => {
                 IconName::ArrowRightLeft
             }
             BranchMenuItem::CompareWithCurrent => IconName::DiffSplit,
             BranchMenuItem::DiffWithWorkingTree => IconName::Diff,
+            BranchMenuItem::ShowHistory => IconName::HistoryRerun,
             BranchMenuItem::MergeIntoCurrent => IconName::GitMergeConflict,
-            BranchMenuItem::Update => IconName::ArrowDownLeft,
-            BranchMenuItem::Push => IconName::GitPush,
+            BranchMenuItem::Update
+            | BranchMenuItem::PullUsingRebase
+            | BranchMenuItem::PullUsingMerge => IconName::ArrowDownLeft,
+            BranchMenuItem::Push | BranchMenuItem::PushTag | BranchMenuItem::PushTagTo(_) => {
+                IconName::GitPush
+            }
+            BranchMenuItem::TrackedBranch => IconName::GitBranch,
             BranchMenuItem::Rename => IconName::Pencil,
+            BranchMenuItem::CopyName => IconName::Copy,
             BranchMenuItem::Delete => IconName::Trash,
             BranchMenuItem::ToggleFavorite { favorite: true } => IconName::Star,
             BranchMenuItem::ToggleFavorite { favorite: false } => IconName::StarFilled,
+            BranchMenuItem::LoadingRemotes => IconName::LoadCircle,
         }
+    }
+
+    fn opens_submenu(&self) -> bool {
+        matches!(
+            self,
+            BranchMenuItem::TrackedBranch | BranchMenuItem::PushTag
+        )
     }
 }
 
-/// The operations offered for `target` in a branch's submenu, given the
-/// branch that is currently checked out.
-fn branch_menu_items(target: &Branch, current: Option<&str>, is_favorite: bool) -> Vec<Entry> {
-    let target_name = target.name();
-    let is_current = target.is_head;
-    let mut items = Vec::new();
-    let mut add = |item: BranchMenuItem, label: String| {
-        items.push(Entry::MenuItem {
+/// What the open menu acts on.
+#[derive(Debug, Clone, PartialEq)]
+enum MenuPage {
+    Branch(Branch),
+    Tag(String),
+    /// The remotes that a tag can be pushed to, if they are too many for its own menu.
+    PushTag(String),
+}
+
+impl MenuPage {
+    fn revision(&self) -> NamedRevision {
+        match self {
+            MenuPage::Branch(branch) => NamedRevision::branch(branch),
+            MenuPage::Tag(name) | MenuPage::PushTag(name) => NamedRevision::tag(name),
+        }
+    }
+
+    fn is_remote_branch(&self) -> bool {
+        matches!(self, MenuPage::Branch(branch) if branch.is_remote())
+    }
+}
+
+/// What the menu of a branch depends on beside the branch.
+#[derive(Default)]
+struct BranchMenuContext {
+    /// `None` if no branch is checked out.
+    current: Option<String>,
+    head_commit: Option<String>,
+    is_favorite: bool,
+    is_remote_busy: bool,
+    is_in_other_worktree: bool,
+    has_tracked_branch: bool,
+}
+
+#[derive(Default)]
+struct MenuBuilder {
+    entries: Vec<Entry>,
+    starts_group: bool,
+}
+
+impl MenuBuilder {
+    fn add(&mut self, item: BranchMenuItem, label: impl Into<SharedString>) {
+        self.add_if(true, item, label);
+    }
+
+    fn add_if(&mut self, is_enabled: bool, item: BranchMenuItem, label: impl Into<SharedString>) {
+        self.entries.push(Entry::MenuItem {
             item,
             label: label.into(),
+            is_enabled,
+            starts_group: std::mem::take(&mut self.starts_group) && !self.entries.is_empty(),
         });
+    }
+
+    fn separator(&mut self) {
+        self.starts_group = true;
+    }
+}
+
+fn branch_menu_items(target: &Branch, context: &BranchMenuContext) -> Vec<Entry> {
+    use BranchMenuItem::*;
+
+    let name = target.name();
+    let is_local = !target.is_remote();
+    let current = context.current.as_deref().unwrap_or("HEAD");
+    let rebase_base = context
+        .current
+        .clone()
+        .or_else(|| Some(context.head_commit.as_ref()?.chars().take(8).collect()));
+    let can_update = target.upstream.is_some() && !context.is_remote_busy;
+    let is_elsewhere = is_local && context.is_in_other_worktree;
+    let tracked = target
+        .upstream
+        .as_ref()
+        .filter(|_| is_local && context.has_tracked_branch)
+        .and_then(|upstream| upstream.ref_name.strip_prefix("refs/remotes/"));
+    let favorite = ToggleFavorite {
+        favorite: context.is_favorite,
+    };
+    let favorite_label = if context.is_favorite {
+        "Remove from Favorites"
+    } else {
+        "Add to Favorites"
     };
 
-    if !is_current {
-        add(BranchMenuItem::Checkout, "Checkout".to_string());
+    let mut menu = MenuBuilder::default();
+    if target.is_head {
+        menu.add(NewBranchFrom, format!("New Branch from '{name}'…"));
+        menu.add(NewWorktreeFrom, format!("New Worktree from '{name}'…"));
+        menu.separator();
+        menu.add(DiffWithWorkingTree, "Show Diff with Working Tree");
+        menu.separator();
+        menu.add_if(can_update, Update, "Update");
+        menu.add(Push, "Push…");
+        if let Some(tracked) = tracked {
+            menu.add(TrackedBranch, format!("Tracked Branch '{tracked}'"));
+        }
+        menu.separator();
+        menu.add(Rename, "Rename…");
+        menu.add(CopyName, "Copy Branch Name");
+        menu.add(favorite, favorite_label);
+        menu.add(ShowHistory, "Show History");
+        return menu.entries;
     }
-    add(
-        BranchMenuItem::NewBranchFrom,
-        format!("New Branch from '{target_name}'…"),
+
+    menu.add(Checkout, "Checkout");
+    if is_local {
+        menu.add_if(
+            can_update && !is_elsewhere,
+            CheckoutAndUpdate,
+            "Checkout and Update",
+        );
+    }
+    if is_elsewhere {
+        menu.add(OpenWorktree, "Open Existing Worktree");
+    }
+    menu.add(NewBranchFrom, format!("New Branch from '{name}'…"));
+    menu.add(NewWorktreeFrom, format!("New Worktree from '{name}'…"));
+    if let Some(base) = &rebase_base {
+        menu.add_if(
+            !is_elsewhere,
+            CheckoutAndRebase,
+            format!("Checkout and Rebase onto '{base}'"),
+        );
+    }
+    menu.separator();
+    menu.add(CompareWithCurrent, format!("Compare with '{current}'"));
+    menu.add(DiffWithWorkingTree, "Show Diff with Working Tree");
+    menu.add(ShowHistory, "Show History");
+    menu.separator();
+    menu.add_if(
+        context.current.is_some(),
+        RebaseCurrentOnto,
+        format!("Rebase '{current}' onto '{name}'"),
     );
-    if let (false, Some(current)) = (is_current, current) {
-        add(
-            BranchMenuItem::CheckoutAndRebase,
-            format!("Checkout and Rebase onto '{current}'"),
+    menu.add(MergeIntoCurrent, format!("Merge '{name}' into '{current}'"));
+    if is_local {
+        menu.separator();
+        menu.add_if(can_update, Update, "Update");
+        menu.add(Push, "Push…");
+        if let Some(tracked) = tracked {
+            menu.add(TrackedBranch, format!("Tracked Branch '{tracked}'"));
+        }
+    } else {
+        let into = rebase_base.map_or_else(
+            || "Pull into Current Branch".to_string(),
+            |base| format!("Pull into '{base}'"),
         );
-        add(
-            BranchMenuItem::CompareWithCurrent,
-            format!("Compare with '{current}'"),
-        );
-        add(
-            BranchMenuItem::DiffWithWorkingTree,
-            "Show Diff with Working Tree".to_string(),
-        );
-        add(
-            BranchMenuItem::RebaseCurrentOnto,
-            format!("Rebase '{current}' onto '{target_name}'"),
-        );
-        add(
-            BranchMenuItem::MergeIntoCurrent,
-            format!("Merge '{target_name}' into '{current}'"),
+        menu.add(PullUsingRebase, format!("{into} Using Rebase"));
+        menu.add(PullUsingMerge, format!("{into} Using Merge"));
+    }
+    menu.separator();
+    if is_local {
+        menu.add(Rename, "Rename…");
+    }
+    menu.add(CopyName, "Copy Branch Name");
+    menu.add(favorite, favorite_label);
+    menu.add(Delete, "Delete");
+    menu.entries
+}
+
+/// From this many remotes on, pushing a tag has its own menu.
+const REMOTES_FOR_SUBMENU: usize = 6;
+
+/// `remotes` is `None` while they are being read.
+fn tag_menu_items(tag: &str, remotes: Option<&[SharedString]>) -> Vec<Entry> {
+    use BranchMenuItem::*;
+
+    let mut menu = MenuBuilder::default();
+    menu.add(Checkout, "Checkout");
+    menu.add(NewBranchFrom, format!("New Branch from '{tag}'…"));
+    menu.add(NewWorktreeFrom, format!("New Worktree from '{tag}'…"));
+    menu.separator();
+    menu.add(CompareWithCurrent, "Compare with Current");
+    menu.add(DiffWithWorkingTree, "Show Diff with Working Tree");
+    menu.add(ShowHistory, "Show History");
+    menu.add(MergeIntoCurrent, format!("Merge '{tag}' into Current"));
+    menu.separator();
+    menu.add(Delete, "Delete");
+    menu.separator();
+    match remotes {
+        None => menu.add_if(false, LoadingRemotes, "Loading…"),
+        Some(remotes) if remotes.len() >= REMOTES_FOR_SUBMENU => menu.add(PushTag, "Push Tag"),
+        Some(remotes) => push_tag_items(&mut menu, remotes),
+    }
+    menu.entries
+}
+
+fn push_tag_items(menu: &mut MenuBuilder, remotes: &[SharedString]) {
+    for remote in remotes {
+        menu.add(
+            BranchMenuItem::PushTagTo(remote.clone()),
+            format!("Push to {remote}"),
         );
     }
-    if is_current {
-        add(BranchMenuItem::Update, "Update".to_string());
-        add(BranchMenuItem::Push, "Push…".to_string());
-    }
-    if !target.is_remote() {
-        add(BranchMenuItem::Rename, "Rename…".to_string());
-    }
-    if !is_current {
-        add(BranchMenuItem::Delete, "Delete".to_string());
-    }
-    if !target.is_remote() {
-        add(
-            BranchMenuItem::ToggleFavorite {
-                favorite: is_favorite,
-            },
-            if is_favorite {
-                "Remove from Favorites".to_string()
-            } else {
-                "Add to Favorites".to_string()
-            },
-        );
-    }
-    items
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -840,6 +998,8 @@ enum Entry {
     MenuItem {
         item: BranchMenuItem,
         label: SharedString,
+        is_enabled: bool,
+        starts_group: bool,
     },
     PromptValue {
         value: String,
@@ -857,6 +1017,16 @@ enum Entry {
 }
 
 impl Entry {
+    fn is_enabled(&self) -> bool {
+        !matches!(
+            self,
+            Entry::MenuItem {
+                is_enabled: false,
+                ..
+            }
+        )
+    }
+
     fn as_branch(&self) -> Option<&Branch> {
         match self {
             Entry::Branch { branch, .. } => Some(branch),
@@ -1023,7 +1193,10 @@ pub struct BranchListDelegate {
     favorites: HashSet<String>,
     favorites_key: Option<String>,
     expanded: HashSet<SharedString>,
-    menu_target: Option<Branch>,
+    /// The open menu after those that it was opened from.
+    menu_pages: Vec<MenuPage>,
+    remotes: Option<Vec<SharedString>>,
+    _load_remotes: Option<Task<()>>,
     create_branch_base: Option<SharedString>,
     restore_selected_key: Option<SharedString>,
     _load_tags: Option<Task<()>>,
@@ -1145,7 +1318,7 @@ enum PickerState {
     NewBranch,
     /// When the user asked to create a branch and is typing its name
     CreateBranch,
-    /// When the submenu of a single branch is shown
+    /// When the menu of a branch or a tag is shown
     BranchMenu,
     /// When the user is typing the new name of a branch
     RenameBranch,
@@ -1383,7 +1556,9 @@ impl BranchListDelegate {
             favorites: HashSet::default(),
             favorites_key: None,
             expanded: default_expanded(),
-            menu_target: None,
+            menu_pages: Vec::new(),
+            remotes: None,
+            _load_remotes: None,
             create_branch_base: None,
             restore_selected_key: None,
             _load_tags: None,
@@ -1441,6 +1616,117 @@ impl BranchListDelegate {
         if let Some(key) = self.favorites_key.clone() {
             save_favorites(key, &self.favorites, cx);
         }
+    }
+
+    /// The short name of a branch, or one that Git does not take for the tag of the same name.
+    fn unambiguous_name(&self, branch: &Branch) -> String {
+        let name = branch.name();
+        if self.tags.iter().any(|tag| tag == name) {
+            branch
+                .ref_name
+                .strip_prefix("refs/")
+                .unwrap_or(name)
+                .to_string()
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn menu_entries(&self, page: &MenuPage, cx: &App) -> Vec<Entry> {
+        match page {
+            MenuPage::Branch(branch) => branch_menu_items(branch, &self.menu_context(branch, cx)),
+            MenuPage::Tag(name) => tag_menu_items(name, self.remotes.as_deref()),
+            MenuPage::PushTag(_) => {
+                let mut menu = MenuBuilder::default();
+                push_tag_items(&mut menu, self.remotes.as_deref().unwrap_or_default());
+                menu.entries
+            }
+        }
+    }
+
+    fn menu_context(&self, branch: &Branch, cx: &App) -> BranchMenuContext {
+        BranchMenuContext {
+            current: self.current_branch_name(cx),
+            head_commit: self.head_commit(cx),
+            is_favorite: self.favorites.contains(branch.name()),
+            is_remote_busy: self
+                .operations()
+                .is_some_and(|operations| operations.is_remote_busy(cx)),
+            is_in_other_worktree: self.other_worktree(branch, cx).is_some(),
+            has_tracked_branch: self.tracked_branch(branch).is_some(),
+        }
+    }
+
+    fn head_commit(&self, cx: &App) -> Option<String> {
+        let repo = self.repo.as_ref()?.read(cx);
+        Some(repo.head_commit.as_ref()?.sha.to_string())
+    }
+
+    fn tracked_branch(&self, branch: &Branch) -> Option<Branch> {
+        let upstream = branch.upstream.as_ref()?;
+        self.all_branches
+            .iter()
+            .find(|branch| branch.is_remote() && branch.ref_name == upstream.ref_name)
+            .cloned()
+    }
+
+    /// Where a branch is checked out, if that is not here.
+    fn other_worktree(&self, branch: &Branch, cx: &App) -> Option<PathBuf> {
+        if branch.is_head || branch.is_remote() {
+            return None;
+        }
+        self.repo
+            .as_ref()?
+            .read(cx)
+            .linked_worktrees()
+            .iter()
+            .find(|worktree| worktree.ref_name.as_ref() == Some(&branch.ref_name))
+            .map(|worktree| worktree.path.clone())
+    }
+
+    /// The local branch that a checkout of a remote one would take although it tracks another.
+    fn has_conflicting_namesake(&self, branch: &Branch) -> bool {
+        if !branch.is_remote() {
+            return false;
+        }
+        self.all_branches.iter().any(|local| {
+            !local.is_remote()
+                && local
+                    .upstream
+                    .as_ref()
+                    .is_some_and(|upstream| upstream.ref_name != branch.ref_name)
+                && branch
+                    .name()
+                    .strip_suffix(local.name())
+                    .is_some_and(|remote| remote.ends_with('/'))
+        })
+    }
+
+    fn load_remotes(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let request = repo.update(cx, |repo, _| repo.get_remotes(None, true));
+        self._load_remotes = Some(cx.spawn_in(window, async move |picker, cx| {
+            let remotes = match request.await {
+                Ok(Ok(remotes)) => remotes,
+                Ok(Err(error)) => {
+                    log::warn!("failed to list git remotes: {error}");
+                    Vec::new()
+                }
+                Err(error) => {
+                    log::warn!("listing git remotes was cancelled: {error}");
+                    return;
+                }
+            };
+            picker
+                .update_in(cx, |picker, window, cx| {
+                    picker.delegate.remotes =
+                        Some(remotes.into_iter().map(|remote| remote.name).collect());
+                    picker.refresh(window, cx);
+                })
+                .log_err();
+        }));
     }
 
     fn current_branch_name(&self, cx: &App) -> Option<String> {
@@ -1541,18 +1827,28 @@ impl BranchListDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
+        self.enter_prompt_state_with(state, String::new(), window, cx);
+    }
+
+    fn enter_prompt_state_with(
+        &mut self,
+        state: PickerState,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
         self.state = state;
         self.matches = Vec::new();
         self.selected_index = 0;
-        cx.defer_in(window, |picker, window, cx| {
+        cx.defer_in(window, move |picker, window, cx| {
             picker.refresh_placeholder(window, cx);
-            picker.set_query("", window, cx);
+            picker.set_query(&query, window, cx);
             picker.refresh(window, cx);
         });
     }
 
     fn close_branch_menu(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        self.menu_target = None;
+        self.menu_pages.clear();
         self.create_branch_base = None;
         self.enter_prompt_state(PickerState::List, window, cx);
     }
@@ -1576,8 +1872,35 @@ impl BranchListDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
-        self.menu_target = Some(branch);
+        self.open_menu_page(MenuPage::Branch(branch), window, cx);
+    }
+
+    fn open_tag_menu(&mut self, name: String, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.remotes = None;
+        self.load_remotes(window, cx);
+        self.open_menu_page(MenuPage::Tag(name), window, cx);
+    }
+
+    fn open_menu_page(
+        &mut self,
+        page: MenuPage,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.menu_pages.push(page);
         self.enter_prompt_state(PickerState::BranchMenu, window, cx);
+    }
+
+    /// Goes back to the menu that the open one was opened from, or to the list.
+    pub(crate) fn leave_menu_page(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if matches!(self.state, PickerState::BranchMenu) {
+            self.menu_pages.pop();
+        }
+        if self.menu_pages.is_empty() {
+            self.close_branch_menu(window, cx);
+        } else {
+            self.enter_prompt_state(PickerState::BranchMenu, window, cx);
+        }
     }
 
     fn open_menu_for_selected(
@@ -1588,15 +1911,11 @@ impl BranchListDelegate {
         if !self.is_tree_mode() || !matches!(self.state, PickerState::List) {
             return false;
         }
-        let Some(branch) = self
-            .matches
-            .get(self.selected_index)
-            .and_then(|entry| entry.as_branch())
-            .cloned()
-        else {
-            return false;
-        };
-        self.open_branch_menu(branch, window, cx);
+        match self.matches.get(self.selected_index).cloned() {
+            Some(Entry::Branch { branch, .. }) => self.open_branch_menu(branch, window, cx),
+            Some(Entry::Tag { name, .. }) => self.open_tag_menu(name, window, cx),
+            _ => return false,
+        }
         true
     }
 
@@ -1605,7 +1924,7 @@ impl BranchListDelegate {
         self.enter_prompt_state(PickerState::CreateBranch, window, cx);
     }
 
-    fn operations(&self) -> Option<BranchOperations> {
+    pub(crate) fn operations(&self) -> Option<BranchOperations> {
         Some(BranchOperations {
             workspace: self.workspace.clone(),
             repository: self.repo.clone()?,
@@ -1682,23 +2001,6 @@ impl BranchListDelegate {
             .detach();
     }
 
-    fn open_branch_diff(&self, base_ref: SharedString, window: &mut Window, cx: &mut App) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    let project = workspace.project().clone();
-                    crate::branch_diff::BranchDiff::deploy_branch_diff_with_base_ref(
-                        workspace, project, repo, base_ref, None, None, window, cx,
-                    );
-                })
-                .log_err();
-        });
-    }
-
     /// Returns whether the popup should stay open.
     fn run_menu_item(
         &mut self,
@@ -1706,25 +2008,72 @@ impl BranchListDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> bool {
-        let Some(target) = self.menu_target.clone() else {
+        let (Some(page), Some(operations)) = (self.menu_pages.last().cloned(), self.operations())
+        else {
             return false;
         };
-        let target_name = target.name().to_string();
-        let current = self.current_branch_name(cx);
+        let revision = page.revision();
+        match (item, page) {
+            (BranchMenuItem::CompareWithCurrent, _) => {
+                operations.compare_with_current(revision, window, cx);
+            }
+            (BranchMenuItem::DiffWithWorkingTree, _) => {
+                operations.show_working_tree_diff(revision, window, cx);
+            }
+            (BranchMenuItem::ShowHistory, _) => operations.show_history(revision, window, cx),
+            (BranchMenuItem::NewWorktreeFrom, page) => {
+                operations.new_worktree(revision, page.is_remote_branch(), window, cx);
+            }
+            (BranchMenuItem::CopyName, _) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(revision.name.to_string()));
+            }
+            (item, MenuPage::Branch(branch)) => {
+                return self.run_branch_menu_item(item, branch, &operations, window, cx);
+            }
+            (item, MenuPage::Tag(tag) | MenuPage::PushTag(tag)) => {
+                return self.run_tag_menu_item(item, tag, &operations, window, cx);
+            }
+        }
+        false
+    }
+
+    fn run_branch_menu_item(
+        &mut self,
+        item: BranchMenuItem,
+        target: Branch,
+        operations: &BranchOperations,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> bool {
+        let target_name = self.unambiguous_name(&target);
         match item {
-            BranchMenuItem::Checkout => self.checkout_branch(target, window, cx),
+            BranchMenuItem::Checkout => return self.checkout_branch(target, window, cx),
+            BranchMenuItem::CheckoutAndUpdate => {
+                operations.checkout_and_update(target, window, cx);
+            }
+            BranchMenuItem::OpenWorktree => {
+                if let Some(path) = self.other_worktree(&target, cx) {
+                    operations.open_worktree(path, window, cx);
+                }
+            }
             BranchMenuItem::NewBranchFrom => {
                 self.create_branch_base = Some(target_name.into());
                 self.enter_prompt_state(PickerState::CreateBranch, window, cx);
                 return true;
             }
             BranchMenuItem::CheckoutAndRebase => {
-                if let Some(current) = current {
-                    self.checkout_and_rebase(target, current, window, cx);
+                if self.has_conflicting_namesake(&target) {
+                    return self.checkout_branch(target, window, cx);
                 }
-            }
-            BranchMenuItem::CompareWithCurrent | BranchMenuItem::DiffWithWorkingTree => {
-                self.open_branch_diff(target.ref_name, window, cx);
+                let onto = self
+                    .all_branches
+                    .iter()
+                    .find(|branch| branch.is_head)
+                    .map(|branch| self.unambiguous_name(branch))
+                    .or_else(|| self.head_commit(cx));
+                if let Some(onto) = onto {
+                    self.checkout_and_rebase(target, onto, window, cx);
+                }
             }
             BranchMenuItem::RebaseCurrentOnto => {
                 self.spawn_repo_job(
@@ -1742,18 +2091,41 @@ impl BranchListDelegate {
                     cx,
                 );
             }
+            BranchMenuItem::PullUsingRebase | BranchMenuItem::PullUsingMerge => {
+                let rebase = item == BranchMenuItem::PullUsingRebase;
+                operations.pull_into_current(target.name().to_string(), rebase, window, cx);
+            }
             BranchMenuItem::Update => {
-                window.defer(cx, |window, cx| {
-                    window.dispatch_action(git::Pull.boxed_clone(), cx);
-                });
+                if target.is_head {
+                    window.defer(cx, |window, cx| {
+                        window.dispatch_action(git::Pull.boxed_clone(), cx);
+                    });
+                } else {
+                    operations.update(target, window, cx);
+                }
             }
             BranchMenuItem::Push => {
-                window.defer(cx, |window, cx| {
-                    window.dispatch_action(git::Push.boxed_clone(), cx);
-                });
+                if target.is_head {
+                    window.defer(cx, |window, cx| {
+                        window.dispatch_action(git::Push.boxed_clone(), cx);
+                    });
+                } else {
+                    operations.push_branch(target, window, cx);
+                }
+            }
+            BranchMenuItem::TrackedBranch => {
+                if let Some(tracked) = self.tracked_branch(&target) {
+                    self.open_branch_menu(tracked, window, cx);
+                }
+                return true;
             }
             BranchMenuItem::Rename => {
-                self.enter_prompt_state(PickerState::RenameBranch, window, cx);
+                self.enter_prompt_state_with(
+                    PickerState::RenameBranch,
+                    target.name().to_string(),
+                    window,
+                    cx,
+                );
                 return true;
             }
             BranchMenuItem::Delete => {
@@ -1762,17 +2134,83 @@ impl BranchListDelegate {
                 return true;
             }
             BranchMenuItem::ToggleFavorite { .. } => {
-                self.toggle_favorite(&target_name, cx);
+                self.toggle_favorite(target.name(), cx);
                 self.close_branch_menu(window, cx);
                 return true;
             }
+            BranchMenuItem::CompareWithCurrent
+            | BranchMenuItem::DiffWithWorkingTree
+            | BranchMenuItem::ShowHistory
+            | BranchMenuItem::NewWorktreeFrom
+            | BranchMenuItem::CopyName
+            | BranchMenuItem::LoadingRemotes
+            | BranchMenuItem::PushTag
+            | BranchMenuItem::PushTagTo(_) => {}
         }
         false
     }
 
-    fn checkout_branch(&self, branch: Branch, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+    fn run_tag_menu_item(
+        &mut self,
+        item: BranchMenuItem,
+        tag: String,
+        operations: &BranchOperations,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> bool {
+        match item {
+            BranchMenuItem::Checkout => self.checkout_tag(&tag, window, cx),
+            BranchMenuItem::NewBranchFrom => {
+                self.create_branch_base = Some(NamedRevision::tag(&tag).reference);
+                self.enter_prompt_state(PickerState::CreateBranch, window, cx);
+                return true;
+            }
+            BranchMenuItem::MergeIntoCurrent => {
+                // Git prefers the tag if a branch has the same name.
+                self.spawn_repo_job(
+                    format!("git merge {tag}"),
+                    move |repo| repo.merge_branch(tag),
+                    window,
+                    cx,
+                );
+            }
+            BranchMenuItem::Delete => {
+                operations.delete_tag(tag, window, cx);
+            }
+            BranchMenuItem::PushTag => {
+                self.open_menu_page(MenuPage::PushTag(tag), window, cx);
+                return true;
+            }
+            BranchMenuItem::PushTagTo(remote) => operations.push_tag(tag, remote, window, cx),
+            _ => {}
+        }
+        false
+    }
+
+    fn checkout_tag(&self, tag: &str, window: &mut Window, cx: &mut App) {
+        let revision = NamedRevision::tag(tag).reference.to_string();
+        self.spawn_repo_job(
+            format!("git checkout --detach {tag}"),
+            move |repo| repo.checkout_revision(revision),
+            window,
+            cx,
+        );
+    }
+
+    /// Returns whether the popup should stay open, to ask for the name of a new branch.
+    fn checkout_branch(
+        &mut self,
+        branch: Branch,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> bool {
+        if self.has_conflicting_namesake(&branch) {
+            self.create_branch_base = Some(self.unambiguous_name(&branch).into());
+            self.enter_prompt_state(PickerState::CreateBranch, window, cx);
+            return true;
+        }
         let Some(repo) = self.repo.clone() else {
-            return;
+            return false;
         };
         cx.spawn(async move |_, cx| {
             repo.update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
@@ -1781,6 +2219,7 @@ impl BranchListDelegate {
             anyhow::Ok(())
         })
         .detach_and_prompt_err("Failed to change branch", window, cx, |_, _, _| None);
+        false
     }
 
     fn delete_at(
@@ -2011,24 +2450,57 @@ impl BranchListDelegate {
                     )
                     .into_any_element(),
             ),
-            Entry::MenuItem { item, label } => Some(
-                ListItem::new(format!("vcs-menu-item-{ix}"))
+            Entry::MenuItem {
+                item,
+                label,
+                is_enabled,
+                starts_group,
+            } => {
+                let color = if !is_enabled {
+                    Color::Disabled
+                } else if *item == BranchMenuItem::Delete {
+                    Color::Error
+                } else {
+                    Color::Default
+                };
+                let icon_color = if color == Color::Default {
+                    Color::Muted
+                } else {
+                    color
+                };
+                let row = ListItem::new(format!("vcs-menu-item-{ix}"))
                     .inset(true)
                     .spacing(ListItemSpacing::Sparse)
                     .toggle_state(selected)
+                    .disabled(!is_enabled)
                     .child(
                         h_flex()
                             .w_full()
                             .gap_2p5()
                             .child(
                                 Icon::new(item.icon())
-                                    .color(Color::Muted)
+                                    .color(icon_color)
                                     .size(IconSize::Small),
                             )
-                            .child(Label::new(label.clone()).single_line()),
+                            .child(Label::new(label.clone()).color(color).single_line()),
                     )
-                    .into_any_element(),
-            ),
+                    .when(item.opens_submenu(), |this| {
+                        this.end_slot(
+                            Icon::new(IconName::ChevronRight)
+                                .color(Color::Muted)
+                                .size(IconSize::Small),
+                        )
+                    });
+                Some(
+                    v_flex()
+                        .w_full()
+                        .when(*starts_group, |this| {
+                            this.mt_1().pt_1().border_t_1().border_color(divider_color)
+                        })
+                        .child(row)
+                        .into_any_element(),
+                )
+            }
             Entry::PromptValue { value } => {
                 let label = match self.state {
                     PickerState::RenameBranch => format!("Rename to \"{value}\""),
@@ -2075,7 +2547,7 @@ impl BranchListDelegate {
         label: &Option<SharedString>,
         cx: &mut Context<Picker<Self>>,
     ) -> AnyElement {
-        let is_favorite = !branch.is_remote() && self.favorites.contains(branch.name());
+        let is_favorite = self.favorites.contains(branch.name());
         let (icon, icon_color) = if branch.is_head {
             (IconName::Tag, Color::Warning)
         } else if is_favorite {
@@ -2372,13 +2844,13 @@ impl PickerDelegate for BranchListDelegate {
         _cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         if matches!(self.state, PickerState::BranchMenu)
-            && let Some(target) = &self.menu_target
+            && let Some(page) = self.menu_pages.last()
         {
             return Some(
                 div()
                     .pt_1p5()
                     .mb_neg_0p5()
-                    .child(ListSubHeader::new(target.name().to_string()).inset(true))
+                    .child(ListSubHeader::new(page.revision().name).inset(true))
                     .into_any_element(),
             );
         }
@@ -2420,6 +2892,10 @@ impl PickerDelegate for BranchListDelegate {
         _: &mut Context<Picker<Self>>,
     ) {
         self.selected_index = ix;
+    }
+
+    fn can_select(&self, ix: usize, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {
+        self.matches.get(ix).is_none_or(Entry::is_enabled)
     }
 
     fn update_matches(
@@ -2549,21 +3025,31 @@ impl PickerDelegate for BranchListDelegate {
                 .update(cx, |picker, cx| {
                     match picker.delegate.state {
                         PickerState::BranchMenu => {
-                            let Some(target) = picker.delegate.menu_target.clone() else {
+                            let Some(page) = picker.delegate.menu_pages.last() else {
                                 picker.delegate.matches = Vec::new();
                                 return;
                             };
-                            let current = picker.delegate.current_branch_name(cx);
-                            let is_favorite = picker.delegate.favorites.contains(target.name());
-                            let lowercase_query = query.to_lowercase();
-                            picker.delegate.matches =
-                                branch_menu_items(&target, current.as_deref(), is_favorite)
-                                    .into_iter()
-                                    .filter(|entry| {
-                                        entry.name().to_lowercase().contains(&lowercase_query)
-                                    })
-                                    .collect();
-                            picker.delegate.selected_index = 0;
+                            let mut entries = picker.delegate.menu_entries(page, cx);
+                            if !query.is_empty() {
+                                let lowercase_query = query.to_lowercase();
+                                entries.retain(|entry| {
+                                    entry.name().to_lowercase().contains(&lowercase_query)
+                                });
+                                for entry in &mut entries {
+                                    if let Entry::MenuItem { starts_group, .. } = entry {
+                                        *starts_group = false;
+                                    }
+                                }
+                            }
+                            // The remotes of a tag arrive while its menu is open.
+                            let selected_index = picker.delegate.selected_index;
+                            let can_stay = picker.delegate.last_query == query
+                                && entries.get(selected_index).is_some_and(Entry::is_enabled);
+                            if !can_stay {
+                                picker.delegate.selected_index =
+                                    entries.iter().position(Entry::is_enabled).unwrap_or(0);
+                            }
+                            picker.delegate.matches = entries;
                             picker.delegate.last_query = query;
                             return;
                         }
@@ -2726,25 +3212,25 @@ impl PickerDelegate for BranchListDelegate {
                 return;
             }
             Entry::Tag { name, .. } => {
-                let revision = name.clone();
-                self.spawn_repo_job(
-                    format!("git checkout --detach {revision}"),
-                    move |repo| repo.checkout_revision(revision),
-                    window,
-                    cx,
-                );
+                if !matches!(self.state, PickerState::CheckoutRevision) {
+                    self.open_tag_menu(name.clone(), window, cx);
+                    return;
+                }
+                self.checkout_tag(name, window, cx);
             }
-            Entry::MenuItem { item, .. } => {
-                if self.run_menu_item(*item, window, cx) {
+            Entry::MenuItem {
+                item, is_enabled, ..
+            } => {
+                if !is_enabled || self.run_menu_item(item.clone(), window, cx) {
                     return;
                 }
             }
             Entry::PromptValue { value } => match self.state {
                 PickerState::RenameBranch => {
-                    let (Some(target), new_name) = (self.menu_target.clone(), value.clone()) else {
+                    let Some(MenuPage::Branch(target)) = self.menu_pages.last() else {
                         return;
                     };
-                    let old_name = target.name().to_string();
+                    let (old_name, new_name) = (target.name().to_string(), value.clone());
                     self.spawn_repo_job(
                         format!("git branch -m {old_name} {new_name}"),
                         move |repo| repo.rename_branch(old_name, new_name),
@@ -2793,23 +3279,9 @@ impl PickerDelegate for BranchListDelegate {
                     return;
                 }
 
-                let Some(repo) = self.repo.clone() else {
+                if self.checkout_branch(branch.clone(), window, cx) {
                     return;
-                };
-
-                let branch = branch.clone();
-                cx.spawn(async move |_, cx| {
-                    repo.update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
-                        .await??;
-
-                    anyhow::Ok(())
-                })
-                .detach_and_prompt_err(
-                    "Failed to change branch",
-                    window,
-                    cx,
-                    |_, _, _| None,
-                );
+                }
             }
             Entry::NewUrl { url } => {
                 self.state = PickerState::CreateRemote(url.clone().into());
@@ -2860,13 +3332,13 @@ impl PickerDelegate for BranchListDelegate {
             self.state,
             PickerState::BranchMenu | PickerState::RenameBranch
         ) {
-            self.close_branch_menu(window, cx);
+            self.leave_menu_page(window, cx);
         }
         None
     }
 
     fn dismissed(&mut self, _: &mut Window, cx: &mut Context<Picker<Self>>) {
-        self.menu_target = None;
+        self.menu_pages.clear();
         self.create_branch_base = None;
         self.state = PickerState::List;
         cx.emit(DismissEvent);
@@ -3475,6 +3947,13 @@ impl PickerDelegate for BranchListDelegate {
 
 #[cfg(test)]
 impl BranchListDelegate {
+    pub(crate) fn entry_names(&self) -> Vec<String> {
+        self.matches
+            .iter()
+            .map(|entry| entry.name().to_string())
+            .collect()
+    }
+
     pub(crate) fn open_menu_of(
         &mut self,
         name: &str,
@@ -3880,6 +4359,150 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// One line for each entry: `| ` starts a group and `-` marks what is disabled.
+    fn describe_menu(entries: Vec<Entry>) -> Vec<String> {
+        entries
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::MenuItem {
+                    label,
+                    is_enabled,
+                    starts_group,
+                    ..
+                } => format!(
+                    "{}{}{label}",
+                    if starts_group { "| " } else { "" },
+                    if is_enabled { "" } else { "-" }
+                ),
+                other => panic!("not an entry of a menu: {other:?}"),
+            })
+            .collect()
+    }
+
+    fn tracking_branch(name: &str, is_head: bool) -> Branch {
+        let mut branch = create_test_branch(name, is_head, None, None);
+        branch.upstream = Some(Upstream {
+            ref_name: format!("refs/remotes/origin/{name}").into(),
+            tracking: UpstreamTracking::Gone,
+        });
+        branch
+    }
+
+    #[test]
+    fn test_menu_of_the_current_branch() {
+        let context = BranchMenuContext {
+            current: Some("main".to_string()),
+            is_favorite: true,
+            has_tracked_branch: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            describe_menu(branch_menu_items(&tracking_branch("main", true), &context)),
+            [
+                "New Branch from 'main'…",
+                "New Worktree from 'main'…",
+                "| Show Diff with Working Tree",
+                "| Update",
+                "Push…",
+                "Tracked Branch 'origin/main'",
+                "| Rename…",
+                "Copy Branch Name",
+                "Remove from Favorites",
+                "Show History",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_menu_of_another_branch() {
+        let mut context = BranchMenuContext {
+            current: Some("main".to_string()),
+            ..Default::default()
+        };
+        let expected = [
+            "Checkout",
+            "-Checkout and Update",
+            "New Branch from 'work'…",
+            "New Worktree from 'work'…",
+            "Checkout and Rebase onto 'main'",
+            "| Compare with 'main'",
+            "Show Diff with Working Tree",
+            "Show History",
+            "| Rebase 'main' onto 'work'",
+            "Merge 'work' into 'main'",
+            "| -Update",
+            "Push…",
+            "| Rename…",
+            "Copy Branch Name",
+            "Add to Favorites",
+            "Delete",
+        ];
+        let untracked = create_test_branch("work", false, None, None);
+        assert_eq!(
+            describe_menu(branch_menu_items(&untracked, &context)),
+            expected
+        );
+        context.is_remote_busy = true;
+        let tracking = tracking_branch("work", false);
+        assert_eq!(
+            describe_menu(branch_menu_items(&tracking, &context)),
+            expected
+        );
+        context.is_remote_busy = false;
+        context.is_in_other_worktree = true;
+        assert_eq!(
+            describe_menu(branch_menu_items(&tracking, &context))[..6],
+            [
+                "Checkout",
+                "-Checkout and Update",
+                "Open Existing Worktree",
+                "New Branch from 'work'…",
+                "New Worktree from 'work'…",
+                "-Checkout and Rebase onto 'main'",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_menu_of_a_remote_branch_without_a_current_one() {
+        let context = BranchMenuContext {
+            head_commit: Some("0123456789abcdef".to_string()),
+            ..Default::default()
+        };
+        let branch = create_test_branch("work", false, Some("origin"), None);
+        assert_eq!(
+            describe_menu(branch_menu_items(&branch, &context)),
+            [
+                "Checkout",
+                "New Branch from 'origin/work'…",
+                "New Worktree from 'origin/work'…",
+                "Checkout and Rebase onto '01234567'",
+                "| Compare with 'HEAD'",
+                "Show Diff with Working Tree",
+                "Show History",
+                "| -Rebase 'HEAD' onto 'origin/work'",
+                "Merge 'origin/work' into 'HEAD'",
+                "Pull into '01234567' Using Rebase",
+                "Pull into '01234567' Using Merge",
+                "| Copy Branch Name",
+                "Add to Favorites",
+                "Delete",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_menu_of_a_tag() {
+        let pushes = |remotes: Option<&[SharedString]>| {
+            describe_menu(tag_menu_items("v1", remotes)).split_off(8)
+        };
+        assert_eq!(pushes(None), ["| -Loading…"]);
+        assert!(pushes(Some(&[])).is_empty());
+        let remotes = ["a", "b", "c", "d", "e", "f"].map(SharedString::new_static);
+        assert_eq!(pushes(Some(&remotes[..2])), ["| Push to a", "Push to b"]);
+        assert_eq!(pushes(Some(&remotes)), ["| Push Tag"]);
+    }
+
     #[gpui::test]
     async fn test_tree_rows_and_branch_menu_operations(cx: &mut TestAppContext) {
         init_test(cx);
@@ -4001,7 +4624,7 @@ mod tests {
         });
         cx.run_until_parked();
         fs.with_git_state(path!("/dir/.git").as_ref(), false, |state| {
-            assert_eq!(state.detached_revision.as_deref(), Some("v1.0"));
+            assert_eq!(state.detached_revision.as_deref(), Some("refs/tags/v1.0"));
             assert_eq!(state.current_branch_name, None);
         })
         .unwrap();

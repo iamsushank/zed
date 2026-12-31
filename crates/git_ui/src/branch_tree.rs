@@ -6,7 +6,7 @@ use git::repository::Branch;
 use gpui::{App, AppContext as _, SharedString, TaskExt as _};
 use util::ResultExt;
 
-const DEFAULT_FAVORITE_BRANCHES: [&str; 2] = ["master", "main"];
+const DEFAULT_FAVORITE_BRANCHES: [&str; 4] = ["master", "main", "origin/master", "origin/main"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BranchSection {

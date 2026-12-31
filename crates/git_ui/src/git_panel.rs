@@ -6417,6 +6417,10 @@ impl GitPanel {
         cx.notify();
     }
 
+    pub(crate) fn has_pending_remote_operation(&self) -> bool {
+        self.pending_remote_operation.is_some()
+    }
+
     /// Runs Git commands that talk to a remote and can ask for a password, like a push does.
     /// The caller shows the error.
     pub(crate) fn run_remote_operation<T: 'static>(
@@ -11689,10 +11693,6 @@ impl GitPanel {
     pub(crate) fn expand_all_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.collapsed_sections.clear();
         self.update_visible_entries(window, cx);
-    }
-
-    pub(crate) fn has_pending_remote_operation(&self) -> bool {
-        self.pending_remote_operation.is_some()
     }
 }
 

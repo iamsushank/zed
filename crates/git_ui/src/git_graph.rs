@@ -1684,6 +1684,7 @@ pub struct GitGraph {
     branch_sidebar_filter: Entity<Editor>,
     branch_sidebar_collapsed: HashSet<SharedString>,
     embedded_mode: bool,
+    is_comparison: bool,
     branch_sidebar_visible: bool,
     search_regex: bool,
     user_filter: Option<SharedString>,
@@ -2133,6 +2134,20 @@ impl GitGraph {
         Self::new_inner(repo_id, git_store, workspace, log_source, true, window, cx)
     }
 
+    /// A log of a fixed range, without what would choose another branch or path.
+    pub(crate) fn new_comparison(
+        repo_id: RepositoryId,
+        git_store: Entity<GitStore>,
+        workspace: WeakEntity<Workspace>,
+        range: LogSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new_embedded(repo_id, git_store, workspace, Some(range), window, cx);
+        this.is_comparison = true;
+        this
+    }
+
     fn new_inner(
         repo_id: RepositoryId,
         git_store: Entity<GitStore>,
@@ -2303,6 +2318,7 @@ impl GitGraph {
             branch_sidebar_filter,
             branch_sidebar_collapsed: HashSet::default(),
             embedded_mode,
+            is_comparison: false,
             branch_sidebar_visible: true,
             search_regex: false,
             user_filter: None,
@@ -4414,10 +4430,10 @@ impl GitGraph {
                             })),
                     ),
             )
-            .child(branch_pill)
+            .when(!self.is_comparison, |this| this.child(branch_pill))
             .child(user_menu)
             .child(date_menu)
-            .child(paths_menu)
+            .when(!self.is_comparison, |this| this.child(paths_menu))
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -6097,9 +6113,10 @@ impl Render for GitGraph {
                     this.child(self.render_commit_view_resize_handle(window, cx))
                         .child(self.render_commit_detail_panel(window, cx))
                 })
-                .when(self.embedded_mode && self.selected_entry_idx.is_none(), |this| {
-                    this.child(self.render_empty_commit_detail_panel(cx))
-                })
+                .when(
+                    self.embedded_mode && !self.is_comparison && self.selected_entry_idx.is_none(),
+                    |this| this.child(self.render_empty_commit_detail_panel(cx)),
+                )
         };
 
         div()
@@ -6144,11 +6161,12 @@ impl Render for GitGraph {
             .child(
                 h_flex()
                     .size_full()
-                    .when(self.embedded_mode, |this| {
+                    .when(self.embedded_mode && !self.is_comparison, |this| {
                         this.child(self.render_left_toolbar(cx))
                     })
                     .when(
                         !self.is_path_history()
+                            && !self.is_comparison
                             && (!self.embedded_mode || self.branch_sidebar_visible),
                         |this| this.child(self.render_branch_sidebar(cx)),
                     )
@@ -6236,6 +6254,13 @@ impl Item for GitGraph {
                 .file_name()
                 .map(|name| SharedString::from(name.to_string()))
                 .unwrap_or_else(|| SharedString::from(path.as_unix_str().to_string()));
+        }
+        if let LogSource::Branch(name) = &self.log_source
+            && let Some(name) = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix))
+        {
+            return format!("Log: {name}").into();
         }
 
         self.get_repository(cx)
