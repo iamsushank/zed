@@ -522,6 +522,155 @@ async fn the_toolbar_button_shelves_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_shelf_tab_counts_the_shelves(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    assert_eq!(
+        fixture.panel.read_with(cx, |panel, _| panel.shelf_count()),
+        0
+    );
+    click("ICON-Download", cx);
+    wait_until("the number of shelves", cx, |cx| {
+        fixture.panel.read_with(cx, |panel, _| panel.shelf_count()) == 1
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn the_preview_follows_the_selection(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "changed a\n"), ("b.txt", "changed b\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    assert!(cx.debug_bounds("git-panel-diff-preview").is_none());
+    click("ICON-EditorPreview", cx);
+    for (path, text) in [("a.txt", "changed a\n"), ("b.txt", "changed b\n")] {
+        wait_until("the list of changes", cx, |cx| {
+            fixture.panel.update_in(cx, |panel, window, cx| {
+                cx.notify();
+                panel.select_file(path, window, cx)
+            })
+        })
+        .await;
+        wait_until("the preview", cx, |cx| {
+            fixture
+                .panel
+                .read_with(cx, |panel, cx| panel.previewed_text(cx))
+                .as_deref()
+                == Some(text)
+        })
+        .await;
+    }
+    assert!(cx.debug_bounds("git-panel-diff-preview").is_some());
+    click("ICON-EditorPreview", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-panel-diff-preview").is_none());
+}
+
+#[gpui::test]
+async fn the_opened_file_is_selected_in_a_collapsed_list(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("folder/b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("folder/b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let workspace = fixture.workspace.clone();
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                fixture.root.join("folder/b.txt"),
+                Default::default(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        panel.select_file("a.txt", window, cx);
+        panel.collapse_all_rows(window, cx);
+    });
+    cx.run_until_parked();
+    click("ICON-Crosshair", cx);
+    assert_eq!(
+        fixture
+            .panel
+            .read_with(cx, |panel, _| panel.selected_path())
+            .as_deref(),
+        Some("folder/b.txt")
+    );
+}
+
+#[gpui::test]
+async fn committing_without_a_message_asks_for_one(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(
+        &[("a.txt", "one\n"), ("b.txt", "one\n")],
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until("the list of changes", cx, |cx| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.select_file("a.txt", window, cx)
+        })
+    })
+    .await;
+    assert!(cx.debug_bounds("git-panel-missing-message").is_none());
+    click("git-panel-commit-button", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-panel-missing-message").is_some());
+    assert_eq!(fixture.changed_files(cx).len(), 2);
+
+    cx.simulate_input("A message");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-panel-missing-message").is_none());
+}
+
+#[gpui::test]
+async fn long_names_can_be_scrolled_to(cx: &mut TestAppContext) {
+    let long_path = format!("folder/{}.txt", "long_name_".repeat(20));
+    let (fixture, mut cx) = open(
+        &[(&long_path, "one\n"), ("z.txt", "one\n")],
+        &[(&long_path, "two\n"), ("z.txt", "two\n")],
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.git_panel.get_or_insert_default().tree_view = Some(true);
+            })
+        })
+    });
+    cx.run_until_parked();
+    wait_until("the list of changes", cx, |cx| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.select_file(&long_path, window, cx)
+        })
+    })
+    .await;
+    let overflow = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        fixture
+            .panel
+            .read_with(cx, |panel, _| panel.horizontal_overflow())
+    };
+    assert!(overflow(cx) > gpui::px(0.));
+    // Nothing long is left in the list.
+    fixture
+        .panel
+        .update_in(cx, |panel, window, cx| panel.collapse_all_rows(window, cx));
+    assert_eq!(overflow(cx), gpui::px(0.));
+}
+
+#[gpui::test]
 async fn the_tab_lists_and_unshelves(cx: &mut TestAppContext) {
     let (fixture, mut cx) = open(
         &[("src/ui/a.txt", "one\n"), ("src/ui/b.txt", "one\n")],

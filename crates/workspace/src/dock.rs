@@ -1474,6 +1474,7 @@ impl Render for PanelButtons {
                 };
 
                 let focus_handle = dock.panel_button_focus_handle(window, cx);
+                let workspace_for_tooltip = is_stripe.then(|| workspace.clone());
                 let icon_label = entry.panel.icon_label(window, cx);
 
                 Some(
@@ -1590,7 +1591,27 @@ impl Render for PanelButtons {
                                 })
                                 .when(!is_active, |this| {
                                     this.tooltip(move |_window, cx| {
-                                        Tooltip::for_action(tooltip.clone(), &*tooltip_action, cx)
+                                        // A focused panel binds its own shortcut to hiding it, so
+                                        // look the shortcut up from the editor area.
+                                        let editor_area = workspace_for_tooltip
+                                            .as_ref()
+                                            .and_then(|workspace| workspace.upgrade())
+                                            .map(|workspace| {
+                                                workspace.read(cx).active_pane().focus_handle(cx)
+                                            });
+                                        match editor_area {
+                                            Some(focus_handle) => Tooltip::for_action_in(
+                                                tooltip.clone(),
+                                                &*tooltip_action,
+                                                &focus_handle,
+                                                cx,
+                                            ),
+                                            None => Tooltip::for_action(
+                                                tooltip.clone(),
+                                                &*tooltip_action,
+                                                cx,
+                                            ),
+                                        }
                                     })
                                 });
 

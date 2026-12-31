@@ -25,6 +25,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - diff.svg (from vcs/diff.svg)
 - diff_split.svg (from diff/sideBySide.svg)
 - diff_unified.svg (from diff/unified.svg)
+- editor_preview.svg (from general/editorPreview.svg)
 - ellipsis.svg (from general/moreHorizontal.svg)
 - eye.svg (from general/show.svg)
 - eye_off.svg (from general/hide.svg)

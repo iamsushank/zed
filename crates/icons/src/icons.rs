@@ -118,6 +118,7 @@ pub enum IconName {
     EditorCursor,
     EditorEmacs,
     EditorJetBrains,
+    EditorPreview,
     EditorSublime,
     EditorVsCode,
     Ellipsis,

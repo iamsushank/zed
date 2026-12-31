@@ -186,8 +186,14 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let group_id = format!("checkbox_group_{:?}", self.id);
+        let is_solid = !self.disabled
+            && !self.placeholder
+            && !matches!(self.style, ToggleStyle::Custom(_))
+            && self.toggle_state != ToggleState::Unselected;
         let color = if self.disabled {
             Color::Disabled
+        } else if is_solid {
+            Color::Custom(gpui::white())
         } else {
             Color::Selected
         };
@@ -210,8 +216,12 @@ impl RenderOnce for Checkbox {
             ToggleState::Unselected => None,
         };
 
-        let bg_color = self.bg_color(cx);
-        let border_color = self.border_color(cx);
+        let (bg_color, border_color) = if is_solid {
+            let accent = cx.theme().colors().border_focused;
+            (accent, accent)
+        } else {
+            (self.bg_color(cx), self.border_color(cx))
+        };
         let hover_border_color = border_color.alpha(0.7);
 
         let size = Self::container_size();

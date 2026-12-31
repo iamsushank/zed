@@ -97,18 +97,44 @@ impl SoloDiffView {
             return Task::ready(Ok(existing));
         }
 
+        let project = workspace.read(cx).project().clone();
+        let view = Self::load(
+            entry.repo_path,
+            repository,
+            diff_base,
+            project,
+            workspace.clone(),
+            window,
+            cx,
+        );
+        window.spawn(cx, async move |cx| {
+            let view = view.await?;
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+                view
+            })
+        })
+    }
+
+    /// Loads the diff of a file without adding it to a pane.
+    pub(crate) fn load(
+        repo_path: RepoPath,
+        repository: Entity<Repository>,
+        diff_base: DiffBase,
+        project: Entity<Project>,
+        workspace: Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Entity<Self>>> {
         let Some(project_path) = repository
             .read(cx)
-            .repo_path_to_project_path(&entry.repo_path, cx)
+            .repo_path_to_project_path(&repo_path, cx)
         else {
             return Task::ready(Err(anyhow::anyhow!(
-                "could not resolve repository path {:?}",
-                entry.repo_path
+                "could not resolve repository path {repo_path:?}"
             )));
         };
 
-        let project = workspace.read(cx).project().clone();
-        let repo_path = entry.repo_path;
         window.spawn(cx, async move |cx| {
             let buffer = project
                 .update(cx, |project, cx| {
@@ -118,26 +144,33 @@ impl SoloDiffView {
             let loaded_diff_buffer =
                 Self::buffer_diff_for_diff_base(&project, buffer, &diff_base, cx).await?;
 
-            workspace.update_in(cx, |workspace, window, cx| {
-                let workspace_handle = cx.entity();
-                let view = cx.new(|cx| {
-                    Self::new(
-                        project,
-                        repository,
-                        repo_path,
-                        diff_base,
-                        loaded_diff_buffer,
-                        workspace_handle,
-                        window,
-                        cx,
-                    )
-                });
-
-                workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
-
-                view
+            cx.new_window_entity(|window, cx| {
+                Self::new(
+                    project,
+                    repository,
+                    repo_path,
+                    diff_base,
+                    loaded_diff_buffer,
+                    workspace,
+                    window,
+                    cx,
+                )
             })
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn displayed_text(&self, cx: &App) -> String {
+        self.loaded_diff_buffer.display_buffer.read(cx).text()
+    }
+
+    /// For showing the diff outside of a pane, where nothing would save an edit.
+    pub(crate) fn set_read_only(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor
+                .rhs_editor()
+                .update(cx, |editor, _| editor.set_read_only(true));
+        });
     }
 
     async fn buffer_diff_for_diff_base(

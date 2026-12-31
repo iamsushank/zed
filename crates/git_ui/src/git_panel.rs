@@ -11,7 +11,7 @@ use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::CommitAvatar;
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
-use crate::project_diff::{Diff, ProjectDiff};
+use crate::project_diff::ProjectDiff;
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::shelf_tab::ShelfTab;
 use crate::shelf_ui;
@@ -55,10 +55,10 @@ use git::{
 };
 use gpui::{
     AbsoluteLength, Action, Anchor, AnyElement, AsyncApp, AsyncWindowContext, ClickEvent,
-    ClipboardItem, DismissEvent, Empty, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
-    MouseButton, MouseDownEvent, Pixels, Point, PromptLevel, ReadGlobal, ScrollStrategy,
-    Subscription, Task, TaskExt, TextStyle, UniformListScrollHandle, WeakEntity, actions, anchored,
-    deferred, uniform_list,
+    ClipboardItem, DismissEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    KeyContext, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, Pixels, Point,
+    PromptLevel, ReadGlobal, ScrollStrategy, Subscription, Task, TaskExt, TextStyle,
+    UniformListScrollHandle, WeakEntity, actions, anchored, canvas, deferred, uniform_list,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
@@ -121,6 +121,9 @@ const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const RECENT_COMMIT_COUNT: usize = 3;
 // TODO: We should revise this part. It seems the indentation width is not aligned with the one in project panel
 const TREE_INDENT: f32 = 16.0;
+const NOTHING_TO_PREVIEW: &str = "Select a file to preview its changes";
+/// A panel narrower than this shows the diff preview below the changes.
+const PREVIEW_STACKED_BELOW: Pixels = px(560.);
 const MAX_HISTORY_TAG_CHIPS: usize = 3;
 // Horizontal offset that aligns the tree indent guides with the row icon column.
 const INDENT_GUIDE_LEFT_OFFSET: gpui::Pixels = gpui::px(19.);
@@ -702,6 +705,31 @@ struct SerializedGitPanel {
     /// `None` means the user never toggled it, so the setting decides.
     #[serde(default)]
     commit_editor_collapsed: Option<bool>,
+    #[serde(default)]
+    diff_preview: bool,
+}
+
+/// The diff of the selected file, inside the panel.
+struct SelectionPreview {
+    /// What `content` shows or is loading.
+    shown: Option<(EntityId, RepoPath, DiffBase)>,
+    content: SelectionPreviewContent,
+    load: Task<()>,
+}
+
+enum SelectionPreviewContent {
+    Message(SharedString),
+    Diff(Entity<SoloDiffView>),
+}
+
+impl SelectionPreview {
+    fn new() -> Self {
+        Self {
+            shown: None,
+            content: SelectionPreviewContent::Message(NOTHING_TO_PREVIEW.into()),
+            load: Task::ready(()),
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1464,6 +1492,12 @@ pub struct GitPanel {
     stash_entries: GitStash,
     stash_list: Option<Entity<StashList>>,
     shelf_tab: Option<Entity<ShelfTab>>,
+    shelf_count: usize,
+    shelf_count_task: Task<()>,
+    selection_preview: Option<SelectionPreview>,
+    width: Pixels,
+    /// Set when a commit was asked for without a message.
+    is_message_missing: bool,
     include_tracked_by_default: bool,
     /// The tracked files that the user left out of the next commit, by repository. Only used
     /// while nothing is staged, since the index says what is included otherwise.
@@ -1625,6 +1659,9 @@ impl GitPanel {
         let signoff_enabled = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.signoff_enabled);
+        let has_diff_preview = serialized_panel
+            .as_ref()
+            .is_some_and(|panel| panel.diff_preview);
         let commit_editor_was_serialized = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.commit_editor_collapsed.is_some());
@@ -1806,6 +1843,12 @@ impl GitPanel {
                     | GitStoreEvent::RepositoryAdded
                     | GitStoreEvent::RepositoryRemoved(_)
                     | GitStoreEvent::ActiveRepositoryChanged(_) => {
+                        if matches!(
+                            event,
+                            GitStoreEvent::RepositoryAdded | GitStoreEvent::RepositoryRemoved(_)
+                        ) {
+                            this.refresh_shelf_count(cx);
+                        }
                         this.schedule_update(window, cx);
                     }
                     GitStoreEvent::GlobalConfigurationUpdated => {
@@ -1892,6 +1935,11 @@ impl GitPanel {
                 stash_entries: Default::default(),
                 stash_list: None,
                 shelf_tab: None,
+                shelf_count: 0,
+                shelf_count_task: Task::ready(()),
+                selection_preview: has_diff_preview.then(SelectionPreview::new),
+                width: px(0.),
+                is_message_missing: false,
                 include_tracked_by_default: GitPanelSettings::get_global(cx)
                     .include_tracked_by_default,
                 unchecked_paths: HashMap::default(),
@@ -1919,6 +1967,13 @@ impl GitPanel {
                 change_entry_indices: HashMap::default(),
             };
 
+            if let Some(events) = shelf::events(cx) {
+                cx.subscribe(&events, |this, _, _: &shelf::ShelvesChanged, cx| {
+                    this.refresh_shelf_count(cx)
+                })
+                .detach();
+            }
+            this.refresh_shelf_count(cx);
             this.schedule_update(window, cx);
             this
         })
@@ -2425,6 +2480,7 @@ impl GitPanel {
             .commit_editor_toggled
             .then_some(self.commit_editor_layout.is_collapsed());
         let commit_messages = self.serialized_commit_messages(cx);
+        let diff_preview = self.selection_preview.is_some();
         let kvp = KeyValueStore::global(cx);
 
         self.pending_serialization = cx.spawn(async move |git_panel, cx| {
@@ -2452,6 +2508,7 @@ impl GitPanel {
                             signoff_enabled,
                             commit_messages,
                             commit_editor_collapsed,
+                            diff_preview,
                         })?,
                     )
                     .await?;
@@ -4900,7 +4957,9 @@ impl GitPanel {
         let askpass = self.askpass_delegate("git commit", window, cx);
         let commit_message = self.custom_or_suggested_commit_message(window, cx);
 
+        self.is_message_missing = commit_message.is_none();
         let Some(mut message) = commit_message else {
+            cx.notify();
             self.commit_editor
                 .read(cx)
                 .focus_handle(cx)
@@ -6391,6 +6450,171 @@ impl GitPanel {
         self.update_visible_entries(window, cx);
     }
 
+    fn select_opened_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.workspace.upgrade().and_then(|workspace| {
+            workspace
+                .read(cx)
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx))
+        }) else {
+            return;
+        };
+        let sections = self
+            .active_repository
+            .as_ref()
+            .and_then(|repository| repository.read(cx).project_path_to_repo_path(&path, cx))
+            .and_then(|path| self.projected_entries_by_path.get(&path))
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| entry.section)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let Some(section) = sections.first() else {
+            return;
+        };
+        if sections
+            .iter()
+            .all(|section| self.collapsed_sections.contains(section))
+        {
+            self.collapsed_sections.remove(section);
+            self.update_visible_entries(window, cx);
+        }
+        self.clear_marks();
+        self.select_entry_by_path(path, window, cx);
+        self.list_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_selection_preview(&mut self, cx: &mut Context<Self>) {
+        self.selection_preview = match self.selection_preview {
+            Some(_) => None,
+            None => Some(SelectionPreview::new()),
+        };
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    fn update_selection_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection_preview.is_none() {
+            return;
+        }
+        let selected = self
+            .selected_entry
+            .filter(|_| !self.has_marks())
+            .and_then(|index| {
+                let path = self.entries.get(index)?.status_entry()?.repo_path.clone();
+                let base = Self::diff_base_for_section(self.section_for_entry_index(index));
+                Some((self.active_repository.clone()?, path, base))
+            });
+        let key = selected
+            .as_ref()
+            .map(|(repository, path, base)| (repository.entity_id(), path.clone(), base.clone()));
+        let project = self.project.clone();
+        let workspace = self.workspace.upgrade();
+        let Some(preview) = self.selection_preview.as_mut() else {
+            return;
+        };
+        if preview.shown == key {
+            return;
+        }
+        preview.shown = key;
+        let (Some((repository, path, base)), Some(workspace)) = (selected, workspace) else {
+            preview.content = SelectionPreviewContent::Message(NOTHING_TO_PREVIEW.into());
+            preview.load = Task::ready(());
+            return;
+        };
+        let view = SoloDiffView::load(path, repository, base, project, workspace, window, cx);
+        // The previous diff stays until then, so that moving through the list does not flicker.
+        preview.load = cx.spawn(async move |this, cx| {
+            let content = match view.await {
+                Ok(view) => {
+                    view.update(cx, |view, cx| view.set_read_only(cx));
+                    SelectionPreviewContent::Diff(view)
+                }
+                Err(error) => SelectionPreviewContent::Message(format!("{error:#}").into()),
+            };
+            this.update(cx, |this, cx| {
+                if let Some(preview) = this.selection_preview.as_mut() {
+                    preview.content = content;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn render_selection_preview(&self, is_stacked: bool, cx: &App) -> Option<impl IntoElement> {
+        let preview = self.selection_preview.as_ref()?;
+        Some(
+            div()
+                .debug_selector(|| "git-panel-diff-preview".into())
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .border_color(cx.theme().colors().border)
+                .map(|this| {
+                    if is_stacked {
+                        this.w_full().border_t_1()
+                    } else {
+                        this.h_full().border_l_1()
+                    }
+                })
+                .child(match &preview.content {
+                    SelectionPreviewContent::Message(message) => v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Label::new(message.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element(),
+                    SelectionPreviewContent::Diff(view) => view.clone().into_any_element(),
+                }),
+        )
+    }
+
+    fn refresh_shelf_count(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        let stores = if shelf::unsupported_reason(project, cx).is_some() {
+            Vec::new()
+        } else {
+            // Without a place for shelves there are none.
+            project
+                .repositories(cx)
+                .values()
+                .filter_map(|repository| shelf::store_of(repository.read(cx), cx).ok())
+                .collect::<Vec<_>>()
+        };
+        if stores.is_empty() {
+            self.shelf_count = 0;
+            self.shelf_count_task = Task::ready(());
+            return;
+        }
+        self.shelf_count_task = cx.spawn(async move |this, cx| {
+            let count = cx
+                .background_spawn(async move {
+                    let mut count = 0;
+                    for store in stores {
+                        count += store.list()?.shelves.len();
+                    }
+                    anyhow::Ok(count)
+                })
+                .await;
+            let Some(count) = count.log_err() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.shelf_count = count;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
     fn toggle_directory(&mut self, key: &TreeKey, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.view_mode.tree_state_mut() {
             let expanded = state.expanded_dirs.entry(key.clone()).or_insert(true);
@@ -6474,6 +6698,7 @@ impl GitPanel {
         self.active_repository = new_active_repository;
         if active_repository_changed {
             self.stash_list = None;
+            self.refresh_shelf_count(cx);
             self.update_active_history_sha(cx);
             self.reset_branch_state(window, cx);
         }
@@ -6980,7 +7205,20 @@ impl GitPanel {
             }
         }
 
-        self.max_width_item_index = max_width_item_index;
+        self.max_width_item_index = match &self.view_mode {
+            // The list only knows the rows that are not inside a collapsed directory.
+            GitPanelViewMode::Tree(state) => state
+                .logical_indices
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, index)| {
+                    self.entries.get(**index).and_then(|entry| {
+                        self.width_estimate_for_list_entry(is_tree_view, entry, path_style)
+                    })
+                })
+                .map(|(position, _)| position),
+            GitPanelViewMode::Flat => max_width_item_index,
+        };
 
         self.grouped_by_staging = group_by_staging_state;
         if let Some(repository) = self.active_repository.as_ref()
@@ -7530,7 +7768,12 @@ impl GitPanel {
                 status.depth,
             )),
             GitListEntry::Directory(dir) => {
-                Some(Self::item_width_estimate(0, dir.name.len(), dir.depth))
+                const FILE_COUNT_WIDTH: usize = " 10 files".len();
+                Some(Self::item_width_estimate(
+                    FILE_COUNT_WIDTH,
+                    dir.name.len(),
+                    dir.depth,
+                ))
             }
             GitListEntry::Header(_) | GitListEntry::EmptySection(_) => None,
         }
@@ -7783,23 +8026,32 @@ impl GitPanel {
     }
 
     pub fn configure_commit_button(&self, cx: &mut Context<Self>) -> (bool, &'static str) {
+        if let Some(reason) = self.commit_disabled_reason(cx) {
+            (false, reason)
+        } else if !self.has_commit_message(cx) {
+            (false, "No commit message")
+        } else {
+            (true, self.commit_button_title())
+        }
+    }
+
+    /// Why nothing can be committed, whatever the message is.
+    fn commit_disabled_reason(&self, cx: &App) -> Option<&'static str> {
         if self.generate_commit_message_task.is_some() {
-            (false, "Generating commit message...")
+            Some("Generating commit message...")
         } else if self.has_unstaged_conflicts() {
-            (false, "You must resolve conflicts before committing")
+            Some("You must resolve conflicts before committing")
         } else if !self.has_staged_changes()
             && !self.commits_unstaged_changes()
             && !self.amend_pending
         {
-            (false, self.nothing_to_commit_reason())
+            Some(self.nothing_to_commit_reason())
         } else if self.pending_commit.is_some() {
-            (false, "Commit in progress")
-        } else if !self.has_commit_message(cx) {
-            (false, "No commit message")
+            Some("Commit in progress")
         } else if !self.has_write_access(cx) {
-            (false, "You do not have write access to this project")
+            Some("You do not have write access to this project")
         } else {
-            (true, self.commit_button_title())
+            None
         }
     }
 
@@ -7896,28 +8148,17 @@ impl GitPanel {
 
         let is_branch_mode = self.is_branch_mode();
         let tree_view = GitPanelSettings::get_global(cx).tree_view;
-        let focus_handle = self.list_focus_handle.clone();
-        let shelve_focus_handle = focus_handle.clone();
+        let shelve_focus_handle = self.list_focus_handle.clone();
         let shelve_disabled_reason = self.shelve_disabled_reason(cx);
 
-        let view_diff_button = IconButton::new("diff-button", IconName::Diff)
-            .icon_size(IconSize::Small)
-            .tooltip(move |_window, cx| {
-                if is_branch_mode {
-                    Tooltip::simple("View Branch Diff", cx)
-                } else {
-                    Tooltip::for_action_in("Show Diff", &Diff, &focus_handle, cx)
-                }
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.is_branch_mode() {
+        let view_diff_button = is_branch_mode.then(|| {
+            IconButton::new("diff-button", IconName::Diff)
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text("View Branch Diff"))
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_branch_diff(None, window, cx);
-                } else {
-                    cx.defer(|cx| {
-                        cx.dispatch_action(&Diff);
-                    })
-                }
-            }));
+                }))
+        });
 
         Some(
             h_flex()
@@ -7983,17 +8224,27 @@ impl GitPanel {
                                     })),
                             )
                         })
-                        .child(view_diff_button)
+                        .children(view_diff_button)
                         .child(self.render_view_options_menu("view_options_menu"))
                         .when(!is_branch_mode, |this| {
                             this.child(
-                                IconButton::new("toggle-tree-view", IconName::ListTree)
+                                IconButton::new("preview-diff", IconName::EditorPreview)
                                     .icon_size(IconSize::Small)
-                                    .toggle_state(tree_view)
-                                    .tooltip(Tooltip::text("Group By Directory"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_tree_view(&ToggleTreeView, window, cx);
+                                    .toggle_state(self.selection_preview.is_some())
+                                    .tooltip(Tooltip::text("Preview Diff"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_selection_preview(cx);
                                     })),
+                            )
+                            .child(
+                                div().ml_1p5().child(
+                                    IconButton::new("select-opened-file", IconName::Crosshair)
+                                        .icon_size(IconSize::Small)
+                                        .tooltip(Tooltip::text("Select Opened File"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.select_opened_file(window, cx);
+                                        })),
+                                ),
                             )
                             .when(tree_view, |this| {
                                 this.child(
@@ -8251,7 +8502,9 @@ impl GitPanel {
                         this.flex_1().min_h_0()
                     })
                     .border_t_1()
-                    .border_color(if title_exceeds_limit {
+                    .border_color(if self.is_message_missing {
+                        cx.theme().status().error_border
+                    } else if title_exceeds_limit {
                         cx.theme().status().warning_border
                     } else {
                         cx.theme().colors().border
@@ -8284,6 +8537,20 @@ impl GitPanel {
                                 .child(vertical_buttons),
                         )
                     })
+                    .when(self.is_message_missing, |this| {
+                        this.child(
+                            h_flex()
+                                .debug_selector(|| "git-panel-missing-message".into())
+                                .px_2()
+                                .py_1()
+                                .bg(cx.theme().status().error_background)
+                                .child(
+                                    Label::new("Specify commit message")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Error),
+                                ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .id("commit-footer")
@@ -8303,8 +8570,10 @@ impl GitPanel {
     }
 
     fn render_commit_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (can_commit, tooltip) = self.configure_commit_button(cx);
-        let can_commit = can_commit && !self.modal_open;
+        let disabled_reason = self.commit_disabled_reason(cx);
+        let tooltip = disabled_reason.unwrap_or_else(|| self.commit_button_title());
+        // Committing without a message asks for one.
+        let can_commit = disabled_reason.is_none() && !self.modal_open;
         let can_push = can_commit && self.can_push_and_pull(cx);
         let title = self.commit_button_title();
         let label = if self.amend_pending {
@@ -8330,16 +8599,18 @@ impl GitPanel {
             gpui::white().opacity(0.7)
         };
 
-        v_flex()
+        h_flex()
             .id("commit-wrapper")
             .w_full()
-            .gap_1p5()
+            .flex_wrap()
+            .gap_2()
             .child(
                 h_flex().child(
-                    div()
+                    h_flex()
                         .id(format!("commit-button-{title}"))
+                        .debug_selector(|| "git-panel-commit-button".into())
+                        .h(ButtonSize::Medium.rems())
                         .px_3()
-                        .py_1()
                         .rounded_md()
                         .bg(commit_bg)
                         .text_color(commit_fg)
@@ -8386,34 +8657,30 @@ impl GitPanel {
                 ),
             )
             .child(
+                Button::new("commit-and-push-button", "Commit and Push…")
+                    .size(ButtonSize::Medium)
+                    .style(ButtonStyle::Outlined)
+                    .disabled(!can_push)
+                    .on_click({
+                        let git_panel = cx.weak_entity();
+                        move |_, window, cx| {
+                            telemetry::event!("Git Committed And Pushed", source = "Git Panel");
+                            git_panel
+                                .update(cx, |git_panel, cx| {
+                                    let options = git_panel.commit_options();
+                                    git_panel.commit_changes_then_push(options, window, cx);
+                                })
+                                .ok();
+                        }
+                    })
+                    .tooltip(Tooltip::text(
+                        "Commit the changes and push them to the remote",
+                    )),
+            )
+            .child(
                 h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_1p5()
-                    .child(
-                        Button::new("commit-and-push-button", "Commit and Push…")
-                            .style(ButtonStyle::Outlined)
-                            .disabled(!can_push)
-                            .on_click({
-                                let git_panel = cx.weak_entity();
-                                move |_, window, cx| {
-                                    telemetry::event!(
-                                        "Git Committed And Pushed",
-                                        source = "Git Panel"
-                                    );
-                                    git_panel
-                                        .update(cx, |git_panel, cx| {
-                                            let options = git_panel.commit_options();
-                                            git_panel.commit_changes_then_push(options, window, cx);
-                                        })
-                                        .ok();
-                                }
-                            })
-                            .tooltip(Tooltip::text(
-                                "Commit the changes and push them to the remote",
-                            )),
-                    )
+                    .flex_1()
+                    .justify_end()
                     .child(self.render_commit_settings_menu(cx)),
             )
     }
@@ -8451,6 +8718,7 @@ impl GitPanel {
         let pill = |id: &'static str,
                     label: &'static str,
                     tab: GitPanelTab,
+                    count: usize,
                     tooltip_action: Option<Box<dyn Action>>| {
             let active = active_tab == tab;
             let focus_handle = focus_handle.clone();
@@ -8470,7 +8738,15 @@ impl GitPanel {
                 .when(!active, |this| {
                     this.hover(|style| style.bg(cx.theme().colors().element_hover))
                 })
+                .gap_1p5()
                 .child(Label::new(label).color(if active { Color::Default } else { Color::Muted }))
+                .when(count > 0, |this| {
+                    this.child(
+                        Label::new(count.to_string())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
                 .when_some(tooltip_action, |this, action| {
                     this.tooltip(Tooltip::for_action_title_in(
                         format!("Toggle {label} Tab"),
@@ -8497,10 +8773,23 @@ impl GitPanel {
                         "changes-tab",
                         "Commit",
                         GitPanelTab::Changes,
+                        0,
                         Some(ActivateChangesTab.boxed_clone()),
                     ))
-                    .child(pill("stash-tab", "Stash", GitPanelTab::Stash, None))
-                    .child(pill("shelf-tab", "Shelf", GitPanelTab::Shelf, None)),
+                    .child(pill(
+                        "stash-tab",
+                        "Stash",
+                        GitPanelTab::Stash,
+                        self.stash_entries.entries.len(),
+                        None,
+                    ))
+                    .child(pill(
+                        "shelf-tab",
+                        "Shelf",
+                        GitPanelTab::Shelf,
+                        self.shelf_count,
+                        None,
+                    )),
             )
             .child(
                 h_flex().gap_0p5().child(self.render_panel_menu(cx)).child(
@@ -9662,6 +9951,11 @@ impl GitPanel {
                         .group("entries")
                         .size_full()
                         .flex_grow_1()
+                        .with_horizontal_sizing_behavior(if is_tree_view {
+                            ListHorizontalSizingBehavior::Unconstrained
+                        } else {
+                            ListHorizontalSizingBehavior::FitList
+                        })
                         .with_width_from_item(self.max_width_item_index)
                         .track_scroll(&self.scroll_handle),
                     )
@@ -9795,7 +10089,10 @@ impl GitPanel {
             )
             .child(
                 Label::new(header.title())
-                    .weight(gpui::FontWeight::SEMIBOLD)
+                    .when(
+                        !matches!(section, Section::New | Section::Conflict),
+                        |label| label.weight(gpui::FontWeight::SEMIBOLD),
+                    )
                     .single_line(),
             )
             .when(file_count > 0, |this| {
@@ -10212,8 +10509,13 @@ impl GitPanel {
         let dragged_filename: SharedString = display_name.clone().into();
 
         let name_row = h_flex()
-            .min_w_0()
-            .flex_1()
+            .map(|this| {
+                if tree_view {
+                    this.flex_none()
+                } else {
+                    this.min_w_0().flex_1()
+                }
+            })
             .gap_1()
             .when(settings.file_icons, |this| {
                 let icon = file_icon
@@ -10230,8 +10532,7 @@ impl GitPanel {
                 if tree_view {
                     this.child(
                         self.entry_label(display_name, label_color)
-                            .when(status.is_deleted(), Label::strikethrough)
-                            .truncate(),
+                            .when(status.is_deleted(), Label::strikethrough),
                     )
                 } else {
                     this.child(self.path_formatted(
@@ -10341,9 +10642,13 @@ impl GitPanel {
             })
             .child(
                 h_flex()
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
+                    .map(|this| {
+                        if tree_view {
+                            this.flex_grow_1().flex_shrink_0()
+                        } else {
+                            this.min_w_0().flex_1().overflow_hidden()
+                        }
+                    })
                     .child(name_row),
             )
             .when(GitPanelSettings::get_global(cx).diff_stats, |el| {
@@ -10489,13 +10794,10 @@ impl GitPanel {
             .map(Vec::len)
             .unwrap_or_default();
         let name_row = h_flex()
-            .min_w_0()
+            .flex_none()
             .gap_1()
             .child(folder_icon)
-            .child(
-                self.entry_label(entry.name.clone(), Color::Default)
-                    .truncate(),
-            )
+            .child(self.entry_label(entry.name.clone(), Color::Default))
             .when(file_count > 0, |this| {
                 this.child(div().flex_none().child(self.entry_label(
                     format!(
@@ -10935,6 +11237,30 @@ impl GitPanel {
 
 #[cfg(test)]
 impl GitPanel {
+    pub(crate) fn shelf_count(&self) -> usize {
+        self.shelf_count
+    }
+
+    pub(crate) fn selected_path(&self) -> Option<String> {
+        let entry = self.entries.get(self.selected_entry?)?.status_entry()?;
+        Some(entry.repo_path.as_unix_str().to_string())
+    }
+
+    pub(crate) fn previewed_text(&self, cx: &App) -> Option<String> {
+        match &self.selection_preview.as_ref()?.content {
+            SelectionPreviewContent::Diff(view) => Some(view.read(cx).displayed_text(cx)),
+            SelectionPreviewContent::Message(message) => Some(message.to_string()),
+        }
+    }
+
+    pub(crate) fn horizontal_overflow(&self) -> Pixels {
+        self.scroll_handle.0.borrow().base_handle.max_offset().x
+    }
+
+    pub(crate) fn collapse_all_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_all_expanded(false, window, cx);
+    }
+
     pub(crate) fn shelf_tab(&self) -> Option<&Entity<ShelfTab>> {
         self.shelf_tab.as_ref()
     }
@@ -11031,6 +11357,16 @@ impl GitPanel {
 
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_message_missing && !self.commit_editor.read(cx).is_empty(cx) {
+            self.is_message_missing = false;
+        }
+        let has_preview = self.selection_preview.is_some()
+            && self.active_tab == GitPanelTab::Changes
+            && !self.is_branch_mode();
+        if has_preview {
+            self.update_selection_preview(window, cx);
+        }
+        let is_preview_stacked = self.width < PREVIEW_STACKED_BELOW;
         let project = self.project.read(cx);
         let has_entries = !self.entries.is_empty();
         let has_write_access = self.has_write_access(cx);
@@ -11135,37 +11471,80 @@ impl Render for GitPanel {
                     .size_full()
                     .child(self.render_tab_bar(cx))
                     .map(|this| match self.active_tab {
-                        GitPanelTab::Changes => this
-                            .children(self.render_changes_header(window, cx))
-                            .when(!self.commit_editor_layout.is_expanded(), |this| {
-                                this.map(|this| {
-                                    if let Some(repo) = self.active_repository.clone()
-                                        && has_entries
-                                    {
-                                        this.child(self.render_entries(
-                                            has_write_access,
-                                            repo,
-                                            window,
-                                            cx,
-                                        ))
-                                    } else {
-                                        this.child(self.render_empty_state(cx).into_any_element())
-                                    }
+                        GitPanelTab::Changes => {
+                            let changes = v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .children(self.render_changes_header(window, cx))
+                                .when(!self.commit_editor_layout.is_expanded(), |this| {
+                                    this.map(|this| {
+                                        if let Some(repo) = self.active_repository.clone()
+                                            && has_entries
+                                        {
+                                            this.child(self.render_entries(
+                                                has_write_access,
+                                                repo,
+                                                window,
+                                                cx,
+                                            ))
+                                        } else {
+                                            this.child(
+                                                self.render_empty_state(cx).into_any_element(),
+                                            )
+                                        }
+                                    })
                                 })
-                            })
-                            .when(self.commit_editor_layout.is_expanded(), |this| {
-                                this.child(
-                                    div()
-                                        .id("git-panel-list-context")
-                                        .size_0()
-                                        .key_context(self.list_dispatch_context(cx))
-                                        .track_focus(&self.list_focus_handle),
-                                )
-                            })
-                            .children(self.render_footer(window, cx))
-                            .when(self.amend_pending, |this| {
-                                this.child(self.render_pending_amend(cx))
-                            }),
+                                .when(self.commit_editor_layout.is_expanded(), |this| {
+                                    this.child(
+                                        div()
+                                            .id("git-panel-list-context")
+                                            .size_0()
+                                            .key_context(self.list_dispatch_context(cx))
+                                            .track_focus(&self.list_focus_handle),
+                                    )
+                                })
+                                .when(has_preview && is_preview_stacked, |this| {
+                                    this.children(self.render_selection_preview(true, cx))
+                                })
+                                .children(self.render_footer(window, cx))
+                                .when(self.amend_pending, |this| {
+                                    this.child(self.render_pending_amend(cx))
+                                });
+                            let panel = cx.weak_entity();
+                            this.child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .when(has_preview, |this| {
+                                        this.child(
+                                            canvas(
+                                                move |bounds, _, cx| {
+                                                    panel
+                                                        .update(cx, |panel, cx| {
+                                                            if panel.width != bounds.size.width {
+                                                                panel.width = bounds.size.width;
+                                                                cx.notify();
+                                                            }
+                                                        })
+                                                        .log_err();
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .absolute()
+                                            .size_full(),
+                                        )
+                                    })
+                                    .child(changes)
+                                    .when(has_preview && !is_preview_stacked, |this| {
+                                        this.children(self.render_selection_preview(false, cx))
+                                    }),
+                            )
+                        }
                         GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
                         GitPanelTab::Stash => {
                             let stash_list = self.ensure_stash_list(window, cx);
@@ -15167,6 +15546,7 @@ mod tests {
                 signoff_enabled: false,
                 commit_messages: panel.serialized_commit_messages(cx),
                 commit_editor_collapsed: None,
+                diff_preview: false,
             }
         });
 
@@ -15211,6 +15591,7 @@ mod tests {
         let mismatched_serialized_panel = SerializedGitPanel {
             signoff_enabled: false,
             commit_editor_collapsed: None,
+            diff_preview: false,
             commit_messages: BTreeMap::from_iter([(
                 path!("/root/other-project").to_string(),
                 SerializedCommitMessage {
@@ -15310,6 +15691,7 @@ mod tests {
             signoff_enabled: false,
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
+            diff_preview: false,
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -15406,6 +15788,7 @@ mod tests {
             signoff_enabled: false,
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
+            diff_preview: false,
         });
 
         // Simulate a restart and restore from the serialized state.
