@@ -188,3 +188,7 @@ Coloured completion item kind icons copied unmodified from the OpenIDEA source t
 - template.svg / template_dark.svg (from expui/nodes/template.svg)
 - type.svg / type_dark.svg (from expui/nodes/type.svg)
 - variable.svg / variable_dark.svg (from expui/nodes/variable.svg)
+
+## Drawings from the OpenIDEA source code
+
+- git_ref_label.svg (the reference label of `src/features/vcs/GitLog.module.css`)

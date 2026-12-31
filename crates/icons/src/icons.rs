@@ -183,6 +183,7 @@ pub enum IconName {
     GitIncoming,
     GitMergeConflict,
     GitOutgoing,
+    GitRefLabel,
     GitPush,
     GitWorktree,
     Gitea,

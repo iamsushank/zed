@@ -1,3 +1,5 @@
+mod log_layout;
+
 pub use crate::commit_context_menu::{CopyCommitSha, CopyCommitTag, OpenCommitView};
 use crate::{
     commit_context_menu::{
@@ -29,6 +31,7 @@ use gpui::{
     container_query, deferred, point, prelude::*, px, uniform_list,
 };
 use language::line_diff;
+use log_layout::{GitIdentity, LANE_COLOR_COUNT, LogViewOptions};
 use markdown::{Markdown, MarkdownElement};
 use menu::{Cancel, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use picker::{Picker, PickerDelegate};
@@ -924,6 +927,8 @@ struct CommitEntry {
     data: Arc<InitialGraphCommitData>,
     lane: usize,
     color_idx: usize,
+    /// Whether `HEAD` contains the commit; only known if the graph tracks it.
+    on_head_branch: bool,
 }
 
 type ActiveLaneIdx = usize;
@@ -1014,6 +1019,10 @@ struct GraphData {
     lines: Vec<Rc<CommitLine>>,
     active_commit_lines: HashMap<CommitLineKey, usize>,
     active_commit_lines_by_parent: HashMap<Oid, SmallVec<[usize; 1]>>,
+    tracks_head_branch: bool,
+    /// Commits of the current branch that were not added yet. Children come before their
+    /// parents, so one pass finds the whole branch.
+    head_branch_parents: HashSet<Oid>,
 }
 
 impl GraphData {
@@ -1030,7 +1039,14 @@ impl GraphData {
             lines: Vec::default(),
             active_commit_lines: HashMap::default(),
             active_commit_lines_by_parent: HashMap::default(),
+            tracks_head_branch: false,
+            head_branch_parents: HashSet::default(),
         }
+    }
+
+    fn tracking_head_branch(mut self) -> Self {
+        self.tracks_head_branch = true;
+        self
     }
 
     fn clear(&mut self) {
@@ -1041,6 +1057,7 @@ impl GraphData {
         self.lines.clear();
         self.active_commit_lines.clear();
         self.active_commit_lines_by_parent.clear();
+        self.head_branch_parents.clear();
         self.next_color = BranchColor(0);
         self.max_commit_count = AllCommitCount::NotLoaded;
         self.max_lanes = 0;
@@ -1167,10 +1184,22 @@ impl GraphData {
 
             self.max_lanes = self.max_lanes.max(self.lane_states.len());
 
+            let on_head_branch = self.tracks_head_branch
+                && (self.head_branch_parents.remove(&commit.sha)
+                    || commit
+                        .ref_names
+                        .iter()
+                        .any(|name| name.as_ref() == "HEAD" || name.starts_with("HEAD -> ")));
+            if on_head_branch {
+                self.head_branch_parents
+                    .extend(commit.parents.iter().copied());
+            }
+
             self.commits.push(Rc::new(CommitEntry {
                 data: commit.clone(),
                 lane: commit_lane,
                 color_idx: commit_color.0 as usize,
+                on_head_branch,
             }));
         }
 
@@ -1684,6 +1713,9 @@ pub struct GitGraph {
     branch_sidebar_filter: Entity<Editor>,
     branch_sidebar_collapsed: HashSet<SharedString>,
     embedded_mode: bool,
+    view_options: LogViewOptions,
+    git_identity: Option<GitIdentity>,
+    _git_identity_task: Task<()>,
     is_comparison: bool,
     branch_sidebar_visible: bool,
     search_regex: bool,
@@ -2021,8 +2053,16 @@ impl GitGraph {
         (raw * scale).round() / scale
     }
 
+    fn list_row_height(&self, window: &Window, cx: &App) -> Pixels {
+        if self.embedded_mode {
+            Self::log_row_height(window)
+        } else {
+            Self::row_height(window, cx)
+        }
+    }
+
     fn visible_row_count(&self, window: &Window, cx: &App) -> usize {
-        let row_height = Self::row_height(window, cx);
+        let row_height = self.list_row_height(window, cx);
         let viewport_height = self
             .table_interaction_state
             .read(cx)
@@ -2171,8 +2211,11 @@ impl GitGraph {
         cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify())
             .detach();
 
-        let accent_colors = cx.theme().accents();
-        let graph = GraphData::new(accent_colors_count(accent_colors));
+        let graph = if embedded_mode {
+            GraphData::new(LANE_COLOR_COUNT).tracking_head_branch()
+        } else {
+            GraphData::new(accent_colors_count(cx.theme().accents()))
+        };
         let log_source = log_source.unwrap_or_default();
         let log_order = LogOrder::default();
 
@@ -2328,6 +2371,13 @@ impl GitGraph {
             branch_sidebar_filter,
             branch_sidebar_collapsed: HashSet::default(),
             embedded_mode,
+            view_options: if embedded_mode {
+                LogViewOptions::load(cx)
+            } else {
+                LogViewOptions::default()
+            },
+            git_identity: None,
+            _git_identity_task: Task::ready(()),
             is_comparison: false,
             branch_sidebar_visible: true,
             search_regex: false,
@@ -2353,6 +2403,9 @@ impl GitGraph {
         .detach();
 
         this.fetch_initial_graph_data(cx);
+        if embedded_mode {
+            this.load_git_identity(cx);
+        }
         this
     }
 
@@ -2717,6 +2770,43 @@ impl GitGraph {
         .into_any_element()
     }
 
+    fn prefetch_commit_data(
+        &self,
+        range: Range<usize>,
+        repository: &Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
+        const FETCH_RANGE: usize = 100;
+        repository.update(cx, |repository, cx| {
+            self.graph_data.commits[range.start.saturating_sub(FETCH_RANGE)
+                ..(range.end + FETCH_RANGE).min(self.graph_data.commits.len().saturating_sub(1))]
+                .iter()
+                .for_each(|commit| {
+                    repository.fetch_commit_data(commit.data.sha, false, cx);
+                });
+        });
+    }
+
+    fn search_highlights(&self, subject: &str) -> Vec<Range<usize>> {
+        let QueryState::Confirmed((query, _)) = &self.search_state.state else {
+            return Vec::new();
+        };
+        if self.search_state.case_sensitive {
+            return subject
+                .match_indices(query.as_str())
+                .map(|(start, matched)| start..start + matched.len())
+                .collect();
+        }
+        subject
+            .to_lowercase()
+            .match_indices(&query.to_lowercase())
+            .map(|(start, matched)| start..start + matched.len())
+            .filter(|range| {
+                subject.is_char_boundary(range.start) && subject.is_char_boundary(range.end)
+            })
+            .collect()
+    }
+
     fn render_table_rows(
         &mut self,
         range: Range<usize>,
@@ -2741,16 +2831,7 @@ impl GitGraph {
         // We fetch data outside the visible viewport to avoid loading entries when
         // users scroll through the git graph
         if let Some(repository) = repository.as_ref() {
-            const FETCH_RANGE: usize = 100;
-            repository.update(cx, |repository, cx| {
-                self.graph_data.commits[range.start.saturating_sub(FETCH_RANGE)
-                    ..(range.end + FETCH_RANGE)
-                        .min(self.graph_data.commits.len().saturating_sub(1))]
-                    .iter()
-                    .for_each(|commit| {
-                        repository.fetch_commit_data(commit.data.sha, false, cx);
-                    });
-            });
+            self.prefetch_commit_data(range.clone(), repository, cx);
         }
 
         range
@@ -2802,35 +2883,7 @@ impl GitGraph {
                 };
 
                 let subject_label = if is_matched {
-                    let query = match &self.search_state.state {
-                        QueryState::Confirmed((query, _)) => Some(query.clone()),
-                        _ => None,
-                    };
-                    let highlight_ranges = query
-                        .and_then(|q| {
-                            let ranges = if self.search_state.case_sensitive {
-                                subject
-                                    .match_indices(q.as_str())
-                                    .map(|(start, matched)| start..start + matched.len())
-                                    .collect::<Vec<_>>()
-                            } else {
-                                let q = q.to_lowercase();
-                                let subject_lower = subject.to_lowercase();
-
-                                subject_lower
-                                    .match_indices(&q)
-                                    .filter_map(|(start, matched)| {
-                                        let end = start + matched.len();
-                                        subject.is_char_boundary(start).then_some(()).and_then(
-                                            |_| subject.is_char_boundary(end).then_some(start..end),
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                            };
-
-                            (!ranges.is_empty()).then_some(ranges)
-                        })
-                        .unwrap_or_default();
+                    let highlight_ranges = self.search_highlights(&subject);
                     HighlightedLabel::from_ranges(subject, highlight_ranges)
                         .when(!is_selected, |c| c.color(Color::Muted))
                         .truncate()
@@ -3243,6 +3296,10 @@ impl GitGraph {
             self.repo_id = repo_id;
             self.clear_selection();
             self.invalidate_state(cx);
+            if self.embedded_mode {
+                self.git_identity = None;
+                self.load_git_identity(cx);
+            }
         }
     }
 
@@ -4444,6 +4501,8 @@ impl GitGraph {
             .child(user_menu)
             .child(date_menu)
             .when(!self.is_comparison, |this| this.child(paths_menu))
+            .child(div().flex_1())
+            .child(self.render_log_options(cx))
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -5515,6 +5574,321 @@ impl GitGraph {
         }
     }
 
+    fn render_commits_table(
+        &self,
+        display_commit_count: usize,
+        is_client_filtered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_path_history = self.is_path_history();
+        let header_resize_info = HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
+
+        let mut column_filter = self.column_visibility.clone();
+        if is_client_filtered && !is_path_history {
+            column_filter.as_mut_slice()[0] = true;
+            column_filter.as_mut_slice()[1] = true;
+        }
+
+        // The refs and graph columns only exist in the non-path-history layout and are
+        // rendered outside the table, in sync with its scroll position.
+        let refs_visible = !is_client_filtered && self.is_refs_column_visible();
+        let graph_visible = !is_client_filtered && self.is_graph_column_visible();
+
+        let table_offset = self.table_column_offset();
+        let table_filter = column_filter
+            .as_slice()
+            .get(table_offset..table_offset + TABLE_COLUMN_COUNT)
+            .map(|slice| TableRow::from_vec(slice.to_vec(), TABLE_COLUMN_COUNT))
+            .unwrap_or_else(|| TableRow::from_element(false, TABLE_COLUMN_COUNT));
+        let header_widths = redistribute_hidden_widths(
+            &self.column_widths.read(cx).widths_to_render(),
+            Some(&column_filter),
+        );
+        let header_context = TableRenderContext::for_column_widths(Some(header_widths), true)
+            .with_column_filter(Some(column_filter));
+
+        let [
+            refs_fraction,
+            graph_fraction,
+            description_fraction,
+            date_fraction,
+            author_fraction,
+            commit_fraction,
+        ] = self.preview_column_fractions(window, cx);
+        let table_fraction =
+            description_fraction + date_fraction + author_fraction + commit_fraction;
+        let table_width_config = self.table_column_width_config(window, cx);
+
+        let table_collapsed = table_fraction <= f32::EPSILON;
+        let graph_content_width = self.graph_canvas_content_width();
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.deploy_header_context_menu(event.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(render_table_header(
+                        if !is_path_history {
+                            TableRow::from_vec(
+                                vec![
+                                    Label::new("Refs")
+                                        .color(Color::Muted)
+                                        .truncate()
+                                        .into_any_element(),
+                                    Label::new("Graph")
+                                        .color(Color::Muted)
+                                        .truncate()
+                                        .into_any_element(),
+                                    Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element(),
+                                    Label::new("Date").color(Color::Muted).into_any_element(),
+                                    Label::new("Author").color(Color::Muted).into_any_element(),
+                                    Label::new("Commit").color(Color::Muted).into_any_element(),
+                                ],
+                                GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
+                            )
+                        } else {
+                            TableRow::from_vec(
+                                vec![
+                                    Label::new("Description")
+                                        .color(Color::Muted)
+                                        .into_any_element(),
+                                    Label::new("Date").color(Color::Muted).into_any_element(),
+                                    Label::new("Author").color(Color::Muted).into_any_element(),
+                                    Label::new("Commit").color(Color::Muted).into_any_element(),
+                                ],
+                                4,
+                            )
+                        },
+                        header_context,
+                        Some(header_resize_info),
+                        Some(self.column_widths.entity_id()),
+                        cx,
+                    )),
+            )
+            .child({
+                let row_height = Self::row_height(window, cx);
+
+                let graph_canvas = div()
+                    .id("graph-canvas")
+                    .size_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .size_full()
+                            .child(self.render_graph_canvas(window, cx)),
+                    );
+
+                let commits_table = Table::new(4)
+                    .interactable(&self.table_interaction_state)
+                    .hide_row_borders()
+                    .hide_row_hover()
+                    .width_config(table_width_config)
+                    .column_filter(table_filter)
+                    .map_row(self.map_commit_row(row_height, false, cx))
+                    .uniform_list(
+                        "git-graph-commits",
+                        display_commit_count,
+                        cx.processor(Self::render_table_rows),
+                    );
+
+                bind_redistributable_columns(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .size_full()
+                                .when(refs_visible, |this| {
+                                    this.child(
+                                        self.with_graph_row_interactions(
+                                            div().id("refs-column"),
+                                            cx,
+                                        )
+                                        .relative()
+                                        .w(DefiniteLength::Fraction(refs_fraction))
+                                        .h_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(self.render_graph_ref_labels(window, cx)),
+                                    )
+                                })
+                                .when(graph_visible, |this| {
+                                    this.child(
+                                        self.with_graph_row_interactions(
+                                            div().id("graph-column"),
+                                            cx,
+                                        )
+                                        .map(|this| {
+                                            if table_collapsed {
+                                                this.w(graph_content_width)
+                                            } else {
+                                                this.w(DefiniteLength::Fraction(graph_fraction))
+                                            }
+                                        })
+                                        .relative()
+                                        .h_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(graph_canvas),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .tab_index(2)
+                                        .tab_group()
+                                        .tab_stop(false)
+                                        .map(|this| {
+                                            if table_collapsed {
+                                                this.flex_1()
+                                            } else {
+                                                this.w(DefiniteLength::Fraction(table_fraction))
+                                            }
+                                        })
+                                        .h_full()
+                                        .min_w_0()
+                                        .child(commits_table),
+                                ),
+                        )
+                        .child(render_redistributable_columns_resize_handles(
+                            &self.column_widths,
+                            Some(&self.column_visibility),
+                            window,
+                            cx,
+                        )),
+                    self.column_widths.clone(),
+                    Some(self.column_visibility.clone()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn is_list_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .table_interaction_state
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+    }
+
+    fn row_background(
+        &self,
+        index: usize,
+        is_focused: bool,
+        on_head_branch: bool,
+        cx: &App,
+    ) -> Option<Hsla> {
+        let colors = cx.theme().colors();
+        let is_context_menu_target = self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.target_entry_index == Some(index));
+        if self.selected_entry_idx == Some(index) || is_context_menu_target {
+            Some(if is_focused {
+                colors.element_selected
+            } else {
+                colors.element_hover
+            })
+        } else if self.hovered_entry_idx == Some(index) {
+            Some(colors.element_hover.opacity(0.6))
+        } else {
+            on_head_branch.then(|| colors.text_accent.opacity(0.08))
+        }
+    }
+
+    fn map_commit_row(
+        &self,
+        row_height: Pixels,
+        marks_current_branch: bool,
+        cx: &Context<Self>,
+    ) -> impl Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement + use<> {
+        let weak_self = cx.weak_entity();
+        let focus_handle = self.focus_handle.clone();
+        let table_focus_handle = self.table_interaction_state.read(cx).focus_handle.clone();
+        move |(row_index, row), window, cx| {
+            let index = weak_self
+                .read_with(cx, |this, _| this.display_row_to_commit_idx(row_index))
+                .unwrap_or(row_index);
+            let table_focus_handle = table_focus_handle.clone();
+            let is_focused =
+                focus_handle.is_focused(window) || table_focus_handle.is_focused(window);
+            let weak = weak_self.clone();
+            let weak_for_hover = weak.clone();
+            let weak_for_context_menu = weak.clone();
+
+            let background = weak_self
+                .read_with(cx, |this, cx| {
+                    let on_head_branch = marks_current_branch
+                        && this
+                            .graph_data
+                            .commits
+                            .get(index)
+                            .is_some_and(|commit| commit.on_head_branch);
+                    this.row_background(index, is_focused, on_head_branch, cx)
+                })
+                .ok()
+                .flatten();
+
+            row.h(row_height)
+                .cursor_pointer()
+                .when_some(background, |row, background| row.bg(background))
+                .on_hover(move |&is_hovered, _, cx| {
+                    weak_for_hover
+                        .update(cx, |this, cx| {
+                            if is_hovered {
+                                if this.hovered_entry_idx != Some(index) {
+                                    this.hovered_entry_idx = Some(index);
+                                    cx.notify();
+                                }
+                            } else if this.hovered_entry_idx == Some(index) {
+                                this.hovered_entry_idx = None;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                })
+                .on_click(move |event, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.handle_entry_click(
+                            index,
+                            event,
+                            ScrollStrategy::Center,
+                            Some(&table_focus_handle),
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    move |event: &MouseDownEvent, window, cx| {
+                        weak_for_context_menu
+                            .update(cx, |this, cx| {
+                                this.handle_entry_secondary_mouse_down(index, event, window, cx);
+                            })
+                            .ok();
+                    },
+                )
+                .into_any_element()
+        }
+    }
+
     fn handle_graph_click(
         &mut self,
         event: &ClickEvent,
@@ -5812,305 +6186,15 @@ impl Render for GitGraph {
                     this.child(self.render_loading_spinner(cx))
                 })
         } else {
-            let is_path_history = self.is_path_history();
-            let header_resize_info =
-                HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
-
-            let mut column_filter = self.column_visibility.clone();
-            if is_client_filtered && !is_path_history {
-                column_filter.as_mut_slice()[0] = true;
-                column_filter.as_mut_slice()[1] = true;
-            }
-
-            // The refs and graph columns only exist in the non-path-history layout and are
-            // rendered outside the table, in sync with its scroll position.
-            let refs_visible = !is_client_filtered && self.is_refs_column_visible();
-            let graph_visible = !is_client_filtered && self.is_graph_column_visible();
-
-            let table_offset = self.table_column_offset();
-            let table_filter = column_filter
-                .as_slice()
-                .get(table_offset..table_offset + TABLE_COLUMN_COUNT)
-                .map(|slice| TableRow::from_vec(slice.to_vec(), TABLE_COLUMN_COUNT))
-                .unwrap_or_else(|| TableRow::from_element(false, TABLE_COLUMN_COUNT));
-            let header_widths = redistribute_hidden_widths(
-                &self.column_widths.read(cx).widths_to_render(),
-                Some(&column_filter),
-            );
-            let header_context = TableRenderContext::for_column_widths(Some(header_widths), true)
-                .with_column_filter(Some(column_filter));
-
-            let [
-                refs_fraction,
-                graph_fraction,
-                description_fraction,
-                date_fraction,
-                author_fraction,
-                commit_fraction,
-            ] = self.preview_column_fractions(window, cx);
-            let table_fraction =
-                description_fraction + date_fraction + author_fraction + commit_fraction;
-            let table_width_config = self.table_column_width_config(window, cx);
-
-            let table_collapsed = table_fraction <= f32::EPSILON;
-            let graph_content_width = self.graph_canvas_content_width();
+            let commits = if self.embedded_mode {
+                self.render_log_rows(display_commit_count, window, cx)
+            } else {
+                self.render_commits_table(display_commit_count, is_client_filtered, window, cx)
+            };
 
             h_flex()
                 .size_full()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                        this.deploy_header_context_menu(event.position, window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(render_table_header(
-                                    if !is_path_history {
-                                        TableRow::from_vec(
-                                            vec![
-                                                Label::new("Refs")
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element(),
-                                                Label::new("Graph")
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element(),
-                                                Label::new("Description")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                            ],
-                                            GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
-                                        )
-                                    } else {
-                                        TableRow::from_vec(
-                                            vec![
-                                                Label::new("Description")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                            ],
-                                            4,
-                                        )
-                                    },
-                                    header_context,
-                                    Some(header_resize_info),
-                                    Some(self.column_widths.entity_id()),
-                                    cx,
-                                )),
-                        )
-                        .child({
-                            let row_height = Self::row_height(window, cx);
-                            let selected_entry_idx = self.selected_entry_idx;
-                            let hovered_entry_idx = self.hovered_entry_idx;
-                            let context_menu_target_index = self
-                                .context_menu
-                                .as_ref()
-                                .and_then(|menu| menu.target_entry_index);
-                            let weak_self = cx.weak_entity();
-                            let focus_handle = self.focus_handle.clone();
-                            let table_focus_handle =
-                                self.table_interaction_state.read(cx).focus_handle.clone();
-
-                            let graph_canvas = div()
-                                .id("graph-canvas")
-                                .size_full()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .child(self.render_graph_canvas(window, cx)),
-                                );
-
-                            let commits_table = Table::new(4)
-                                .interactable(&self.table_interaction_state)
-                                .hide_row_borders()
-                                .hide_row_hover()
-                                .width_config(table_width_config)
-                                .column_filter(table_filter)
-                                .map_row(move |(row_index, row), window, cx| {
-                                    let index = weak_self
-                                        .read_with(cx, |this, _| {
-                                            this.display_row_to_commit_idx(row_index)
-                                        })
-                                        .unwrap_or(row_index);
-                                    let is_selected = selected_entry_idx == Some(index);
-                                    let is_hovered = hovered_entry_idx == Some(index);
-                                    let is_context_menu_target =
-                                        context_menu_target_index == Some(index);
-                                    let table_focus_handle = table_focus_handle.clone();
-                                    let is_focused = focus_handle.is_focused(window)
-                                        || table_focus_handle.is_focused(window);
-                                    let weak = weak_self.clone();
-                                    let weak_for_hover = weak.clone();
-                                    let weak_for_context_menu = weak.clone();
-
-                                    let hover_bg = cx.theme().colors().element_hover.opacity(0.6);
-                                    let selected_bg = if is_focused {
-                                        cx.theme().colors().element_selected
-                                    } else {
-                                        cx.theme().colors().element_hover
-                                    };
-
-                                    row.h(row_height)
-                                        .cursor_pointer()
-                                        .when(is_selected || is_context_menu_target, |row| {
-                                            row.bg(selected_bg)
-                                        })
-                                        .when(
-                                            is_hovered && !is_selected && !is_context_menu_target,
-                                            |row| row.bg(hover_bg),
-                                        )
-                                        .on_hover(move |&is_hovered, _, cx| {
-                                            weak_for_hover
-                                                .update(cx, |this, cx| {
-                                                    if is_hovered {
-                                                        if this.hovered_entry_idx != Some(index) {
-                                                            this.hovered_entry_idx = Some(index);
-                                                            cx.notify();
-                                                        }
-                                                    } else if this.hovered_entry_idx == Some(index)
-                                                    {
-                                                        this.hovered_entry_idx = None;
-                                                        cx.notify();
-                                                    }
-                                                })
-                                                .ok();
-                                        })
-                                        .on_click(move |event, window, cx| {
-                                            weak.update(cx, |this, cx| {
-                                                this.handle_entry_click(
-                                                    index,
-                                                    event,
-                                                    ScrollStrategy::Center,
-                                                    Some(&table_focus_handle),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            move |event: &MouseDownEvent, window, cx| {
-                                                weak_for_context_menu
-                                                    .update(cx, |this, cx| {
-                                                        this.handle_entry_secondary_mouse_down(
-                                                            index, event, window, cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            },
-                                        )
-                                        .into_any_element()
-                                })
-                                .uniform_list(
-                                    "git-graph-commits",
-                                    display_commit_count,
-                                    cx.processor(Self::render_table_rows),
-                                );
-
-                            bind_redistributable_columns(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .child(
-                                        h_flex()
-                                            .size_full()
-                                            .when(refs_visible, |this| {
-                                                this.child(
-                                                    self.with_graph_row_interactions(
-                                                        div().id("refs-column"),
-                                                        cx,
-                                                    )
-                                                    .relative()
-                                                    .w(DefiniteLength::Fraction(refs_fraction))
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .child(self.render_graph_ref_labels(window, cx)),
-                                                )
-                                            })
-                                            .when(graph_visible, |this| {
-                                                this.child(
-                                                    self.with_graph_row_interactions(
-                                                        div().id("graph-column"),
-                                                        cx,
-                                                    )
-                                                    .map(|this| {
-                                                        if table_collapsed {
-                                                            this.w(graph_content_width)
-                                                        } else {
-                                                            this.w(DefiniteLength::Fraction(
-                                                                graph_fraction,
-                                                            ))
-                                                        }
-                                                    })
-                                                    .relative()
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .child(graph_canvas),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .tab_index(2)
-                                                    .tab_group()
-                                                    .tab_stop(false)
-                                                    .map(|this| {
-                                                        if table_collapsed {
-                                                            this.flex_1()
-                                                        } else {
-                                                            this.w(DefiniteLength::Fraction(
-                                                                table_fraction,
-                                                            ))
-                                                        }
-                                                    })
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .child(commits_table),
-                                            ),
-                                    )
-                                    .child(render_redistributable_columns_resize_handles(
-                                        &self.column_widths,
-                                        Some(&self.column_visibility),
-                                        window,
-                                        cx,
-                                    )),
-                                self.column_widths.clone(),
-                                Some(self.column_visibility.clone()),
-                            )
-                        }),
-                )
+                .child(commits)
                 .on_drag_move::<DraggedSplitHandle>(cx.listener(|this, event, window, cx| {
                     this.commit_details_split_state.update(cx, |state, cx| {
                         state.on_drag_move(event, window, cx);

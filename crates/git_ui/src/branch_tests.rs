@@ -727,11 +727,17 @@ async fn conflicts_of_a_merge_a_rebase_and_a_pull_are_shown(cx: &mut TestAppCont
         fixture.workspace.update_in(cx, |workspace, window, cx| {
             workspace.hide_modal(window, cx);
         });
-        wait_until("the end of the conflicts", cx, |cx| {
+        // A rebase detaches `HEAD`, and the menu names the current branch.
+        wait_until("the state before the conflicts", cx, |cx| {
             fixture.project.read_with(cx, |project, cx| {
-                project
-                    .active_repository(cx)
-                    .is_some_and(|repository| repository.read(cx).status_summary().conflict == 0)
+                project.active_repository(cx).is_some_and(|repository| {
+                    let repository = repository.read(cx);
+                    let is_on_main = repository
+                        .branch
+                        .as_ref()
+                        .is_some_and(|branch| branch.name() == "main");
+                    is_on_main && repository.status_summary().conflict == 0
+                })
             })
         })
         .await;
