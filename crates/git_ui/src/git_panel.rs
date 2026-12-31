@@ -901,10 +901,11 @@ impl StageIntent {
     }
 
     fn label(self, stage_status: impl FnOnce() -> StageStatus) -> &'static str {
-        if self.resolve_with(stage_status) {
-            "Stage"
-        } else {
-            "Unstage"
+        match (self, self.resolve_with(stage_status)) {
+            (StageIntent::Toggle, true) => "Include in Commit",
+            (StageIntent::Toggle, false) => "Exclude from Commit",
+            (_, true) => "Stage",
+            (_, false) => "Unstage",
         }
     }
 }
@@ -10539,7 +10540,11 @@ impl GitPanel {
                                         Tooltip::simple("Conflicts marked as resolved", cx)
                                     } else {
                                         let action = stage_intent.label(|| stage_status);
-                                        Tooltip::simple(format!("{action} Folder"), cx)
+                                        if stage_intent == StageIntent::Toggle {
+                                            Tooltip::simple(action, cx)
+                                        } else {
+                                            Tooltip::simple(format!("{action} Folder"), cx)
+                                        }
                                     }
                                 }),
                         ),
@@ -17454,6 +17459,37 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(opened_item_count(cx), 1);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .item_of_type::<merge_editor::SideBySideDiffView>(cx)
+                    .is_some()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_shortcut_opens_the_side_by_side_diff(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "first": "modified\n",
+            }),
+            &[("first", StatusCode::Modified)],
+        )
+        .await;
+        let cx = &mut cx;
+        cx.update(|_, cx| load_default_and_vim_keymaps(cx));
+        mount_git_panel(&workspace, &panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.selected_entry = entry_index_for_repo_path(panel, &repo_path("first"));
+            panel.list_focus_handle.focus(window, cx);
+        });
+        draw_panel_frames(cx);
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
             assert!(
                 workspace
