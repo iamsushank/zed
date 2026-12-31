@@ -6,6 +6,7 @@ mod plan_chip;
 mod update_version;
 
 use crate::application_menu::{ApplicationMenu, show_menus};
+use crate::main_toolbar::toolbar_chevron;
 use crate::plan_chip::PlanChip;
 use agent_settings::{AgentSettings, WindowLayout};
 use arrayvec::ArrayVec;
@@ -394,10 +395,25 @@ impl Render for TitleBar {
             }
         }
 
+        let toolbar_gap = rems(10. / 15.);
+        let project_tint = title_bar_settings
+            .main_toolbar
+            .then(|| {
+                project_name.as_ref().map(|name| {
+                    let name = util::truncate_and_trailoff(name, MAX_PROJECT_NAME_LENGTH);
+                    workspace::welcome::project_color(&name).opacity(0.22)
+                })
+            })
+            .flatten()
+            .filter(|_| title_bar_settings.show_project_items && !show_menus);
+
         children.push(
             h_flex()
                 .h_full()
                 .gap_0p5()
+                .when(title_bar_settings.main_toolbar, |this| {
+                    this.gap(toolbar_gap)
+                })
                 .map(|title_bar| {
                     let mut render_project_items = title_bar_settings.show_branch_name
                         || title_bar_settings.show_project_items;
@@ -469,6 +485,9 @@ impl Render for TitleBar {
             h_flex()
                 .pr_1()
                 .gap_1()
+                .when(title_bar_settings.main_toolbar, |this| {
+                    this.pr(rems(5. / 15.)).gap(toolbar_gap)
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(title_bar_settings.main_toolbar, |this| {
                     this.child(self.render_main_toolbar(cx))
@@ -505,6 +524,7 @@ impl Render for TitleBar {
         if show_menus {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
+                this.set_tint(None);
                 this.set_children(
                     self.application_menu
                         .clone()
@@ -533,6 +553,7 @@ impl Render for TitleBar {
         } else {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
+                this.set_tint(project_tint);
                 this.set_children(children);
             });
             self.platform_titlebar.clone().into_any_element()
@@ -560,6 +581,7 @@ impl TitleBar {
 
         if show_menus {
             self.platform_titlebar.update(cx, |this, _| {
+                this.set_tint(None);
                 this.set_button_layout(button_layout);
                 this.set_children(Vec::<AnyElement>::new());
             });
@@ -1071,14 +1093,11 @@ impl TitleBar {
                 .trigger(
                     Button::new("version_control_trigger", "Version Control")
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
-                        .color(Color::Muted)
+                        .when(TitleBarSettings::get_global(cx).main_toolbar, |button| {
+                            button.size(ButtonSize::Large)
+                        })
                         .tab_index(0isize)
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        ),
+                        .end_icon(toolbar_chevron()),
                 )
                 .menu(move |window, cx| {
                     Some(ContextMenu::build(window, cx, |menu, _, _| {
@@ -1197,13 +1216,14 @@ impl TitleBar {
                     .trigger_with_tooltip(
                         Button::new("worktree_picker_trigger", display_label)
                             .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                            .label_size(LabelSize::Small)
-                            .color(Color::Muted)
+                            .when(settings.main_toolbar, |button| {
+                                button.size(ButtonSize::Large)
+                            })
                             .tab_index(0isize)
                             .loading(is_creating)
                             .start_icon(
                                 Icon::new(IconName::GitWorktree)
-                                    .size(IconSize::XSmall)
+                                    .size(IconSize::Custom(rems(16. / 15.)))
                                     .color(Color::Muted),
                             ),
                         move |_window, cx| {
@@ -1250,31 +1270,30 @@ impl TitleBar {
                 let trigger = if is_detached_head {
                     Button::new("project_branch_trigger", "Create Branch")
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
+                        .when(settings.main_toolbar, |button| {
+                            button.size(ButtonSize::Large)
+                        })
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(IconName::GitBranchPlus)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(Color::Muted),
                         )
                 } else {
                     Button::new("project_branch_trigger", branch_name)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
-                        .color(Color::Muted)
+                        .when(settings.main_toolbar, |button| {
+                            button.size(ButtonSize::Large)
+                        })
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(branch_icon)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(16. / 15.)))
                                 .color(branch_icon_color),
                         )
                         .status_icons(sync_icons)
                         .when(settings.main_toolbar, |button| {
-                            button.end_icon(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
+                            button.end_icon(toolbar_chevron())
                         })
                 };
 
