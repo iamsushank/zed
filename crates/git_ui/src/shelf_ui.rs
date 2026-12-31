@@ -855,7 +855,11 @@ async fn import_patch(
         .await
 }
 
-pub(crate) fn dialog_frame(title: &'static str, has_preview: bool, cx: &App) -> gpui::Div {
+pub(crate) fn dialog_frame(
+    title: impl Into<SharedString>,
+    has_preview: bool,
+    cx: &App,
+) -> gpui::Div {
     v_flex()
         .elevation_3(cx)
         .w(if has_preview { px(900.) } else { px(540.) })
@@ -864,7 +868,7 @@ pub(crate) fn dialog_frame(title: &'static str, has_preview: bool, cx: &App) -> 
         .child(Headline::new(title).size(HeadlineSize::XSmall))
 }
 
-fn text_field(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
+pub(crate) fn text_field(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
     div()
         .flex_1()
         .px_2()

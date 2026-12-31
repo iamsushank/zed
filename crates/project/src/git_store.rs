@@ -38,7 +38,7 @@ use futures::{
 use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
-    operation::{OperationControl, OperationInProgress, OperationKind, OperationOutcome},
+    operation::{CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome},
     parse_git_remote_url,
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
@@ -4685,6 +4685,8 @@ impl GitStore {
         let mode = match envelope.payload.mode() {
             git_reset::ResetMode::Soft => ResetMode::Soft,
             git_reset::ResetMode::Mixed => ResetMode::Mixed,
+            git_reset::ResetMode::Hard => ResetMode::Hard,
+            git_reset::ResetMode::Keep => ResetMode::Keep,
         };
 
         repository_handle
@@ -7434,6 +7436,8 @@ impl Repository {
                                 mode: match reset_mode {
                                     ResetMode::Soft => git_reset::ResetMode::Soft.into(),
                                     ResetMode::Mixed => git_reset::ResetMode::Mixed.into(),
+                                    ResetMode::Hard => git_reset::ResetMode::Hard.into(),
+                                    ResetMode::Keep => git_reset::ResetMode::Keep.into(),
                                 },
                             })
                             .await?;
@@ -9773,7 +9777,7 @@ impl Repository {
         })
     }
 
-    fn create_ref(&mut self, ref_name: String, commit: String) -> oneshot::Receiver<Result<()>> {
+    pub fn create_ref(&mut self, ref_name: String, commit: String) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         let this = self.this.clone();
         self.send_job(
@@ -10484,6 +10488,80 @@ impl Repository {
                 }
             },
         )
+    }
+
+    pub fn run_commit_operation(
+        &mut self,
+        operation: CommitOperation,
+        commit: Oid,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        let (description, command) = match operation {
+            CommitOperation::CherryPick => ("Git cherry-pick", "cherry-pick"),
+            CommitOperation::Revert => ("Git revert", "revert"),
+            CommitOperation::Undo => ("Git undo commit", "reset --soft"),
+            CommitOperation::Drop => ("Git drop commit", "rebase --interactive"),
+        };
+        self.send_recorded_job(
+            "run_commit_operation",
+            description,
+            Vec::new(),
+            Some(format!("git {command} {}", commit.display_short()).into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .run_commit_operation(operation, commit.to_string(), environment)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    /// The branches of remotes, such as `origin/main`, that contain `commit`.
+    pub fn remote_branches_containing(
+        &mut self,
+        commit: Oid,
+    ) -> oneshot::Receiver<Result<Vec<SharedString>>> {
+        self.send_job(
+            "remote_branches_containing",
+            None,
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.remote_branches_containing(commit.to_string()).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    /// Whether `commit` is `revision` or one of its ancestors.
+    pub fn is_contained(
+        &mut self,
+        commit: Oid,
+        revision: String,
+    ) -> oneshot::Receiver<Result<bool>> {
+        self.send_job("is_contained", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.is_contained(commit.to_string(), revision).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
     }
 
     /// The files with changes of the user that skipping or aborting would throw away.

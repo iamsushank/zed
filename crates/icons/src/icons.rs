@@ -176,6 +176,7 @@ pub enum IconName {
     GitBranch,
     GitBranchLabel,
     GitBranchPlus,
+    GitCherryPick,
     GitCommit,
     GitCurrentBranch,
     GitFetch,

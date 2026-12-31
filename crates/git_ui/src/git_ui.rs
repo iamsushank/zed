@@ -1671,7 +1671,7 @@ mod view_commit_tests {
     }
 
     #[gpui::test]
-    async fn test_create_tag_from_commit_context_menu(cx: &mut TestAppContext) {
+    async fn test_create_tag_at_commit(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = setup_git_repo(cx).await;
         let head = Oid::try_from("abcdef1234567890abcdef1234567890abcdef12")
@@ -1683,39 +1683,16 @@ mod view_commit_tests {
         let cx = &mut VisualTestContext::from_window(*workspace, cx);
         cx.executor().run_until_parked();
 
-        let (repository, focus_handle, workspace_handle) = workspace
-            .update(cx, |workspace, _, cx| {
+        workspace
+            .update(cx, |workspace, window, cx| {
                 let repository = workspace
                     .project()
                     .read(cx)
                     .active_repository(cx)
                     .expect("active repository should exist");
-                (repository, workspace.focus_handle(cx), cx.weak_entity())
+                create_tag_at_commit(selected_commit, false, repository, workspace, window, cx);
             })
             .expect("workspace should exist");
-        let context_menu = cx.update(|window, cx| {
-            commit_context_menu::commit_context_menu(
-                commit_context_menu::CommitContextMenuData {
-                    sha: selected_commit,
-                    tag_names: Vec::new(),
-                },
-                commit_context_menu::CommitContextMenuSource::GitPanel,
-                None,
-                focus_handle,
-                None,
-                Some(repository.downgrade()),
-                workspace_handle,
-                window,
-                cx,
-            )
-        });
-
-        context_menu.update_in(cx, |menu, window, cx| {
-            menu.select_first(&menu::SelectFirst, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
-            menu.select_next(&menu::SelectNext, window, cx);
-            menu.confirm(&Confirm, window, cx);
-        });
 
         let modal = workspace
             .update(cx, |workspace, _, cx| {
@@ -1747,6 +1724,9 @@ mod view_commit_tests {
 }
 #[cfg(test)]
 mod changes_tests;
+
+#[cfg(test)]
+mod commit_operation_tests;
 
 #[cfg(test)]
 mod operation_tests;

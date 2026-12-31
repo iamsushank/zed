@@ -22,6 +22,22 @@ pub enum OperationControl {
     Abort,
 }
 
+/// Why something was not even tried, in words for the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Refusal(pub String);
+
+/// What is done with a commit of the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitOperation {
+    CherryPick,
+    Revert,
+    /// Takes back the latest commit and leaves its changes staged.
+    Undo,
+    /// Removes the commit and its changes from the current branch.
+    Drop,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationInProgress {
     pub kind: OperationKind,
@@ -225,6 +241,16 @@ pub(crate) async fn control_operation(
             .run(&[expected.command(), OperationControl::Skip.flag()])
             .await;
     }
+    outcome(git, git_dir, expected, result, skipped).await
+}
+
+async fn outcome(
+    git: &GitBinary,
+    git_dir: &Path,
+    kind: OperationKind,
+    result: Result<String>,
+    skipped: usize,
+) -> Result<OperationOutcome> {
     if let Err(error) = result {
         let unmerged = unmerged_paths(git).await?;
         if unmerged.is_empty() {
@@ -233,10 +259,227 @@ pub(crate) async fn control_operation(
         return Ok(OperationOutcome::Conflicts(unmerged));
     }
     let current = operation_in_progress(git, git_dir).await;
-    if current.is_some_and(|operation| operation.kind == expected) {
+    if current.is_some_and(|operation| operation.kind == kind) {
         return Ok(OperationOutcome::Paused);
     }
     Ok(OperationOutcome::Finished { skipped })
+}
+
+pub(crate) async fn run_commit_operation(
+    git: GitBinary,
+    mut environment: HashMap<String, String>,
+    git_dir: &Path,
+    operation: CommitOperation,
+    commit: &str,
+) -> Result<OperationOutcome> {
+    if let Some(current) = operation_in_progress(&git, git_dir).await {
+        bail!(Refusal(format!(
+            "Finish or abort the current git {} first",
+            current.kind.command()
+        )));
+    }
+    match operation {
+        CommitOperation::CherryPick => {
+            apply_commit(&git, git_dir, OperationKind::CherryPick, commit).await
+        }
+        CommitOperation::Revert => apply_commit(&git, git_dir, OperationKind::Revert, commit).await,
+        CommitOperation::Undo => undo_commit(&git, commit).await,
+        CommitOperation::Drop => {
+            let todo_file = git_dir.join(format!("drop-{commit}"));
+            std::fs::write(&todo_file, plan_without(&git, commit).await?)?;
+            let editor = format!("cp {}", quote_for_shell(&todo_file));
+            environment.insert("GIT_SEQUENCE_EDITOR".into(), editor);
+            let outcome = drop_commit(&git.envs(environment), git_dir, commit).await;
+            std::fs::remove_file(&todo_file)?;
+            outcome
+        }
+    }
+}
+
+async fn apply_commit(
+    git: &GitBinary,
+    git_dir: &Path,
+    kind: OperationKind,
+    commit: &str,
+) -> Result<OperationOutcome> {
+    let mut arguments = vec![kind.command()];
+    if kind == OperationKind::Revert {
+        arguments.push("--no-edit");
+    }
+    arguments.push(commit);
+    let head = git.run(&["rev-parse", "HEAD"]).await?;
+    let mut result = git.run(&arguments).await;
+    let mut skipped = 0;
+    if let Err(error) = &result {
+        let error = error.to_string();
+        let is_empty = [
+            "nothing to commit",
+            "nothing added to commit",
+            "no changes added to commit",
+            "is now empty",
+        ]
+        .iter()
+        .any(|text| error.contains(text))
+            && unmerged_paths(git).await?.is_empty()
+            && changed_paths(git, &["--cached"]).await?.is_empty()
+            && git.run(&["rev-parse", "HEAD"]).await? == head;
+        if is_empty {
+            skipped = 1;
+            // An empty revert is over already, while an empty pick waits for the user.
+            result = if stopped_commit(git, git_dir, kind).await.is_some() {
+                git.run(&[kind.command(), OperationControl::Skip.flag()])
+                    .await
+            } else {
+                Ok(String::new())
+            };
+        }
+    }
+    outcome(git, git_dir, kind, result, skipped).await
+}
+
+async fn undo_commit(git: &GitBinary, commit: &str) -> Result<OperationOutcome> {
+    let latest = git
+        .run(&["rev-list", "--parents", "--max-count=1", "HEAD"])
+        .await?;
+    let mut ids = latest.split_whitespace();
+    if ids.next() != Some(commit) {
+        bail!(Refusal(
+            "Undo Commit is available only for the latest commit of the current branch".into()
+        ));
+    }
+    match ids.count() {
+        0 => {
+            git.run(&["symbolic-ref", "--quiet", "HEAD"])
+                .await
+                .map_err(|_| {
+                    Refusal("The initial commit cannot be undone on a detached HEAD".into())
+                })?;
+            // The branch is left without a commit, and all files stay staged.
+            git.run(&["update-ref", "-d", "HEAD", commit]).await?;
+        }
+        1 => {
+            git.run(&["reset", "--quiet", "--soft", "HEAD~1", "--"])
+                .await?;
+        }
+        _ => bail!(Refusal(
+            "A merge commit cannot be undone; use Reset Current Branch to Here on its parent \
+             instead"
+                .into()
+        )),
+    }
+    Ok(OperationOutcome::Finished { skipped: 0 })
+}
+
+/// The steps of a rebase that leaves out `commit`.
+async fn plan_without(git: &GitBinary, commit: &str) -> Result<String> {
+    let base = first_parent(git, commit).await?;
+    let range = base
+        .as_ref()
+        .map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
+    let history = git
+        .run(&[
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--parents",
+            range.as_str(),
+        ])
+        .await?;
+    let mut todo = String::new();
+    let mut is_found = false;
+    let mut kept = 0;
+    for line in history.lines() {
+        let mut ids = line.split_whitespace();
+        let Some(id) = ids.next() else {
+            continue;
+        };
+        if ids.count() > 1 {
+            bail!(Refusal(
+                "A commit cannot be dropped if it or a later commit is a merge".into()
+            ));
+        }
+        let verb = if id == commit {
+            is_found = true;
+            "drop"
+        } else {
+            kept += 1;
+            "pick"
+        };
+        todo.push_str(&format!("{verb} {id}\n"));
+    }
+    if !is_found {
+        bail!(Refusal("The commit is not in the current branch".into()));
+    }
+    if base.is_none() && kept == 0 {
+        bail!(Refusal("It is the only commit of the branch".into()));
+    }
+    Ok(todo)
+}
+
+async fn first_parent(git: &GitBinary, commit: &str) -> Result<Option<String>> {
+    let commit_and_parents = git
+        .run(&["rev-list", "--parents", "--max-count=1", commit])
+        .await?;
+    Ok(commit_and_parents
+        .split_whitespace()
+        .nth(1)
+        .map(str::to_string))
+}
+
+/// The environment of `git` replaces the steps of the rebase.
+async fn drop_commit(git: &GitBinary, git_dir: &Path, commit: &str) -> Result<OperationOutcome> {
+    let base = first_parent(git, commit).await?;
+    let mut arguments = vec!["rebase", "--interactive", "--no-autosquash", "--empty=drop"];
+    // Git would bring back staged changes as unstaged ones, so it had better refuse then.
+    if changed_paths(git, &["--cached"]).await?.is_empty() {
+        arguments.push("--autostash");
+    }
+    arguments.push(base.as_deref().unwrap_or("--root"));
+    let result = git.run(&arguments).await;
+    if result.is_ok() {
+        // The local changes that were put aside may not fit any more.
+        let unmerged = unmerged_paths(git).await?;
+        if !unmerged.is_empty() {
+            return Ok(OperationOutcome::Conflicts(unmerged));
+        }
+    }
+    outcome(git, git_dir, OperationKind::Rebase, result, 0).await
+}
+
+/// Git runs its editor with a POSIX shell, on Windows too.
+fn quote_for_shell(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// The branches of remotes, such as `origin/main`, that contain `commit`.
+pub(crate) async fn remote_branches_containing(
+    git: &GitBinary,
+    commit: &str,
+) -> Result<Vec<SharedString>> {
+    let references = git
+        .run(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            commit,
+            "refs/remotes/",
+        ])
+        .await?;
+    Ok(references
+        .lines()
+        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(|name| name.strip_prefix("refs/remotes/"))
+        .map(|name| SharedString::from(name.to_string()))
+        .collect())
+}
+
+/// Whether `commit` is `revision` or one of its ancestors.
+pub(crate) async fn is_contained(git: &GitBinary, commit: &str, revision: &str) -> Result<bool> {
+    let missing = git
+        .run(&["rev-list", "--max-count=1", commit, "--not", revision])
+        .await?;
+    Ok(missing.trim().is_empty())
 }
 
 /// Whether a pick or a revert has nothing left to commit. Local changes that are not staged

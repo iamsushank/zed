@@ -35,6 +35,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - filter_funnel.svg (from general/filter.svg)
 - git_branch.svg (from general/vcs.svg)
 - git_branch_label.svg (from vcs/branchLabel.svg)
+- git_cherry_pick.svg (from vcs/cherryPick.svg)
 - git_commit.svg (from vcs/commit.svg)
 - git_current_branch.svg (from openidea/vcs/currentBranch.svg)
 - git_fetch.svg (from vcs/fetch.svg)

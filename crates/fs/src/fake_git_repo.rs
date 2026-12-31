@@ -578,6 +578,10 @@ impl GitRepository for FakeGitRepository {
                 }
             };
 
+            if matches!(mode, ResetMode::Hard | ResetMode::Keep) {
+                anyhow::bail!("The fake repository cannot reset the files");
+            }
+
             if pop_count == 0 || pop_count > state.commit_history.len() {
                 anyhow::bail!(
                     "Cannot reset {pop_count} commit(s): only {} in history",
@@ -593,7 +597,7 @@ impl GitRepository for FakeGitRepository {
                 ResetMode::Soft => {
                     state.head_contents = snapshot.head_contents;
                 }
-                ResetMode::Mixed => {
+                ResetMode::Mixed | ResetMode::Hard | ResetMode::Keep => {
                     state.head_contents = snapshot.head_contents;
                     state.index_contents = state.head_contents.clone();
                 }

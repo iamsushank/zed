@@ -1636,6 +1636,7 @@ struct BulkStaging {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CommitHistoryEntry {
     sha: Oid,
+    parents: Vec<Oid>,
     tag_names: Vec<SharedString>,
 }
 
@@ -1643,6 +1644,7 @@ impl From<&Arc<InitialGraphCommitData>> for CommitHistoryEntry {
     fn from(commit: &Arc<InitialGraphCommitData>) -> Self {
         Self {
             sha: commit.sha,
+            parents: commit.parents.to_vec(),
             tag_names: commit
                 .tag_names()
                 .into_iter()
@@ -4825,6 +4827,11 @@ impl GitPanel {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn set_commit_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.commit_message_buffer(cx)
+            .update(cx, |buffer, cx| buffer.set_text(message, cx));
     }
 
     pub fn commit_message_buffer(&self, cx: &App) -> Entity<Buffer> {
@@ -9373,6 +9380,7 @@ impl GitPanel {
         let context_menu = commit_context_menu(
             CommitContextMenuData {
                 sha: commit.sha,
+                parents: commit.parents,
                 tag_names: commit.tag_names,
             },
             CommitContextMenuSource::GitPanel,
@@ -11626,11 +11634,6 @@ impl GitPanel {
         }
     }
 
-    pub(crate) fn set_commit_message(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.commit_message_buffer(cx)
-            .update(cx, |buffer, cx| buffer.set_text(message, cx));
-    }
-
     pub(crate) fn commit_message_text(&self, cx: &App) -> String {
         self.commit_message_buffer(cx).read(cx).text()
     }
@@ -13571,6 +13574,7 @@ mod tests {
                 panel.commit_history,
                 CommitHistory::Loaded(Rc::from([CommitHistoryEntry {
                     sha,
+                    parents: Vec::new(),
                     tag_names: Vec::new(),
                 }]))
             );
@@ -13865,6 +13869,7 @@ mod tests {
         let error = SharedString::from("git log failed");
         let entries: Rc<[CommitHistoryEntry]> = Rc::from([CommitHistoryEntry {
             sha,
+            parents: Vec::new(),
             tag_names: Vec::new(),
         }]);
         let no_entries: Rc<[CommitHistoryEntry]> = Rc::from([]);

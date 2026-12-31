@@ -933,6 +933,12 @@ struct CommitEntry {
 
 type ActiveLaneIdx = usize;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitRelation {
+    Parent,
+    Child,
+}
+
 enum AllCommitCount {
     NotLoaded,
     Loading(usize),
@@ -3328,6 +3334,97 @@ impl GitGraph {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn commit_ids(&self) -> Vec<Oid> {
+        self.graph_data
+            .commits
+            .iter()
+            .map(|commit| commit.data.sha)
+            .collect()
+    }
+
+    /// The number of branches and tags that the Log shows.
+    #[cfg(test)]
+    pub(crate) fn reference_count(&self) -> usize {
+        self.graph_data
+            .commits
+            .iter()
+            .flat_map(|commit| &commit.data.ref_names)
+            .filter(|name| name.as_ref() != "HEAD")
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_commit(&self) -> Option<Oid> {
+        self.selected_commit_sha
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_menu_of(
+        &mut self,
+        commit: Oid,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.commit_ids().iter().position(|id| *id == commit);
+        self.deploy_entry_context_menu(position, index.unwrap(), None, window, cx);
+    }
+
+    /// Selects the parent or the child of a commit, and asks which one if there are several.
+    pub(crate) fn go_to_related_commit(
+        &mut self,
+        sha: Oid,
+        relation: CommitRelation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let related = match relation {
+            CommitRelation::Parent => self
+                .graph_data
+                .commits
+                .iter()
+                .find(|commit| commit.data.sha == sha)
+                .map(|commit| commit.data.parents.to_vec())
+                .unwrap_or_default(),
+            CommitRelation::Child => self
+                .graph_data
+                .commits
+                .iter()
+                .filter(|commit| commit.data.parents.contains(&sha))
+                .map(|commit| commit.data.sha)
+                .collect(),
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let names = related
+            .iter()
+            .map(|related| {
+                let short = related.display_short();
+                match repository.read(cx).commit_data_state(*related) {
+                    Some(CommitDataState::Loaded(data)) => format!("{short} {}", data.subject),
+                    _ => short,
+                }
+                .into()
+            })
+            .collect();
+        let question = match relation {
+            CommitRelation::Parent => "Select Parent Commit",
+            CommitRelation::Child => "Select Child Commit",
+        };
+        let chosen =
+            crate::picker_prompt::prompt(question, names, self.workspace.clone(), window, cx);
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await.and_then(|index| related.get(index).copied());
+            if let Some(chosen) = chosen {
+                this.update(cx, |this, cx| this.select_commit_by_sha(chosen, cx))
+                    .log_err();
+            }
+        })
+        .detach();
+    }
+
     fn open_selected_commit_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selected_entry_index) = self.selected_entry_idx else {
             return;
@@ -3539,6 +3636,7 @@ impl GitGraph {
         let context_menu = commit_context_menu(
             CommitContextMenuData {
                 sha: commit.data.sha,
+                parents: commit.data.parents.to_vec(),
                 tag_names: commit
                     .data
                     .tag_names()
@@ -3546,7 +3644,7 @@ impl GitGraph {
                     .map(|tag_name| SharedString::from(tag_name.to_string()))
                     .collect(),
             },
-            CommitContextMenuSource::GitGraph,
+            CommitContextMenuSource::GitGraph(cx.weak_entity()),
             ref_name,
             self.focus_handle.clone(),
             None,

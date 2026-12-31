@@ -1,6 +1,6 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::operation::{
-    self, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
+    self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
 use crate::stash::GitStash;
 use crate::status::{
@@ -710,6 +710,7 @@ pub struct Remote {
     pub name: SharedString,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetMode {
     /// Reset the branch pointer, leave index and worktree unchanged (this will make it look like things that were
     /// committed are now staged).
@@ -717,6 +718,10 @@ pub enum ResetMode {
     /// Reset the branch pointer and index, leave worktree unchanged (this makes it look as though things that were
     /// committed are now unstaged).
     Mixed,
+    /// Reset the branch pointer, index and worktree. Local changes are lost.
+    Hard,
+    /// Like `Hard`, but keeps local changes, or fails if the reset would touch the same files.
+    Keep,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -1246,6 +1251,28 @@ pub trait GitRepository: Send + Sync {
         async { bail!("Stopped operations are not supported by this repository") }.boxed()
     }
 
+    fn run_commit_operation(
+        &self,
+        _operation: CommitOperation,
+        _commit: String,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// The branches of remotes, such as `origin/main`, that contain `commit`.
+    fn remote_branches_containing(
+        &self,
+        _commit: String,
+    ) -> BoxFuture<'_, Result<Vec<SharedString>>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
+    /// Whether `commit` is `revision` or one of its ancestors.
+    fn is_contained(&self, _commit: String, _revision: String) -> BoxFuture<'_, Result<bool>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The files with changes of the user that skipping or aborting would throw away.
     fn changes_lost_by_reset(&self, _kind: OperationKind) -> BoxFuture<'_, Result<Vec<String>>> {
         async { Ok(Vec::new()) }.boxed()
@@ -1562,6 +1589,55 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn run_commit_operation(
+        &self,
+        operation: CommitOperation,
+        commit: String,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                let environment = operation::environment(&env);
+                let git_binary = git_binary?.envs(environment.clone());
+                operation::run_commit_operation(
+                    git_binary,
+                    environment,
+                    &git_dir,
+                    operation,
+                    &commit,
+                )
+                .await
+            })
+            .boxed()
+    }
+
+    fn remote_branches_containing(
+        &self,
+        commit: String,
+    ) -> BoxFuture<'_, Result<Vec<SharedString>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                operation::remote_branches_containing(&git_binary?, &commit).await
+            })
+            .boxed()
+    }
+
+    fn is_contained(&self, commit: String, revision: String) -> BoxFuture<'_, Result<bool>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                ensure_revision_is_not_an_option(&revision)?;
+                operation::is_contained(&git_binary?, &commit, &revision).await
+            })
+            .boxed()
+    }
+
     fn changes_lost_by_reset(&self, kind: OperationKind) -> BoxFuture<'_, Result<Vec<String>>> {
         let git_binary = self.git_binary_in_worktree();
         let git_dir = self.path();
@@ -1786,10 +1862,12 @@ impl GitRepository for RealGitRepository {
             let mode_flag = match mode {
                 ResetMode::Mixed => "--mixed",
                 ResetMode::Soft => "--soft",
+                ResetMode::Hard => "--hard",
+                ResetMode::Keep => "--keep",
             };
 
             let output = git
-                .build_command(&["reset", mode_flag, &commit])
+                .build_command(&["reset", mode_flag, &commit, "--"])
                 .envs(env.iter())
                 .output()
                 .await?;
@@ -4155,7 +4233,7 @@ impl GitBinary {
         }
     }
 
-    fn envs(mut self, envs: HashMap<String, String>) -> Self {
+    pub(crate) fn envs(mut self, envs: HashMap<String, String>) -> Self {
         self.envs = envs;
         self
     }
