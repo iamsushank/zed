@@ -1,0 +1,19 @@
+This crate contains code from OpenIDEA, used under the
+Apache License, Version 2.0 (see LICENSE-APACHE). The files were changed: typos
+are reported as byte ranges, only a part of a file can be checked, and the regions
+to check are read from the syntax trees of this application.
+
+OpenIDEA
+Copyright 2026 OpenIDEA contributors
+
+src/dict/en_US.aff and src/dict/en_US.dic are the SCOWL-derived en_US Hunspell
+dictionary (version 2020.12.07), copied unmodified. Copyright Kevin Atkinson and
+the SCOWL / Hunspell dictionary contributors; the full text of the licenses is in
+src/dict/LICENSE-en_US. src/dict/en_GB-extra.dic holds the entries of the matching
+en_GB dictionary (same version, license and affix file) that en_US lacks.
+
+src/dict/cspell-terms.txt is derived from the software-terms, typescript, node,
+rust, fullstack, golang, java, cpp, shell and css dictionaries of cspell-dicts
+(https://github.com/streetsidesoftware/cspell-dicts): lowercased, filtered and
+merged by OpenIDEA. Copyright Street Side Software; MIT license, full text in
+src/dict/LICENSE-cspell-dicts.

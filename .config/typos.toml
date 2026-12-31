@@ -26,6 +26,9 @@ extend-exclude = [
     "crates/fuzzy_nucleo/src/strings.rs",
     "crates/editor/src/editor_tests.rs",
     "crates/editor/src/edit_prediction_tests.rs",
+    # The spell checker's dictionaries and tests contain typos on purpose.
+    "crates/spell_checker/",
+    "crates/editor/src/spell_check.rs",
     # There are some names in the test data that are incorrectly flagged as typos.
     "crates/git/test_data/blame_incremental_complex",
     "crates/git/test_data/golden/blame_incremental_complex.json",

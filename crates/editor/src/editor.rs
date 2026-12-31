@@ -67,6 +67,7 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 mod signature_help;
+mod spell_check;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
@@ -256,6 +257,7 @@ use settings::{
 };
 use smallvec::{SmallVec, smallvec};
 use snippet::Snippet;
+use spell_check::{SpellCheck, SpellCheckTrigger, TypoFixes};
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -1220,6 +1222,7 @@ pub struct Editor {
     colors: Option<LspColorData>,
     code_lens: Option<CodeLensState>,
     code_vision: CodeVisionState,
+    spell_check: SpellCheck,
     post_scroll_update: Task<()>,
     use_document_folding_ranges: bool,
     inlay_hints: Option<LspInlayHintData>,
@@ -2603,6 +2606,7 @@ impl Editor {
             colors: None,
             code_lens: None,
             code_vision: CodeVisionState::default(),
+            spell_check: SpellCheck::default(),
             use_document_folding_ranges: false,
             inlay_hints: None,
             next_color_inlay_id: 0,
@@ -2667,6 +2671,10 @@ impl Editor {
 
         editor.applicable_language_settings = editor.fetch_applicable_language_settings(cx);
         editor.accent_data = editor.fetch_accent_data(cx);
+        if editor.mode.is_full() {
+            let typo_fixes = Rc::new(TypoFixes::new(&editor, cx));
+            editor.code_action_providers.insert(0, typo_fixes);
+        }
 
         if let Some(breakpoints) = editor.breakpoint_store.as_ref() {
             editor
@@ -10274,6 +10282,7 @@ impl Editor {
                 edited_buffer,
                 source,
             } => {
+                self.refresh_spell_check(SpellCheckTrigger::Edited, window, cx);
                 self.scrollbar_marker_state.dirty = true;
                 self.active_indent_guides_state.dirty = true;
                 self.fit_gutter_line_number_width(false, cx);
@@ -10399,6 +10408,7 @@ impl Editor {
             }
             multi_buffer::Event::Reparsed(buffer_id) => {
                 self.fold_pending_imports(window, cx);
+                self.refresh_spell_check(SpellCheckTrigger::Edited, window, cx);
                 self.refresh_runnables(Some(*buffer_id), window, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
@@ -10559,6 +10569,7 @@ impl Editor {
             self.set_max_diagnostics_severity(new_severity, cx);
         }
         self.refresh_runnables(None, window, cx);
+        self.refresh_spell_check(SpellCheckTrigger::SettingsChanged, window, cx);
         self.update_edit_prediction_settings(cx);
         self.refresh_edit_prediction(
             true,
@@ -10706,6 +10717,7 @@ impl Editor {
             self.colorize_brackets(true, cx);
         }
 
+        self.highlight_typos(cx);
         self.invalidate_semantic_tokens(None);
         self.refresh_semantic_tokens(None, false, cx);
         self.refresh_outline_symbols_at_cursor(cx);
@@ -11968,6 +11980,7 @@ impl Editor {
 
     fn do_update_data_on_scroll(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.register_visible_buffers(cx);
+        self.refresh_spell_check(SpellCheckTrigger::Scrolled, window, cx);
         self.colorize_brackets(false, cx);
         self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
         self.resolve_visible_code_lenses(cx);

@@ -492,6 +492,26 @@
     // Fold by default: whether the imports of a file are folded when it is opened.
     "imports": true,
   },
+  // Underlining of possible typos in names, strings, comments and text files.
+  "spell_check": {
+    // Whether to underline possible typos at all.
+    "enabled": true,
+    // Whether to check the names that declarations introduce.
+    "code": true,
+    // Whether to check string literals.
+    "literals": true,
+    // Whether to check comments.
+    "comments": true,
+    // Words to accept. In the user settings they are accepted in every project,
+    // in project settings in that project.
+    "words": [],
+    // More dictionaries: word lists with one word per line, or Hunspell .dic files.
+    // A path starts with ~/ or is relative to the project. Only read from the user settings.
+    "custom_dictionaries": [],
+    // The dictionary that "Save to dictionary" adds a word to: "project", "application",
+    // or an entry of "custom_dictionaries". Only read from the user settings.
+    "default_dictionary": "project",
+  },
   // What to do when go to definition yields no results.
   //
   // 1. Do nothing: `none`
