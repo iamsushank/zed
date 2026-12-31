@@ -844,7 +844,12 @@ impl GitGraph {
             .collect::<Vec<_>>();
         h_flex()
             .flex_none()
-            .max_w(relative(0.6))
+            // The message of the commit is more important than the names of its branches.
+            .max_w(relative(if self.view_options.compact_references {
+                1. / 3.
+            } else {
+                0.7
+            }))
             .overflow_hidden()
             .gap_2()
             .children(labels)
