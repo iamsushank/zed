@@ -98,6 +98,41 @@ pub fn shelve(
     )
 }
 
+/// The changes of `paths` since the last commit as a patch.
+pub fn patch(
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    paths: Vec<RepoPath>,
+    cx: &mut App,
+) -> Task<Result<Vec<u8>>> {
+    let checked = check(project, repository, cx);
+    let project = project.clone();
+    let repository = repository.clone();
+    cx.spawn(async move |cx| {
+        let store = checked?;
+        save_buffers(&project, &repository, &paths, cx).await?;
+        repository
+            .update(cx, |repository, _| {
+                let work_directory = repository.work_directory_abs_path.to_path_buf();
+                let paths: Vec<_> = paths
+                    .iter()
+                    .map(|path| path.as_unix_str().to_string())
+                    .collect();
+                repository.send_job(
+                    "create_patch",
+                    Some("Creating Patch".into()),
+                    move |state, cx| async move {
+                        let shelf = open(state, work_directory, store)?;
+                        cx.background_spawn(async move { shelf.patch(&paths).await })
+                            .await
+                    },
+                )
+            })
+            .await
+            .context("the repository was closed")?
+    })
+}
+
 /// Applies `paths` of a shelf, some or all.
 pub fn unshelve(
     project: &Entity<Project>,

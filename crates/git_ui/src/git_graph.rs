@@ -3801,7 +3801,7 @@ impl GitGraph {
                 })),
             )
             .child(
-                IconButton::new("git-log-refresh", IconName::RotateCw)
+                IconButton::new("git-log-refresh", IconName::ArrowCircle)
                     .icon_size(IconSize::Small)
                     .tooltip(Tooltip::text("Refresh"))
                     .on_click(cx.listener(|this, _, _, cx| {

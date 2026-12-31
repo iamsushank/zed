@@ -1,8 +1,11 @@
 //! The Changes list, Rollback and Commit with real files and the real Git.
 
+use crate::rollback_dialog::RollbackDialog;
 use crate::shelf_tests::{Fixture, git, open, open_prepared, wait_until};
 use ::git::{RestoreTrackedFiles, repository::RepoPath};
-use gpui::{Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{
+    Entity, Focusable as _, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext,
+};
 use language::Buffer;
 use settings::SettingsStore;
 use std::path::Path;
@@ -51,6 +54,33 @@ impl Fixture {
         let bounds = cx.debug_bounds("ICON-Undo").expect("the Rollback button");
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
+    }
+
+    /// The dialog must offer exactly these files.
+    async fn rollback_dialog(
+        &self,
+        files: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> Entity<RollbackDialog> {
+        let dialog = self.modal::<RollbackDialog>(cx).await;
+        dialog.read_with(cx, |dialog, cx| {
+            assert_eq!(dialog.checklist.read(cx).checked_paths(), files);
+        });
+        dialog
+    }
+
+    async fn confirm_rollback(&self, files: &[&str], cx: &mut VisualTestContext) {
+        self.rollback_dialog(files, cx).await;
+        crate::shelf_tests::click("dialog-button-rollback", cx);
+        cx.run_until_parked();
+        assert!(!self.has_modal(cx));
+    }
+
+    async fn cancel_rollback(&self, files: &[&str], cx: &mut VisualTestContext) {
+        self.rollback_dialog(files, cx).await;
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert!(!self.has_modal(cx));
     }
 
     fn rows(&self, cx: &mut VisualTestContext) -> Vec<(String, ToggleState)> {
@@ -512,19 +542,17 @@ async fn the_rollback_button_takes_the_checked_changes(cx: &mut TestAppContext) 
 
     // Nothing is staged, but every tracked change is shown as checked.
     fixture.click_rollback(cx);
-    let (message, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(message, "Discard changes to these files?");
-    assert_eq!(detail, "docs/c.txt\nsrc/ui/a.txt\nsrc/ui/b.txt");
     let before = fixture.status();
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    fixture
+        .cancel_rollback(&["docs/c.txt", "src/ui/a.txt", "src/ui/b.txt"], cx)
+        .await;
     assert_eq!(fixture.status(), before);
 
     fixture.click_checkbox("docs/c.txt", cx);
     fixture.click_rollback(cx);
-    let (_, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(detail, "src/ui/a.txt\nsrc/ui/b.txt");
-    cx.simulate_prompt_answer("Restore Tracked Files");
+    fixture
+        .confirm_rollback(&["src/ui/a.txt", "src/ui/b.txt"], cx)
+        .await;
     fixture
         .wait_for_status(" M docs/c.txt\n?? new/d.txt\n?? new/e.txt\n", cx)
         .await;
@@ -547,17 +575,14 @@ async fn the_rollback_button_takes_the_checked_changes(cx: &mut TestAppContext) 
 
     // Nothing is checked, so there is nothing to ask about, but the button must not be silent.
     fixture.click_rollback(cx);
-    assert!(!cx.has_pending_prompt());
+    assert!(!fixture.has_modal(cx));
     fixture
         .wait_for_message("No changes to roll back", cx)
         .await;
 
-    // One file is named in the question itself.
     fixture.click_checkbox("docs/c.txt", cx);
     fixture.click_rollback(cx);
-    let (message, _) = cx.pending_prompt().expect("a question");
-    assert!(message.contains("c.txt"), "{message}");
-    cx.simulate_prompt_answer("Discard Changes");
+    fixture.confirm_rollback(&["docs/c.txt"], cx).await;
     fixture
         .wait_for_status("?? new/d.txt\n?? new/e.txt\n", cx)
         .await;
@@ -570,32 +595,27 @@ async fn the_rollback_button_takes_the_selected_rows(cx: &mut TestAppContext) {
 
     fixture.select("src/ui/", cx).await;
     fixture.click_rollback(cx);
-    let (_, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(detail, "src/ui/a.txt\nsrc/ui/b.txt");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    fixture
+        .cancel_rollback(&["src/ui/a.txt", "src/ui/b.txt"], cx)
+        .await;
 
     // Files that Git does not know are not rolled back; the checked changes are, as in the menu.
     fixture.select("new/d.txt", cx).await;
     fixture.click_rollback(cx);
-    let (_, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(detail, "docs/c.txt\nsrc/ui/a.txt\nsrc/ui/b.txt");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    fixture
+        .cancel_rollback(&["docs/c.txt", "src/ui/a.txt", "src/ui/b.txt"], cx)
+        .await;
 
     // The action is about the checked files, whatever is selected.
     cx.dispatch_action(RestoreTrackedFiles);
     cx.run_until_parked();
-    let (_, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(detail, "docs/c.txt\nsrc/ui/a.txt\nsrc/ui/b.txt");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    fixture
+        .cancel_rollback(&["docs/c.txt", "src/ui/a.txt", "src/ui/b.txt"], cx)
+        .await;
 
     fixture.select("src/ui/b.txt", cx).await;
     fixture.click_rollback(cx);
-    let (message, _) = cx.pending_prompt().expect("a question");
-    assert!(message.contains("b.txt"), "{message}");
-    cx.simulate_prompt_answer("Discard Changes");
+    fixture.confirm_rollback(&["src/ui/b.txt"], cx).await;
     wait_until("the rollback", cx, |_| {
         fixture.read("src/ui/b.txt") == "one\n"
     })
@@ -646,14 +666,7 @@ async fn rolling_back_a_file_restores_the_last_commit(cx: &mut TestAppContext) {
         .await;
         fixture.select(name, cx).await;
         cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-        cx.run_until_parked();
-        let (message, _) = cx.pending_prompt().expect(name);
-        assert!(message.contains(name), "{message}");
-        cx.simulate_prompt_answer(if matches!(name, "deleted" | "moved" | "removed") {
-            "Restore File"
-        } else {
-            "Discard Changes"
-        });
+        fixture.confirm_rollback(&[name], cx).await;
         left.retain(|line| line.get(3..) != Some(name));
         let expected = left
             .iter()
@@ -683,9 +696,7 @@ async fn rolling_back_conflicts_restores_the_last_commit(cx: &mut TestAppContext
         .await;
         fixture.select(name, cx).await;
         cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-        cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "{name}");
-        cx.simulate_prompt_answer("Discard Changes");
+        fixture.confirm_rollback(&[name], cx).await;
         fixture.wait_for_status(status, cx).await;
         assert_eq!(fixture.read(name), content, "{name}");
     }
@@ -694,11 +705,7 @@ async fn rolling_back_conflicts_restores_the_last_commit(cx: &mut TestAppContext
     // here, because that would use the real trash.
     fixture.select("gone.txt", cx).await;
     cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-    cx.run_until_parked();
-    let (message, _) = cx.pending_prompt().expect("a question");
-    assert_eq!(message, "Trash `gone.txt`?");
-    cx.simulate_prompt_answer("Cancel");
-    cx.run_until_parked();
+    fixture.cancel_rollback(&["gone.txt"], cx).await;
     assert_eq!(fixture.status(), "DU gone.txt\n M other.txt\n");
 }
 
@@ -747,11 +754,9 @@ async fn rolling_back_replaces_unsaved_edits(cx: &mut TestAppContext) {
         panel.focus_list(window, cx);
     });
     cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-    cx.run_until_parked();
-    let (message, detail) = cx.pending_prompt().expect("a question");
-    assert_eq!(message, "Discard changes to 3 files?");
-    assert_eq!(detail, "clean\nstaged\nunstaged");
-    cx.simulate_prompt_answer("Discard");
+    fixture
+        .confirm_rollback(&["clean", "staged", "unstaged"], cx)
+        .await;
     fixture.wait_for_status("", cx).await;
     for (name, buffer) in ["clean", "staged", "unstaged"].into_iter().zip(&buffers) {
         wait_until(name, cx, |cx| {
@@ -778,8 +783,7 @@ async fn a_failed_rollback_says_why_and_keeps_the_edits(cx: &mut TestAppContext)
     write(&fixture.root, ".git/index.lock", "");
     fixture.select("a", cx).await;
     cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-    cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard Changes");
+    fixture.confirm_rollback(&["a"], cx).await;
     fixture.wait_for_message("checkout", cx).await;
     buffer.read_with(cx, |buffer, _| assert_eq!(buffer.text(), "unsaved\n"));
     assert_eq!(fixture.read("a"), "two\n");
@@ -802,8 +806,7 @@ async fn a_file_can_change_again_after_a_rollback(cx: &mut TestAppContext) {
             .await;
         fixture.select("a", cx).await;
         cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-        cx.run_until_parked();
-        cx.simulate_prompt_answer("Discard Changes");
+        fixture.confirm_rollback(&["a"], cx).await;
         fixture.wait_for_status("", cx).await;
         fixture.wait_for_rows(&[], "rolled back", cx).await;
         fixture.write("a", "again\n");
@@ -829,7 +832,7 @@ async fn a_repository_without_commits(cx: &mut TestAppContext) {
         .wait_for_rows(&rows(Unselected, Unselected, Unselected), "at first", cx)
         .await;
     fixture.click_rollback(cx);
-    assert!(!cx.has_pending_prompt());
+    assert!(!fixture.has_modal(cx));
     fixture
         .wait_for_message("No changes to roll back", cx)
         .await;
@@ -1075,8 +1078,7 @@ async fn names_of_files_are_not_patterns(cx: &mut TestAppContext) {
 
     fixture.select("*.txt", cx).await;
     cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
-    cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard Changes");
+    fixture.confirm_rollback(&["*.txt"], cx).await;
     fixture.wait_for_status(" M a.txt\n", cx).await;
     assert_eq!(fixture.read("a.txt"), "two\n");
 }
@@ -1102,7 +1104,7 @@ async fn unchecked_changes_stay_unchecked_when_nothing_is_staged_any_more(cx: &m
         .await;
     fixture.select("a", cx).await;
     fixture.click_rollback(cx);
-    cx.simulate_prompt_answer("Discard Changes");
+    fixture.confirm_rollback(&["a"], cx).await;
     fixture
         .wait_for_rows(
             &[("Changes", Unselected), ("b", Unselected)],
@@ -1146,4 +1148,130 @@ async fn the_rest_of_a_partly_committed_file_stays_unchecked(cx: &mut TestAppCon
         )
         .await;
     assert_eq!(fixture.status(), " M b\n M partly\n");
+}
+
+/// Runs `git add` outside of the panel and waits until the panel lists the file as added.
+async fn add_new_file(fixture: &Fixture, cx: &mut VisualTestContext) {
+    git(&fixture.root, &["add", "new/d.txt"]);
+    wait_until("the added file", cx, |cx| {
+        fixture
+            .panel
+            .read_with(cx, |panel, _| !panel.lists_as_untracked("new/d.txt"))
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn rolling_back_an_added_file_keeps_it_unless_told_otherwise(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(true, cx).await;
+    let cx = &mut cx;
+    add_new_file(&fixture, cx).await;
+    fixture.select("new/d.txt", cx).await;
+    cx.dispatch_action(::git::RestoreFile { skip_prompt: false });
+    fixture.confirm_rollback(&["new/d.txt"], cx).await;
+    fixture
+        .wait_for_status(
+            " M docs/c.txt\n M src/ui/a.txt\n M src/ui/b.txt\n?? new/d.txt\n?? new/e.txt\n",
+            cx,
+        )
+        .await;
+    assert_eq!(fixture.read("new/d.txt"), "new\n");
+}
+
+#[gpui::test]
+async fn the_rollback_button_takes_a_selected_added_file(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(true, cx).await;
+    let cx = &mut cx;
+    add_new_file(&fixture, cx).await;
+    fixture.select("new/d.txt", cx).await;
+    fixture.click_rollback(cx);
+    fixture.cancel_rollback(&["new/d.txt"], cx).await;
+}
+
+#[gpui::test]
+async fn commit_file_checks_only_the_selected_file(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(false, cx).await;
+    let cx = &mut cx;
+    fixture.select("src/ui/a.txt", cx).await;
+    cx.dispatch_action(crate::git_panel::CommitFile);
+    fixture
+        .wait_for_status(
+            " M docs/c.txt\nM  src/ui/a.txt\n M src/ui/b.txt\n?? new/d.txt\n?? new/e.txt\n",
+            cx,
+        )
+        .await;
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.commit_editor.focus_handle(cx).is_focused(window));
+    });
+}
+
+#[gpui::test]
+async fn the_changes_of_files_can_be_copied_as_a_patch(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(false, cx).await;
+    let cx = &mut cx;
+    let before = fixture.status();
+    fixture.select("src/ui/a.txt", cx).await;
+    cx.dispatch_action(crate::git_panel::CopyAsPatch);
+    fixture
+        .wait_for_message("Patch copied to the clipboard", cx)
+        .await;
+    let patch = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(
+        patch.starts_with("diff --git a/src/ui/a.txt b/src/ui/a.txt\n"),
+        "{patch}"
+    );
+    assert!(patch.ends_with("-one\n+two\n"), "{patch}");
+    assert_eq!(fixture.status(), before);
+
+    cx.dispatch_action(crate::git_panel::CopyFileName);
+    let name = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(name, "a.txt");
+}
+
+#[gpui::test]
+async fn delete_asks_before_it_removes_files(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(true, cx).await;
+    let cx = &mut cx;
+    let before = fixture.status();
+    fixture.select("src/ui/", cx).await;
+    cx.dispatch_action(crate::git_panel::DeleteFiles);
+    cx.run_until_parked();
+    let (message, detail) = cx.pending_prompt().expect("a question");
+    assert_eq!(message, "Delete 2 items?");
+    assert_eq!(
+        detail,
+        "src/ui/a.txt\nsrc/ui/b.txt\n\nItems are moved to the Trash."
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fixture.status(), before);
+}
+
+#[gpui::test]
+async fn only_the_selected_files_are_stashed(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_with_changes(false, cx).await;
+    let cx = &mut cx;
+    fixture.select("src/ui/a.txt", cx).await;
+    cx.dispatch_action(crate::git_panel::StashSelected);
+    wait_until("the question for a message", cx, |cx| fixture.has_modal(cx)).await;
+    cx.dispatch_action(menu::Confirm);
+    fixture
+        .wait_for_status(
+            " M docs/c.txt\n M src/ui/b.txt\n?? new/d.txt\n?? new/e.txt\n",
+            cx,
+        )
+        .await;
+}
+
+#[gpui::test]
+async fn conflicts_can_be_accepted_from_the_menu(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(prepare_conflicts, cx).await;
+    let cx = &mut cx;
+    fixture.select("both.txt", cx).await;
+    cx.dispatch_action(crate::git_panel::AcceptTheirs);
+    fixture.wait_for_message("both.txt resolved", cx).await;
+    assert_eq!(fixture.read("both.txt"), "theirs\n");
+    fixture
+        .wait_for_status("M  both.txt\nDU gone.txt\nUD kept.txt\n M other.txt\n", cx)
+        .await;
 }

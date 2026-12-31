@@ -1670,7 +1670,7 @@ impl ToolbarItemView for CommitViewToolbar {
     }
 }
 
-fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool {
+pub(crate) fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool {
     repo.stash_entries
         .entries
         .get(stash_index)

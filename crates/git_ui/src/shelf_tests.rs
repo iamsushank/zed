@@ -72,7 +72,7 @@ pub(crate) async fn wait_until(
     panic!("timed out: {what}");
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(crate) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(selector).expect(selector);
     cx.simulate_click(bounds.center(), Default::default());
 }
@@ -246,7 +246,10 @@ impl Fixture {
         panic!("no message “{text}” in {:?}", self.messages(cx));
     }
 
-    async fn modal<V: workspace::ModalView>(&self, cx: &mut VisualTestContext) -> Entity<V> {
+    pub(crate) async fn modal<V: workspace::ModalView>(
+        &self,
+        cx: &mut VisualTestContext,
+    ) -> Entity<V> {
         wait_until(std::any::type_name::<V>(), cx, |cx| {
             self.workspace.read_with(cx, |workspace, cx| {
                 workspace.active_modal::<V>(cx).is_some()
@@ -257,7 +260,7 @@ impl Fixture {
             .read_with(cx, |workspace, cx| workspace.active_modal::<V>(cx).unwrap())
     }
 
-    fn has_modal(&self, cx: &mut VisualTestContext) -> bool {
+    pub(crate) fn has_modal(&self, cx: &mut VisualTestContext) -> bool {
         self.workspace.update_in(cx, |workspace, window, cx| {
             workspace.has_active_modal(window, cx)
         })
@@ -537,6 +540,104 @@ async fn the_shelf_tab_counts_the_shelves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_shelf_tab_has_a_button_that_shelves(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    fixture.show_tab(0, cx).await;
+    click("ICON-Download", cx);
+    let dialog = fixture.modal::<ShelveDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.focus_handle(cx).focus(window, cx)
+    });
+    cx.dispatch_action(menu::Confirm);
+    fixture.wait_for_message("Shelved 1 file", cx).await;
+    assert_eq!(fixture.read("a.txt"), "one\n");
+    assert_eq!(fixture.shelved(cx).len(), 1);
+}
+
+#[gpui::test]
+async fn a_click_only_selects_a_stash(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            std::fs::write(root.join("a.txt"), "one\n").unwrap();
+            git(root, &["add", "-A"]);
+            git(root, &["commit", "-q", "-m", "one"]);
+            std::fs::write(root.join("a.txt"), "two\n").unwrap();
+            git(root, &["stash", "push", "-q", "-m", "first"]);
+            std::fs::write(root.join("a.txt"), "three\n").unwrap();
+            std::fs::write(root.join("new.txt"), "new\n").unwrap();
+            git(root, &["stash", "push", "-q", "-u", "-m", "second"]);
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let stash_list = fixture
+        .panel
+        .update_in(cx, |panel, window, cx| panel.show_stash_tab(window, cx));
+    let stashes = |fixture: &Fixture| git(&fixture.root, &["stash", "list"]).lines().count();
+    wait_until("the files of the newest stash", cx, |cx| {
+        stash_list.read_with(cx, |list, _| list.file_paths()) == ["a.txt", "new.txt"]
+    })
+    .await;
+
+    click("stash-row-1", cx);
+    wait_until("the files of the other stash", cx, |cx| {
+        stash_list.read_with(cx, |list, _| list.file_paths()) == ["a.txt"]
+    })
+    .await;
+    let row = cx.debug_bounds("stash-row-1").unwrap().center();
+    cx.simulate_click(row, gpui::Modifiers::command());
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(stash_list.read_with(cx, |list, _| list.has_context_menu()));
+    assert_eq!(fixture.read("a.txt"), "one\n");
+    assert_eq!(stashes(&fixture), 2);
+    cx.dispatch_action(menu::Cancel);
+
+    click("ICON-Trash", cx);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(stashes(&fixture), 2);
+
+    click("ICON-Check", cx);
+    wait_until("the stash to be applied", cx, |cx| {
+        fixture.changed_files(cx) == ["a.txt"]
+    })
+    .await;
+    assert_eq!(fixture.read("a.txt"), "two\n");
+    assert_eq!(stashes(&fixture), 2);
+
+    click("ICON-Trash", cx);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Drop");
+    wait_until("the stash to be dropped", cx, |_| stashes(&fixture) == 1).await;
+    assert!(git(&fixture.root, &["stash", "list"]).contains("second"));
+}
+
+#[gpui::test]
+async fn the_stash_tab_has_a_button_that_stashes(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    fixture
+        .panel
+        .update_in(cx, |panel, window, cx| panel.show_stash_tab(window, cx));
+    cx.run_until_parked();
+    click("ICON-Plus", cx);
+    wait_until("the question for a message", cx, |cx| fixture.has_modal(cx)).await;
+    cx.dispatch_action(menu::Confirm);
+    wait_until("the changes to be stashed", cx, |cx| {
+        fixture.changed_files(cx).is_empty()
+    })
+    .await;
+    assert_eq!(git(&fixture.root, &["stash", "list"]).lines().count(), 1);
+    assert_eq!(fixture.read("a.txt"), "one\n");
+}
+
+#[gpui::test]
 async fn the_preview_follows_the_selection(cx: &mut TestAppContext) {
     let (fixture, mut cx) = open(
         &[("a.txt", "one\n"), ("b.txt", "one\n")],
@@ -630,6 +731,48 @@ async fn committing_without_a_message_asks_for_one(cx: &mut TestAppContext) {
     cx.simulate_input("A message");
     cx.run_until_parked();
     assert!(cx.debug_bounds("git-panel-missing-message").is_none());
+}
+
+#[gpui::test]
+async fn the_messages_of_commits_can_be_used_again(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a.txt", "one\n")], &[("a.txt", "two\n")], cx).await;
+    let cx = &mut cx;
+    let commit = |message: &'static str, cx: &mut VisualTestContext| {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.set_commit_message(message, cx);
+            panel.commit_changes(Default::default(), window, cx);
+        });
+    };
+    for (index, message) in ["First\n\nMore", "Second", "First\n\nMore"]
+        .into_iter()
+        .enumerate()
+    {
+        fixture.write("a.txt", &format!("change {index}\n"));
+        wait_until("the change", cx, |cx| {
+            fixture.panel.update_in(cx, |panel, window, cx| {
+                panel.select_file("a.txt", window, cx)
+            })
+        })
+        .await;
+        commit(message, cx);
+        wait_until("the commit", cx, |cx| {
+            fixture.panel.read_with(cx, |panel, cx| {
+                panel.recent_messages(cx).first().map(String::as_str) == Some(message)
+            }) && fixture.changed_files(cx).is_empty()
+        })
+        .await;
+    }
+    fixture.panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.recent_messages(cx), ["First\n\nMore", "Second"]);
+    });
+
+    click("ICON-Clock", cx);
+    cx.run_until_parked();
+    click("MENU_ITEM-Second", cx);
+    cx.run_until_parked();
+    fixture.panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.commit_message_text(cx), "Second");
+    });
 }
 
 #[gpui::test]

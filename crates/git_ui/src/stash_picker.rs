@@ -1,19 +1,28 @@
+use crate::commit_view::stash_matches_index;
 use crate::git_timestamp::format_git_timestamp;
+use crate::shelf_tree::{TreeFile, count_of_files, file_label};
+use crate::shelf_ui::show_message;
 use fuzzy::StringMatchCandidate;
 
-use git::stash::StashEntry;
+use git::{Oid, repository::CommitFileStatus, stash::StashEntry};
 use gpui::{
-    Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, TaskExt, WeakEntity, Window, actions, rems,
+    Action, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, Modifiers, ModifiersChangedEvent, MouseDownEvent,
+    ParentElement, Pixels, Point, PromptLevel, Render, SharedString, Styled, Subscription, Task,
+    TaskExt, WeakEntity, Window, actions, anchored, deferred, rems, uniform_list,
 };
+use merge_editor::{DiffRequest, SideBySideDiffView};
 use picker::{Picker, PickerDelegate};
-use project::git_store::{Repository, RepositoryEvent};
+use project::git_store::{CommitFile, Repository, RepositoryEvent};
 use settings::Settings;
-use std::sync::Arc;
+use shelf::ChangeKind;
+use std::{ops::Range, sync::Arc};
 use time::OffsetDateTime;
 use time_format;
-use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Tooltip,
+    prelude::*,
+};
 use util::ResultExt;
 use workspace::notifications::DetachAndPromptErr;
 use workspace::{ModalView, Workspace};
@@ -55,7 +64,93 @@ pub fn create_embedded(
     StashList::new_embedded(repository, workspace, width, show_footer, window, cx)
 }
 
+/// The Stash tab of the Git panel. Its rows are only selected by a click, and there is a toolbar
+/// for what can be done with the selected stash.
+pub(crate) fn create_tab(
+    repository: Option<Entity<Repository>>,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut Context<StashList>,
+) -> StashList {
+    let mut stash_list =
+        StashList::new_embedded(repository, workspace, rems(20.), false, window, cx);
+    let this = cx.weak_entity();
+    stash_list.picker.update(cx, |picker, _| {
+        picker.delegate.tab = Some(this);
+    });
+    stash_list
+        ._subscriptions
+        .push(cx.observe(&stash_list.picker, |this, _, cx| this.load_files(cx)));
+    stash_list.files = Some(StashFiles::default());
+    stash_list
+}
+
+/// The files of the selected stash.
+#[derive(Default)]
+struct StashFiles {
+    stash: Option<Oid>,
+    state: StashFilesState,
+    selected: Option<usize>,
+    load: Option<Task<()>>,
+}
+
+#[derive(Default)]
+enum StashFilesState {
+    #[default]
+    Loading,
+    Failed(SharedString),
+    Loaded {
+        files: Vec<(TreeFile, CommitFile)>,
+        /// The index of the first file that was untracked.
+        untracked_from: usize,
+    },
+}
+
+impl StashFilesState {
+    fn row_count(&self) -> usize {
+        match self {
+            StashFilesState::Loading | StashFilesState::Failed(_) => 0,
+            StashFilesState::Loaded {
+                files,
+                untracked_from,
+            } => files.len() + usize::from(*untracked_from < files.len()),
+        }
+    }
+
+    /// `None` for the row that is the title of the untracked files.
+    fn file_index(&self, row: usize) -> Option<usize> {
+        let StashFilesState::Loaded { untracked_from, .. } = self else {
+            return None;
+        };
+        match row.cmp(untracked_from) {
+            std::cmp::Ordering::Less => Some(row),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(row - 1),
+        }
+    }
+
+    fn file(&self, index: usize) -> Option<&(TreeFile, CommitFile)> {
+        match self {
+            StashFilesState::Loaded { files, .. } => files.get(index),
+            StashFilesState::Loading | StashFilesState::Failed(_) => None,
+        }
+    }
+}
+
+fn stash_file(file: CommitFile) -> (TreeFile, CommitFile) {
+    let kind = match file.status() {
+        CommitFileStatus::Added => ChangeKind::Added,
+        CommitFileStatus::Modified => ChangeKind::Modified,
+        CommitFileStatus::Deleted => ChangeKind::Deleted,
+    };
+    let path = file.path.as_unix_str().to_string().into();
+    (TreeFile { path, kind }, file)
+}
+
 pub struct StashList {
+    /// `None` unless this is the Stash tab.
+    files: Option<StashFiles>,
+    context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     width: Rems,
     embedded: bool,
     pub picker: Entity<Picker<StashListDelegate>>,
@@ -142,6 +237,8 @@ impl StashList {
         });
 
         Self {
+            files: None,
+            context_menu: None,
             picker,
             picker_focus_handle,
             width,
@@ -198,6 +295,342 @@ impl StashList {
         cx.emit(DismissEvent);
     }
 
+    fn selected_entry(&self, cx: &App) -> Option<StashEntry> {
+        let delegate = &self.picker.read(cx).delegate;
+        let selected = delegate.matches.get(delegate.selected_index)?;
+        Some(selected.entry.clone())
+    }
+
+    fn unstash_selected(&mut self, is_dropped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry(cx) else {
+            return;
+        };
+        self.picker.update(cx, |picker, cx| {
+            if is_dropped {
+                picker.delegate.pop_stash(entry.index, window, cx);
+            } else {
+                picker.delegate.apply_stash(entry.index, window, cx);
+            }
+        });
+    }
+
+    fn load_files(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected_entry(cx).map(|entry| entry.oid);
+        let repository = self.picker.read(cx).delegate.repo.clone();
+        let Some(files) = &mut self.files else {
+            return;
+        };
+        if files.stash == selected {
+            return;
+        }
+        *files = StashFiles {
+            stash: selected,
+            ..Default::default()
+        };
+        cx.notify();
+        let (Some(stash), Some(repository)) = (selected, repository) else {
+            return;
+        };
+        let (tracked, untracked) = repository.read_with(cx, |repository, cx| {
+            (
+                repository.load_commit_diff(stash.to_string(), true, cx),
+                // Git keeps the untracked files in a third parent.
+                repository.load_commit_diff(format!("{stash}^3"), true, cx),
+            )
+        });
+        let load = cx.spawn(async move |this, cx| {
+            let tracked = tracked.await;
+            let untracked = untracked.await;
+            this.update(cx, |this, cx| {
+                let Some(files) = &mut this.files else {
+                    return;
+                };
+                files.state = match tracked {
+                    Ok(tracked) => {
+                        let mut all = tracked
+                            .files
+                            .into_iter()
+                            .map(stash_file)
+                            .collect::<Vec<_>>();
+                        let untracked_from = all.len();
+                        match untracked {
+                            Ok(untracked) => {
+                                all.extend(untracked.files.into_iter().map(stash_file))
+                            }
+                            // Most stashes have no third parent.
+                            Err(error) => {
+                                log::debug!("no untracked files in stash {stash}: {error:#}")
+                            }
+                        }
+                        StashFilesState::Loaded {
+                            files: all,
+                            untracked_from,
+                        }
+                    }
+                    Err(error) => StashFilesState::Failed(format!("{error:#}").into()),
+                };
+                cx.notify();
+            })
+            .log_err();
+        });
+        files.load = Some(load);
+    }
+
+    /// Opens the selected file, or the first one.
+    fn show_file_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry(cx) else {
+            return;
+        };
+        let Some(files) = &self.files else {
+            return;
+        };
+        let StashFilesState::Loaded { files: all, .. } = &files.state else {
+            return;
+        };
+        let selected = files.selected.unwrap_or_default();
+        let mut requests = Vec::new();
+        let mut first = None;
+        for (index, (tree_file, file)) in all.iter().enumerate() {
+            if file.is_binary {
+                continue;
+            }
+            let left = file.old_text.clone().unwrap_or_default();
+            let right = file.new_text.clone().unwrap_or_default();
+            if index == selected {
+                first = Some(requests.len());
+            }
+            requests.push((tree_file.path.clone(), file.path.clone(), left, right));
+        }
+        let path = all.get(selected).map(|(file, _)| file.path.clone());
+        let workspace = self.picker.read(cx).delegate.workspace.clone();
+        workspace
+            .update(cx, |workspace, cx| {
+                let Some(first) = first else {
+                    if let Some(path) = path {
+                        show_message(workspace, format!("No diff available for {path}"), cx);
+                    }
+                    return;
+                };
+                let requests = requests
+                    .into_iter()
+                    .map(|(path, repo_path, left, right)| {
+                        DiffRequest::from_texts(
+                            format!("Stash: {path}"),
+                            Some(repo_path),
+                            "Before the stash",
+                            format!("stash@{{{}}}", entry.index),
+                            left,
+                            right,
+                            cx,
+                        )
+                    })
+                    .collect();
+                SideBySideDiffView::open_chain(requests, first, workspace, window, cx);
+            })
+            .log_err();
+    }
+
+    fn deploy_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let entry =
+                |menu: ContextMenu,
+                 label: &'static str,
+                 run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    let this = this.clone();
+                    menu.entry(label, None, move |window, cx| {
+                        this.update(cx, |this, cx| run(this, window, cx)).log_err();
+                    })
+                };
+            let menu = entry(menu, "Apply Stash", |this, window, cx| {
+                this.unstash_selected(false, window, cx)
+            });
+            let menu = entry(menu, "Pop Stash", |this, window, cx| {
+                this.unstash_selected(true, window, cx)
+            });
+            let menu = entry(menu.separator(), "View Stash", |this, window, cx| {
+                this.handle_show_stash(&ShowStashItem, window, cx)
+            });
+            entry(menu.separator(), "Drop Stash…", |this, window, cx| {
+                this.handle_drop_stash(&DropStashItem, window, cx)
+            })
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu = None;
+            cx.notify();
+        });
+        self.context_menu = Some((menu, position, subscription));
+        cx.notify();
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_selection = self.selected_entry(cx).is_some();
+        let has_repository = self.picker.read(cx).delegate.repo.is_some();
+        let button = |id: &'static str, icon: IconName, tooltip: &'static str, is_enabled: bool| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .disabled(!is_enabled)
+                .tooltip(Tooltip::text(tooltip))
+        };
+        h_flex()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                button(
+                    "stash-refresh",
+                    IconName::ArrowCircle,
+                    "Refresh",
+                    has_repository,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(repository) = this.picker.read(cx).delegate.repo.clone() {
+                        repository.update(cx, |repository, cx| repository.refresh(cx));
+                    }
+                })),
+            )
+            .child(
+                button(
+                    "stash-changes",
+                    IconName::Plus,
+                    "Stash Changes…",
+                    has_repository,
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(git::StashAll.boxed_clone(), cx);
+                }),
+            )
+            .child(Divider::vertical())
+            .child(
+                button("stash-apply", IconName::Check, "Apply Stash", has_selection).on_click(
+                    cx.listener(|this, _, window, cx| this.unstash_selected(false, window, cx)),
+                ),
+            )
+            .child(
+                button(
+                    "stash-pop",
+                    IconName::Undo,
+                    "Pop Stash (Apply and Drop)",
+                    has_selection,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.unstash_selected(true, window, cx)),
+                ),
+            )
+            .child(
+                button("stash-drop", IconName::Trash, "Drop Stash…", has_selection).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.handle_drop_stash(&DropStashItem, window, cx)
+                    }),
+                ),
+            )
+    }
+
+    fn render_files(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let files = self.files.as_ref()?;
+        files.stash?;
+        let message = |message: SharedString| {
+            div()
+                .p_2()
+                .child(
+                    Label::new(message)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element()
+        };
+        let (title, content) = match &files.state {
+            StashFilesState::Loading => ("Files".into(), message("Loading…".into())),
+            StashFilesState::Failed(error) => ("Files".into(), message(error.clone())),
+            StashFilesState::Loaded { files: all, .. } => (
+                count_of_files(all.len()),
+                uniform_list(
+                    "stash-files",
+                    files.state.row_count(),
+                    cx.processor(|this, range, _, cx| this.render_file_rows(range, cx)),
+                )
+                .size_full()
+                .into_any_element(),
+            ),
+        };
+        Some(
+            v_flex()
+                .h(gpui::relative(0.45))
+                .flex_none()
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .justify_between()
+                        .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
+                        .child(
+                            IconButton::new("stash-file-diff", IconName::Diff)
+                                .icon_size(IconSize::Small)
+                                .disabled(files.state.row_count() == 0)
+                                .tooltip(Tooltip::text("Show Diff"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_file_diff(window, cx)
+                                })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+        )
+    }
+
+    fn render_file_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(files) = &self.files else {
+            return Vec::new();
+        };
+        range
+            .map(|row| {
+                let base = h_flex().h_6().w_full().px_2().gap_1();
+                let Some((index, (file, _))) = files
+                    .state
+                    .file_index(row)
+                    .and_then(|index| Some((index, files.state.file(index)?)))
+                else {
+                    return base
+                        .child(
+                            Label::new("Untracked Files")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element();
+                };
+                base.id(("stash-file", index))
+                    .debug_selector(move || format!("stash-file-{index}"))
+                    .when(files.selected == Some(index), |this| {
+                        this.bg(cx.theme().colors().element_selected)
+                    })
+                    .child(file_label(file, true, cx))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if let Some(files) = &mut this.files {
+                            files.selected = Some(index);
+                        }
+                        if event.click_count() == 2 {
+                            this.show_file_diff(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     pub fn handle_modifiers_changed(
         &mut self,
         ev: &ModifiersChangedEvent,
@@ -231,7 +664,24 @@ impl Render for StashList {
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::handle_drop_stash))
             .on_action(cx.listener(Self::handle_show_stash))
-            .child(self.picker.clone())
+            .map(|this| {
+                if self.files.is_none() {
+                    return this.child(self.picker.clone());
+                }
+                this.child(self.render_toolbar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .child(self.picker.clone()),
+                    )
+                    .children(self.render_files(cx))
+            })
+            .children(self.context_menu.as_ref().map(|(menu, position, _)| {
+                deferred(anchored().position(*position).child(menu.clone())).with_priority(1)
+            }))
     }
 }
 
@@ -251,6 +701,7 @@ pub struct StashListDelegate {
     modifiers: Modifiers,
     focus_handle: FocusHandle,
     show_footer: bool,
+    tab: Option<WeakEntity<StashList>>,
 }
 
 impl StashListDelegate {
@@ -270,6 +721,7 @@ impl StashListDelegate {
             modifiers: Default::default(),
             focus_handle: cx.focus_handle(),
             show_footer: false,
+            tab: None,
         }
     }
 
@@ -281,13 +733,33 @@ impl StashListDelegate {
         let Some(entry_match) = self.matches.get(ix) else {
             return;
         };
-        let stash_index = entry_match.entry.index;
+        let StashEntry {
+            index: stash_index,
+            oid,
+            message,
+            ..
+        } = entry_match.entry.clone();
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Drop stash@{{{stash_index}}} “{message}”?"),
+            Some("This cannot be undone."),
+            &["Drop", "Cancel"],
+            cx,
+        );
 
         cx.spawn(async move |_, cx| {
-            repo.update(cx, |repo, cx| repo.stash_drop(Some(stash_index), cx))
+            if answer.await != Ok(0) {
+                return Ok(());
+            }
+            let drop = repo.update(cx, |repo, cx| {
+                // Another stash can have moved to this index while the question was shown.
+                stash_matches_index(&oid.to_string(), stash_index, repo)
+                    .then(|| repo.stash_drop(Some(stash_index), cx))
+            });
+            drop.ok_or_else(|| anyhow::anyhow!("The list of stashes has changed"))?
                 .await??;
             Ok(())
         })
@@ -450,6 +922,11 @@ impl PickerDelegate for StashListDelegate {
         let Some(entry_match) = self.matches.get(self.selected_index()) else {
             return;
         };
+        // A click also ends up here, and must not change the files of the project.
+        if self.tab.is_some() {
+            cx.notify();
+            return;
+        }
         let stash_index = entry_match.entry.index;
         if secondary {
             self.pop_stash(stash_index, window, cx);
@@ -469,7 +946,8 @@ impl PickerDelegate for StashListDelegate {
         _window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
-        let entry_match = &self.matches[ix];
+        let entry_match = self.matches.get(ix)?;
+        let is_tab = self.tab.is_some();
         let timestamp = OffsetDateTime::from_unix_timestamp(entry_match.entry.timestamp)
             .unwrap_or_else(|_| OffsetDateTime::now_utc());
 
@@ -523,9 +1001,12 @@ impl PickerDelegate for StashListDelegate {
 
         let pop_button = {
             let focus_handle = self.focus_handle.clone();
-            IconButton::new(("pop-stash", ix), IconName::MaximizeAlt)
+            IconButton::new(("pop-stash", ix), IconName::Undo)
                 .icon_size(IconSize::Small)
                 .tooltip(move |_, cx| {
+                    if is_tab {
+                        return Tooltip::simple("Pop Stash (Apply and Drop)", cx);
+                    }
                     Tooltip::for_action_in("Pop Stash", &menu::SecondaryConfirm, &focus_handle, cx)
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -541,6 +1022,9 @@ impl PickerDelegate for StashListDelegate {
             IconButton::new(("apply-stash", ix), IconName::Check)
                 .icon_size(IconSize::Small)
                 .tooltip(move |_, cx| {
+                    if is_tab {
+                        return Tooltip::simple("Apply Stash", cx);
+                    }
                     Tooltip::for_action_in("Apply Stash", &menu::Confirm, &focus_handle, cx)
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -570,6 +1054,7 @@ impl PickerDelegate for StashListDelegate {
                 .toggle_state(selected)
                 .child(
                     h_flex()
+                        .debug_selector(move || format!("stash-row-{ix}"))
                         .min_w_0()
                         .w_full()
                         .gap_2p5()
@@ -615,12 +1100,28 @@ impl PickerDelegate for StashListDelegate {
                         .child(pop_button)
                         .child(drop_button),
                 )
-                .show_end_slot_on_hover(),
+                .show_end_slot_on_hover()
+                .when_some(self.tab.clone(), |this, tab| {
+                    this.on_secondary_mouse_down(cx.listener(
+                        move |picker, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            picker.set_selected_index(ix, None, false, window, cx);
+                            let tab = tab.clone();
+                            let position = event.position;
+                            window.defer(cx, move |window, cx| {
+                                tab.update(cx, |tab, cx| {
+                                    tab.deploy_context_menu(position, window, cx)
+                                })
+                                .log_err();
+                            });
+                        },
+                    ))
+                }),
         )
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        Some("No stashes found".into())
+        Some("No stashes".into())
     }
 
     fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
@@ -691,6 +1192,23 @@ impl PickerDelegate for StashListDelegate {
                 )
                 .into_any(),
         )
+    }
+}
+
+#[cfg(test)]
+impl StashList {
+    pub(crate) fn file_paths(&self) -> Vec<String> {
+        match self.files.as_ref().map(|files| &files.state) {
+            Some(StashFilesState::Loaded { files, .. }) => files
+                .iter()
+                .map(|(file, _)| file.path.to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
     }
 }
 

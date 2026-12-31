@@ -59,6 +59,7 @@ pub mod picker_prompt;
 pub mod project_diff;
 pub(crate) mod remote_output;
 pub mod repository_selector;
+mod rollback_dialog;
 mod shelf_tab;
 #[cfg(all(test, unix))]
 mod shelf_tests;
@@ -1052,7 +1053,7 @@ mod remote_button {
             "Fetch",
             0,
             0,
-            Some(IconName::ArrowCircle),
+            Some(IconName::GitFetch),
             in_progress_operation,
             right,
             move |_, window, cx| {
@@ -1136,7 +1137,7 @@ mod remote_button {
             "Publish",
             0,
             0,
-            Some(IconName::ExpandUp),
+            Some(IconName::GitPush),
             in_progress_operation,
             right,
             move |_, window, cx| {
@@ -1165,7 +1166,7 @@ mod remote_button {
             "Republish",
             0,
             0,
-            Some(IconName::ExpandUp),
+            Some(IconName::GitPush),
             in_progress_operation,
             right,
             move |_, window, cx| {

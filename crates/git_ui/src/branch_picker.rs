@@ -686,7 +686,7 @@ impl BranchAction {
         match self {
             BranchAction::UpdateProject => IconName::ArrowDownLeft,
             BranchAction::Commit => IconName::GitCommit,
-            BranchAction::Push => IconName::ArrowUp,
+            BranchAction::Push => IconName::GitPush,
             BranchAction::IncomingAndOutgoing => IconName::GitGraph,
             BranchAction::NewWorktree => IconName::GitWorktree,
             BranchAction::NewBranch => IconName::Plus,
@@ -736,7 +736,7 @@ impl BranchMenuItem {
             BranchMenuItem::DiffWithWorkingTree => IconName::Diff,
             BranchMenuItem::MergeIntoCurrent => IconName::GitMergeConflict,
             BranchMenuItem::Update => IconName::ArrowDownLeft,
-            BranchMenuItem::Push => IconName::ArrowUp,
+            BranchMenuItem::Push => IconName::GitPush,
             BranchMenuItem::Rename => IconName::Pencil,
             BranchMenuItem::Delete => IconName::Trash,
             BranchMenuItem::ToggleFavorite { favorite: true } => IconName::Star,

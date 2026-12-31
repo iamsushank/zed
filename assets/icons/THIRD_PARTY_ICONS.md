@@ -36,6 +36,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - git_branch.svg (from vcs/branchLabel.svg)
 - git_commit.svg (from vcs/commit.svg)
 - git_fetch.svg (from vcs/fetch.svg)
+- git_push.svg (from vcs/push.svg)
 - keyboard.svg (from general/keyboard.svg)
 - list_collapse.svg (from general/collapseAll.svg)
 - list_todo.svg (from toolwindows/todo.svg)
@@ -56,6 +57,7 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - tool_diagnostics.svg (from toolwindows/problems.svg)
 - trash.svg (from general/delete.svg)
 - undo.svg (from general/undo.svg)
+- unshelve.svg (from vcs/unshelve.svg)
 - whole_word.svg (from inline/exactWords.svg)
 
 ## Islands icon theme (assets/icon_themes/islands/)

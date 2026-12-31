@@ -13,9 +13,9 @@ use editor::Editor;
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc, select_biased};
 use git::repository::RepoPath;
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, KeyDownEvent, PathPromptOptions, Render, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, PathPromptOptions, Render,
+    SharedString, Subscription, Task, WeakEntity, Window,
 };
 use merge_editor::ConflictsDialog;
 use notifications::status_toast::StatusToast;
@@ -154,6 +154,80 @@ pub(crate) fn report<R: 'static>(
                 .log_err();
         })
         .detach();
+}
+
+fn patch_file_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '.' | '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    format!("{name}.patch")
+}
+
+/// Asks where to save the patch.
+pub(crate) fn save_patch(
+    workspace: &mut Workspace,
+    name: &str,
+    patch: Task<Result<Vec<u8>>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let fs = project.read(cx).fs().clone();
+    let lister = DirectoryLister::Local(project, fs.clone());
+    let chosen = workspace.prompt_for_new_path(lister, Some(patch_file_name(name)), window, cx);
+    let written = cx.background_spawn(async move {
+        let patch = patch.await?;
+        let Some(path) = chosen.await?.and_then(|paths| paths.into_iter().next()) else {
+            return Ok(None);
+        };
+        fs.write(&path, &patch).await?;
+        anyhow::Ok(Some(path))
+    });
+    report(
+        cx.weak_entity(),
+        "Cannot create a patch",
+        written,
+        |workspace, path, _, cx| {
+            if let Some(path) = path {
+                show_message(workspace, format!("Created {}", path.display()), cx);
+            }
+        },
+        window,
+        cx,
+    );
+}
+
+pub(crate) fn copy_patch(
+    workspace: WeakEntity<Workspace>,
+    patch: Task<Result<Vec<u8>>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = cx.background_spawn(async move {
+        String::from_utf8(patch.await?).ok().context(
+            "The patch contains text that is not Unicode, which the clipboard would damage. \
+             Use Create Patch… instead",
+        )
+    });
+    report(
+        workspace,
+        "Cannot copy the patch",
+        text,
+        |workspace, text, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            show_message(workspace, "Patch copied to the clipboard", cx);
+        },
+        window,
+        cx,
+    );
 }
 
 struct ChangedFile {
@@ -570,7 +644,7 @@ fn resolve_conflicts(
 }
 
 /// Both sides of an uncommitted change.
-fn working_copy_texts(
+pub(crate) fn working_copy_texts(
     project: &Entity<Project>,
     repository: &Entity<Repository>,
     path: &str,
@@ -712,7 +786,7 @@ async fn import_patch(
         .await
 }
 
-fn dialog_frame(title: &'static str, has_preview: bool, cx: &App) -> gpui::Div {
+pub(crate) fn dialog_frame(title: &'static str, has_preview: bool, cx: &App) -> gpui::Div {
     v_flex()
         .elevation_3(cx)
         .w(if has_preview { px(900.) } else { px(540.) })
@@ -1188,7 +1262,7 @@ impl Render for RenameShelfDialog {
 }
 
 /// The default button of a dialog, in the accent color of the Commit button.
-fn confirm_button(
+pub(crate) fn confirm_button(
     id: &'static str,
     label: &'static str,
     is_enabled: bool,
@@ -1198,6 +1272,7 @@ fn confirm_button(
     let accent_fill = cx.theme().colors().border_focused;
     div()
         .id(id)
+        .debug_selector(move || format!("dialog-button-{id}"))
         .px_3()
         .py_1()
         .rounded_md()

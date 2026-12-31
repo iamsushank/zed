@@ -227,16 +227,7 @@ impl ShelfRepository {
             bail!("No changes to shelve");
         }
 
-        let index = temporary.join("capture");
-        self.git
-            .read_tree(&index, snapshot.head_tree.as_deref())
-            .await?;
-        let mut lines = IndexLines::default();
-        for state in &states {
-            lines.set(&state.path, state.worktree.as_ref(), &snapshot.no_object);
-        }
-        self.git.update_index(Some(&index), &lines.bytes).await?;
-        let shelved_tree = self.git.write_tree(&index).await?;
+        let shelved_tree = self.worktree_tree(&snapshot, &states, &temporary).await?;
 
         let base_paths: Vec<_> = states
             .iter()
@@ -320,6 +311,41 @@ impl ShelfRepository {
             reverted,
             not_reverted,
         })
+    }
+
+    /// The last commit with the files as they are on disk.
+    async fn worktree_tree(
+        &self,
+        snapshot: &Snapshot,
+        states: &[PathState],
+        temporary: &TemporaryDirectory,
+    ) -> Result<String> {
+        let index = temporary.join("capture");
+        self.git
+            .read_tree(&index, snapshot.head_tree.as_deref())
+            .await?;
+        let mut lines = IndexLines::default();
+        for state in states {
+            lines.set(&state.path, state.worktree.as_ref(), &snapshot.no_object);
+        }
+        self.git.update_index(Some(&index), &lines.bytes).await?;
+        self.git.write_tree(&index).await
+    }
+
+    /// The changes of the files since the last commit. Nothing is changed.
+    pub async fn patch(&self, paths: &[String]) -> Result<Vec<u8>> {
+        let git_directory = self.git.git_directory().await?;
+        let temporary = TemporaryDirectory::new(&git_directory)?;
+        let snapshot = self.snapshot(&temporary).await?;
+        let selection: BTreeSet<String> = paths.iter().cloned().collect();
+        let states = self
+            .states(&snapshot, &selection, &git_directory, &temporary)
+            .await?;
+        if states.iter().all(PathState::is_unchanged) {
+            bail!("No changes to create a patch of");
+        }
+        let tree = self.worktree_tree(&snapshot, &states, &temporary).await?;
+        self.diff(snapshot.head_tree(), &tree).await
     }
 
     /// The entry in the index, also if the addition was only announced.

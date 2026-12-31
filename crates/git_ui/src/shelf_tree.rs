@@ -230,12 +230,14 @@ impl FileChecklist {
         &self.files
     }
 
-    pub fn checked_paths(&self) -> Vec<SharedString> {
+    pub fn checked_files(&self) -> impl Iterator<Item = &TreeFile> {
         self.checked
             .iter()
             .filter_map(|index| self.files.get(*index))
-            .map(|file| file.path.clone())
-            .collect()
+    }
+
+    pub fn checked_paths(&self) -> Vec<SharedString> {
+        self.checked_files().map(|file| file.path.clone()).collect()
     }
 
     fn update_rows(&mut self) {

@@ -13,7 +13,9 @@ use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::ProjectDiff;
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
+use crate::rollback_dialog::RollbackDialog;
 use crate::shelf_tab::ShelfTab;
+use crate::shelf_tree::TreeFile;
 use crate::shelf_ui;
 use crate::solo_diff_view::SoloDiffView;
 use crate::staged_diff::StagedDiff;
@@ -67,6 +69,7 @@ use language_model::{
     LanguageModelRequestMessage, Role,
 };
 use menu;
+use merge_editor::ConflictSide;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
 use project::{
@@ -86,6 +89,7 @@ use settings::{
     GitPanelClickBehavior, GitPanelCommitEditor, GitPanelGroupBy, GitPanelSortBy, Settings,
     SettingsStore, StatusStyle, update_settings_file,
 };
+use shelf::ChangeKind;
 use smallvec::SmallVec;
 use std::cell::Cell;
 use std::future::Future;
@@ -181,6 +185,22 @@ actions!(
         CompareAgainstBase,
         /// Opens the selected file in the IntelliJ-style side-by-side diff viewer.
         OpenSideBySideDiff,
+        /// Checks only the selected files and moves to the commit message.
+        CommitFile,
+        /// Moves the selected files to the trash.
+        DeleteFiles,
+        /// Copies the names of the selected files.
+        CopyFileName,
+        /// Saves the changes of the selected files as a patch.
+        CreatePatch,
+        /// Copies the changes of the selected files as a patch.
+        CopyAsPatch,
+        /// Stashes the selected files.
+        StashSelected,
+        /// Resolves the conflicts of the selected files with the version that is merged.
+        AcceptTheirs,
+        /// Resolves the conflicts of the selected files with the version of this branch.
+        AcceptYours,
     ]
 );
 
@@ -224,6 +244,7 @@ enum StashKind {
     All,
     Tracked,
     Staged,
+    Selected,
 }
 
 impl StashKind {
@@ -232,6 +253,7 @@ impl StashKind {
             StashKind::All => "Stash All",
             StashKind::Tracked => "Stash Tracked",
             StashKind::Staged => "Stash Staged",
+            StashKind::Selected => "Stash Selected Files",
         }
     }
 
@@ -240,6 +262,7 @@ impl StashKind {
             StashKind::All => "stash",
             StashKind::Tracked => "stash tracked",
             StashKind::Staged => "stash staged",
+            StashKind::Selected => "stash selected files",
         }
     }
 }
@@ -707,6 +730,25 @@ struct SerializedGitPanel {
     commit_editor_collapsed: Option<bool>,
     #[serde(default)]
     diff_preview: bool,
+    /// The messages of the latest commits made here, by the folder of the repository.
+    #[serde(default)]
+    recent_messages: BTreeMap<String, Vec<String>>,
+}
+
+const MAX_RECENT_MESSAGES: usize = 20;
+
+/// One line for a menu.
+fn message_label(message: &str, max_length: usize) -> SharedString {
+    let line = message.lines().collect::<Vec<_>>().join(" ⏎ ");
+    let max_length = if max_length == 0 { 72 } else { max_length };
+    util::truncate_and_trailoff(&line, max_length.max(5)).into()
+}
+
+fn work_directory_key(repository: &Repository) -> String {
+    repository
+        .work_directory_abs_path
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The diff of the selected file, inside the panel.
@@ -835,6 +877,11 @@ impl DiscardTarget {
 
     fn keeps_staged_changes(&self) -> bool {
         self.scope == DiscardScope::Unstaged && self.entry.status.staging().has_staged()
+    }
+
+    /// Whether the file is new, so that rolling it back can keep it as an unversioned file.
+    fn is_added(&self) -> bool {
+        self.is_trashed() && !self.entry.status.is_conflicted()
     }
 
     /// Whether discarding leaves nothing to restore, so the file is trashed.
@@ -1392,11 +1439,32 @@ impl TruncatedPatch {
     }
 }
 
+/// What the files are that a menu is about.
+#[derive(Clone, Copy)]
+struct EntryMenuContents {
+    has_conflicts: bool,
+    has_tracked: bool,
+    has_untracked: bool,
+    has_files_on_disk: bool,
+    all_created: bool,
+}
+
+impl EntryMenuContents {
+    fn new(entries: &[GitStatusEntry]) -> Self {
+        let has = |is: fn(FileStatus) -> bool| entries.iter().any(|entry| is(entry.status));
+        Self {
+            has_conflicts: has(|status| status.is_conflicted()),
+            has_tracked: has(|status| !status.is_untracked()),
+            has_untracked: has(|status| status.is_untracked()),
+            has_files_on_disk: has(|status| !status.is_deleted()),
+            all_created: entries.iter().all(|entry| entry.status.is_created()),
+        }
+    }
+}
+
 struct EntryMenuTitles {
     copy_path: &'static str,
     copy_relative_path: &'static str,
-    open_diff: &'static str,
-    open_file_diff: &'static str,
     view_file: &'static str,
     view_file_history: &'static str,
 }
@@ -1410,12 +1478,6 @@ impl EntryMenuTitles {
                 "Copy Relative Paths"
             } else {
                 "Copy Relative Path"
-            },
-            open_diff: if plural { "Open Diffs" } else { "Open Diff" },
-            open_file_diff: if plural {
-                "Open File Diffs"
-            } else {
-                "Open File Diff"
             },
             view_file: if plural { "View Files" } else { "View File" },
             view_file_history: if plural {
@@ -1441,6 +1503,8 @@ pub struct GitPanel {
     /// Set once the user toggles the editor here, so an untouched workspace keeps
     /// following `git_panel.commit_editor` instead of pinning its first value.
     commit_editor_toggled: bool,
+    recent_messages: BTreeMap<String, Vec<String>>,
+    paths_to_stash: Vec<RepoPath>,
     conflicted_count: usize,
     conflicted_staged_count: usize,
     add_coauthors: bool,
@@ -1662,6 +1726,10 @@ impl GitPanel {
         let has_diff_preview = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.diff_preview);
+        let recent_messages = serialized_panel
+            .as_ref()
+            .map(|panel| panel.recent_messages.clone())
+            .unwrap_or_default();
         let commit_editor_was_serialized = serialized_panel
             .as_ref()
             .is_some_and(|panel| panel.commit_editor_collapsed.is_some());
@@ -1885,7 +1953,9 @@ impl GitPanel {
                 } else {
                     CommitEditorLayout::Embedded
                 },
+                paths_to_stash: Vec::new(),
                 commit_editor_toggled: commit_editor_was_serialized,
+                recent_messages,
                 conflicted_count: 0,
                 conflicted_staged_count: 0,
                 add_coauthors: true,
@@ -2481,6 +2551,7 @@ impl GitPanel {
             .then_some(self.commit_editor_layout.is_collapsed());
         let commit_messages = self.serialized_commit_messages(cx);
         let diff_preview = self.selection_preview.is_some();
+        let recent_messages = self.recent_messages.clone();
         let kvp = KeyValueStore::global(cx);
 
         self.pending_serialization = cx.spawn(async move |git_panel, cx| {
@@ -2509,6 +2580,7 @@ impl GitPanel {
                             commit_messages,
                             commit_editor_collapsed,
                             diff_preview,
+                            recent_messages,
                         })?,
                     )
                     .await?;
@@ -3751,6 +3823,95 @@ impl GitPanel {
         }
     }
 
+    /// Asks which of the files that Git tracks to roll back. The others are left alone.
+    fn open_rollback_dialog(
+        &mut self,
+        mut targets: Vec<DiscardTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        targets.retain(|target| !target.entry.status.is_untracked());
+        targets.sort_by(|left, right| left.entry.repo_path.cmp(&right.entry.repo_path));
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let is_unstaged_only = targets
+            .iter()
+            .all(|target| target.scope == DiscardScope::Unstaged)
+            && targets.iter().any(DiscardTarget::keeps_staged_changes);
+        let files = targets
+            .iter()
+            .map(|target| TreeFile {
+                path: target.entry.repo_path.as_unix_str().to_string().into(),
+                kind: if target.is_added() {
+                    ChangeKind::Added
+                } else if target.entry.status.is_deleted() {
+                    ChangeKind::Deleted
+                } else {
+                    ChangeKind::Modified
+                },
+            })
+            .collect();
+        let project = self.project.clone();
+        let panel = cx.weak_entity();
+        let on_rollback = Box::new(
+            move |paths: Vec<SharedString>,
+                  is_added_deleted: bool,
+                  window: &mut Window,
+                  cx: &mut App| {
+                targets.retain(|target| {
+                    paths
+                        .iter()
+                        .any(|path| path.as_ref() == target.entry.repo_path.as_unix_str())
+                });
+                panel
+                    .update(cx, |panel, cx| {
+                        panel.roll_back(targets, is_added_deleted, window, cx)
+                    })
+                    .log_err();
+            },
+        );
+        // The workspace is still being updated when its action opens this.
+        cx.defer_in(window, move |this, window, cx| {
+            this.workspace
+                .update(cx, |workspace, cx| {
+                    let workspace_handle = cx.weak_entity();
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        RollbackDialog::new(
+                            project,
+                            repository,
+                            workspace_handle,
+                            files,
+                            is_unstaged_only,
+                            on_rollback,
+                            window,
+                            cx,
+                        )
+                    });
+                })
+                .log_err();
+        });
+    }
+
+    fn roll_back(
+        &mut self,
+        targets: Vec<DiscardTarget>,
+        is_added_deleted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (kept, discarded): (Vec<_>, Vec<_>) = targets.into_iter().partition(|target| {
+            !is_added_deleted && target.scope == DiscardScope::All && target.is_added()
+        });
+        if !discarded.is_empty() {
+            self.discard(discarded, window, cx);
+        }
+        if !kept.is_empty() {
+            let kept = kept.into_iter().map(|target| target.entry).collect();
+            self.change_file_stage(false, kept, cx);
+        }
+    }
+
     fn revert_entries(
         &mut self,
         targets: Vec<DiscardTarget>,
@@ -3761,118 +3922,54 @@ impl GitPanel {
         if targets.is_empty() {
             return;
         }
+        if skip_prompt {
+            self.discard(targets, window, cx);
+            return;
+        }
+        if targets
+            .iter()
+            .any(|target| !target.entry.status.is_untracked())
+        {
+            self.open_rollback_dialog(targets, window, cx);
+            return;
+        }
 
-        maybe!({
-            let path_style = self.project.read(cx).path_style(cx);
-            let detail = file_list_detail(
-                targets.iter().map(|target| &target.entry.repo_path),
-                path_style,
-            );
-            let discarded = targets.clone();
-
-            let (untracked, tracked): (Vec<_>, Vec<_>) =
-                targets.into_iter().partition(DiscardTarget::is_trashed);
-            let untracked = untracked
-                .into_iter()
-                .map(|target| target.entry)
-                .collect::<Vec<_>>();
-
-            let changes = if tracked
-                .iter()
-                .all(|target| target.scope == DiscardScope::Unstaged)
-                && tracked.iter().any(DiscardTarget::keeps_staged_changes)
-            {
-                "unstaged changes"
-            } else {
-                "changes"
-            };
-
-            let prompt = if skip_prompt {
-                None
-            } else if tracked.len() + untracked.len() == 1 {
-                let (entry, is_trashed) = tracked
-                    .first()
-                    .map(|target| (&target.entry, false))
-                    .or_else(|| untracked.first().map(|entry| (entry, true)))?;
-
-                let (message, confirm_text) = if entry.status.is_deleted() && !is_trashed {
-                    (
-                        "Are you sure you want to restore ".to_string(),
-                        "Restore File",
-                    )
-                } else if is_trashed {
-                    ("Trash ".to_string(), "Trash")
-                } else {
-                    (
-                        format!("Are you sure you want to discard {changes} to "),
-                        "Discard Changes",
-                    )
-                };
-
-                Some(
-                    window.prompt(
-                        PromptLevel::Warning,
-                        &format!(
-                            "{}{}?",
-                            message,
-                            MarkdownInlineCode(
-                                entry
-                                    .repo_path
-                                    .file_name()
-                                    .unwrap_or(entry.repo_path.display(path_style).as_ref())
-                            )
-                        ),
-                        entry
-                            .repo_path
-                            .parent()
-                            .is_some_and(|parent| !parent.is_empty())
-                            .then_some(detail.as_str()),
-                        &[confirm_text, "Cancel"],
-                        cx,
-                    ),
+        let path_style = self.project.read(cx).path_style(cx);
+        let detail = file_list_detail(
+            targets.iter().map(|target| &target.entry.repo_path),
+            path_style,
+        );
+        let question = match targets.as_slice() {
+            [target] => format!(
+                "Trash {}?",
+                MarkdownInlineCode(
+                    target
+                        .entry
+                        .repo_path
+                        .file_name()
+                        .unwrap_or(target.entry.repo_path.display(path_style).as_ref())
                 )
-            } else {
-                let (message, confirm_text) = match (tracked.len(), untracked.len()) {
-                    (0, 0) => return Some(()),
-                    (tracked_count, 0) => (
-                        format!("Discard {changes} to {tracked_count} files?"),
-                        "Discard",
-                    ),
-                    (0, untracked_count) => (format!("Trash {untracked_count} files?"), "Trash"),
-                    (tracked_count, untracked_count) => (
-                        format!(
-                            "Discard {changes} to {tracked_count} files and trash {untracked_count} files?"
-                        ),
-                        "Discard and Trash",
-                    ),
-                };
-
-                Some(window.prompt(
-                    PromptLevel::Warning,
-                    &message,
-                    Some(&detail),
-                    &[confirm_text, "Cancel"],
-                    cx,
-                ))
-            };
-
-            cx.spawn_in(window, async move |this, cx| {
-                if let Some(prompt) = prompt
-                    && prompt.await? != 0
-                {
-                    return Ok(());
-                }
-                this.update_in(cx, |this, window, cx| {
-                    this.discard(discarded, window, cx);
-                })
+            ),
+            _ => format!("Trash {} files?", targets.len()),
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &question,
+            Some(&detail),
+            &["Trash", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await? != 0 {
+                return anyhow::Ok(());
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.discard(targets, window, cx);
             })
-            .detach_and_log_err(cx);
-
-            Some(())
-        });
+        })
+        .detach_and_log_err(cx);
     }
 
-    /// Discards without asking.
     fn discard(
         &mut self,
         targets: Vec<DiscardTarget>,
@@ -3935,7 +4032,7 @@ impl GitPanel {
         } else {
             Vec::new()
         };
-        targets.retain(|target| !target.entry.status.is_created());
+        targets.retain(|target| !target.entry.status.is_untracked());
         if targets.is_empty() {
             self.restore_tracked_files(&RestoreTrackedFiles, window, cx);
         } else {
@@ -4042,54 +4139,19 @@ impl GitPanel {
             .map(|entries| self.checked_tracked_entries(entries, cx))
             .unwrap_or_else(|| self.checked_tracked_entries(&self.change_entries, cx));
 
-        match entries.len() {
-            0 => {
-                self.workspace
-                    .update(cx, |workspace, cx| {
-                        shelf_ui::show_message(workspace, "No changes to roll back", cx);
-                    })
-                    .log_err();
-                return;
-            }
-            1 => {
-                let targets = entries
-                    .into_iter()
-                    .map(|entry| DiscardTarget::new(entry, DiscardScope::All))
-                    .collect();
-                return self.revert_entries(targets, false, window, cx);
-            }
-            _ => {}
-        }
-        let details = file_list_detail(
-            entries.iter().map(|entry| &entry.repo_path),
-            self.project.read(cx).path_style(cx),
-        );
-
-        #[derive(strum::EnumIter, strum::VariantNames)]
-        #[strum(serialize_all = "title_case")]
-        enum RestoreCancel {
-            RestoreTrackedFiles,
-            Cancel,
-        }
-        let prompt = prompt(
-            "Discard changes to these files?",
-            Some(&details),
-            window,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(RestoreCancel::RestoreTrackedFiles) = prompt.await {
-                this.update_in(cx, |this, window, cx| {
-                    let targets = entries
-                        .into_iter()
-                        .map(|entry| DiscardTarget::new(entry, DiscardScope::All))
-                        .collect();
-                    this.discard(targets, window, cx);
+        if entries.is_empty() {
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    shelf_ui::show_message(workspace, "No changes to roll back", cx);
                 })
-                .ok();
-            }
-        })
-        .detach();
+                .log_err();
+            return;
+        }
+        let targets = entries
+            .into_iter()
+            .map(|entry| DiscardTarget::new(entry, DiscardScope::All))
+            .collect();
+        self.revert_entries(targets, false, window, cx);
     }
 
     fn clean_all(&mut self, _: &TrashUntrackedFiles, window: &mut Window, cx: &mut Context<Self>) {
@@ -4589,6 +4651,162 @@ impl GitPanel {
         self.prompt_for_stash_message(StashKind::Staged, window, cx);
     }
 
+    fn stash_selected(&mut self, _: &StashSelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.paths_to_stash = self.selected_change_paths();
+        if self.paths_to_stash.is_empty() {
+            return;
+        }
+        self.prompt_for_stash_message(StashKind::Selected, window, cx);
+    }
+
+    fn selected_change_paths(&self) -> Vec<RepoPath> {
+        self.effective_status_entries()
+            .into_iter()
+            .map(|entry| entry.repo_path)
+            .unique()
+            .collect()
+    }
+
+    fn commit_file(&mut self, _: &CommitFile, window: &mut Window, cx: &mut Context<Self>) {
+        let selected: HashSet<_> = self.selected_change_paths().into_iter().collect();
+        let (included, others): (Vec<_>, Vec<_>) = self
+            .change_entries
+            .iter()
+            .filter(|entry| !entry.status.is_untracked())
+            .cloned()
+            .partition(|entry| selected.contains(&entry.repo_path));
+        if included.is_empty() {
+            return;
+        }
+        if !others.is_empty() {
+            self.change_file_stage(false, others, cx);
+        }
+        self.change_file_stage(true, included, cx);
+        self.commit_editor.focus_handle(cx).focus(window, cx);
+    }
+
+    fn copy_file_name(&mut self, _: &CopyFileName, _: &mut Window, cx: &mut Context<Self>) {
+        let names = self
+            .effective_repo_paths()
+            .iter()
+            .filter_map(|path| path.file_name().map(str::to_string))
+            .join("\n");
+        if !names.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(names));
+        }
+    }
+
+    fn create_patch(&mut self, _: &CreatePatch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let paths = self.selected_change_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let patch = shelf::patch(&self.project, &repository, paths, cx);
+        self.workspace
+            .update(cx, |workspace, cx| {
+                shelf_ui::save_patch(workspace, "Uncommitted changes", patch, window, cx)
+            })
+            .log_err();
+    }
+
+    fn copy_as_patch(&mut self, _: &CopyAsPatch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let paths = self.selected_change_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let patch = shelf::patch(&self.project, &repository, paths, cx);
+        shelf_ui::copy_patch(self.workspace.clone(), patch, window, cx);
+    }
+
+    fn accept_theirs(&mut self, _: &AcceptTheirs, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_side(ConflictSide::Theirs, window, cx);
+    }
+
+    fn accept_yours(&mut self, _: &AcceptYours, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_side(ConflictSide::Ours, window, cx);
+    }
+
+    fn accept_side(&mut self, side: ConflictSide, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let paths: Vec<_> = self
+            .effective_status_entries()
+            .into_iter()
+            .filter(|entry| entry.status.is_conflicted())
+            .map(|entry| entry.repo_path)
+            .collect();
+        let message = match paths.as_slice() {
+            [] => return,
+            [path] => format!("{} resolved", path.file_name().unwrap_or_default()),
+            _ => format!("{} files resolved", paths.len()),
+        };
+        let accepted = merge_editor::git_ops::accept_conflict_side(&repository, paths, side, cx);
+        shelf_ui::report(
+            self.workspace.clone(),
+            "Cannot resolve the conflicts",
+            accepted,
+            move |workspace, (), _, cx| shelf_ui::show_message(workspace, message, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn delete_files(&mut self, _: &DeleteFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let paths: Vec<_> = self
+            .effective_status_entries()
+            .into_iter()
+            .filter(|entry| !entry.status.is_deleted())
+            .map(|entry| entry.repo_path)
+            .unique()
+            .collect();
+        let question = match paths.as_slice() {
+            [] => return,
+            [path] => format!("Delete '{}'?", path.file_name().unwrap_or_default()),
+            _ => format!("Delete {} items?", paths.len()),
+        };
+        let detail = format!(
+            "{}\n\nItems are moved to the Trash.",
+            file_list_detail(paths.iter(), self.project.read(cx).path_style(cx))
+        );
+        let project_paths: Vec<_> = paths
+            .iter()
+            .filter_map(|path| repository.read(cx).repo_path_to_project_path(path, cx))
+            .collect();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &question,
+            Some(&detail),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        let project = self.project.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await? != 0 {
+                return anyhow::Ok(());
+            }
+            for path in project_paths {
+                let trash = project.update(cx, |project, cx| project.trash_file(path, cx));
+                if let Some(trash) = trash {
+                    trash.await?;
+                }
+            }
+            Ok(())
+        })
+        .detach_and_prompt_err("Failed to delete the files", window, cx, |error, _, _| {
+            Some(format!("{error}"))
+        });
+    }
+
     fn prompt_for_stash_message(
         &mut self,
         kind: StashKind,
@@ -4616,6 +4834,7 @@ impl GitPanel {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
+        let selected = std::mem::take(&mut self.paths_to_stash);
 
         cx.spawn({
             async move |this, cx| {
@@ -4624,6 +4843,7 @@ impl GitPanel {
                         StashKind::All => repo.stash_all(message, cx),
                         StashKind::Tracked => repo.stash_tracked(message, cx),
                         StashKind::Staged => repo.stash_staged(message, cx),
+                        StashKind::Selected => repo.stash_entries(selected, message, cx),
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -4847,6 +5067,77 @@ impl GitPanel {
         .detach();
     }
 
+    pub(crate) fn recent_messages(&self, cx: &App) -> &[String] {
+        self.active_repository
+            .as_ref()
+            .and_then(|repository| {
+                self.recent_messages
+                    .get(&work_directory_key(repository.read(cx)))
+            })
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn remember_message(&mut self, repository: String, message: &str, cx: &mut Context<Self>) {
+        let message = message.trim();
+        if message.is_empty() {
+            return;
+        }
+        let messages = self.recent_messages.entry(repository).or_default();
+        messages.retain(|recent| recent != message);
+        messages.insert(0, message.to_string());
+        messages.truncate(MAX_RECENT_MESSAGES);
+        self.serialize(cx);
+    }
+
+    fn use_message(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_message_buffer(cx)
+            .update(cx, |buffer, cx| buffer.set_text(message, cx));
+        self.commit_editor.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn render_message_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let messages = self.recent_messages(cx).to_vec();
+        let has_last_commit = self.head_commit(cx).is_some();
+        let title_length = GitPanelSettings::get_global(cx).commit_title_max_length;
+        let panel = cx.weak_entity();
+        PopoverMenu::new("commit-message-history")
+            .trigger_with_tooltip(
+                IconButton::new("commit-message-history-trigger", IconName::Clock)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .disabled(messages.is_empty() && !has_last_commit),
+                Tooltip::text("Commit Message History"),
+            )
+            .anchor(Anchor::BottomLeft)
+            .menu(move |window, cx| {
+                let messages = messages.clone();
+                let panel = panel.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for message in messages {
+                        let label = message_label(&message, title_length);
+                        let panel = panel.clone();
+                        menu = menu.entry(label, None, move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.use_message(message.clone(), window, cx)
+                                })
+                                .log_err();
+                        });
+                    }
+                    menu.when(has_last_commit, |menu| {
+                        menu.separator()
+                            .entry("Message of the Last Commit", None, move |_, cx| {
+                                panel
+                                    .update(cx, |panel, cx| panel.load_last_commit_message(cx))
+                                    .log_err();
+                            })
+                    })
+                }))
+            })
+    }
+
     fn custom_or_suggested_commit_message(
         &self,
         window: &mut Window,
@@ -4967,6 +5258,8 @@ impl GitPanel {
             return;
         };
 
+        let written_message = message.clone();
+        let work_directory = work_directory_key(active_repository.read(cx));
         if self.add_coauthors {
             self.fill_co_authors(&mut message, cx);
         }
@@ -5010,6 +5303,7 @@ impl GitPanel {
 
                 match result {
                     Ok(()) => {
+                        this.remember_message(work_directory, &written_message, cx);
                         this.set_skip_hooks_enabled(false, cx);
                         if options.amend {
                             this.set_amend_pending(false, cx);
@@ -8458,16 +8752,7 @@ impl GitPanel {
                                         .color(Color::Accent),
                                 )
                             })
-                            .child(
-                                IconButton::new("last-commit-message", IconName::Clock)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Muted)
-                                    .disabled(head_commit.is_none())
-                                    .tooltip(Tooltip::text("Use Last Commit Message"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.load_last_commit_message(cx);
-                                    })),
-                            )
+                            .child(self.render_message_history(cx))
                             .children(self.render_generate_commit_message_button(cx))
                             .child(toggle_commit_editor_button),
                     ),
@@ -9161,6 +9446,16 @@ impl GitPanel {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_stash_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<StashList> {
+        self.set_active_tab(GitPanelTab::Stash, window, cx);
+        self.ensure_stash_list(window, cx)
+    }
+
     fn ensure_stash_list(
         &mut self,
         window: &mut Window,
@@ -9171,9 +9466,7 @@ impl GitPanel {
         }
         let repository = self.active_repository.clone();
         let workspace = self.workspace.clone();
-        let stash_list = cx.new(|cx| {
-            stash_picker::create_embedded(repository, workspace, rems(20.), false, window, cx)
-        });
+        let stash_list = cx.new(|cx| stash_picker::create_tab(repository, workspace, window, cx));
         self.stash_list = Some(stash_list.clone());
         stash_list
     }
@@ -10166,102 +10459,109 @@ impl GitPanel {
     fn build_context_menu(
         &self,
         will_unstage: bool,
-        all_created: bool,
-        all_trashed: bool,
-        all_deleted: bool,
-        file_count: usize,
-        target_kind: SelectionTargetKind,
+        is_directory: bool,
+        contents: EntryMenuContents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        // It is possible for the `target_kind` to be `Multiple` but
-        // `file_count` to be 1, for example, in the case where a marked
-        // directory and its only single descendant are marked. In that case,
-        // even though there's two rows marked, there's a single file that is
-        // being affected.
-        // As such, we need to ensure we show the correct label, depending on
-        // the actual `file_count`.
-        let file_label = if file_count == 1 { "File" } else { "Files" };
-
-        let stage_title = match (target_kind, will_unstage) {
-            (SelectionTargetKind::Directory, true) => "Unstage Folder",
-            (SelectionTargetKind::Directory, false) => "Stage Folder",
-            (SelectionTargetKind::File, true) => "Unstage File",
-            (SelectionTargetKind::File, false) => "Stage File",
-            (SelectionTargetKind::Multiple, true) => &format!("Unstage {file_count} {file_label}"),
-            (SelectionTargetKind::Multiple, false) => &format!("Stage {file_count} {file_label}"),
-        };
-
-        let restore_title = match (target_kind, all_trashed, all_deleted) {
-            (SelectionTargetKind::Directory, true, _) => "Trash Folder",
-            (SelectionTargetKind::Directory, false, _) => "Discard Changes",
-            (SelectionTargetKind::File, true, _) => "Trash File",
-            (SelectionTargetKind::File, _, true) => "Restore File",
-            (SelectionTargetKind::File, _, _) => "Discard Changes",
-            (SelectionTargetKind::Multiple, true, _) => &format!("Trash {file_count} {file_label}"),
-            (SelectionTargetKind::Multiple, _, true) => {
-                &format!("Restore {file_count} {file_label}")
-            }
-            (SelectionTargetKind::Multiple, _, _) => {
-                &format!("Discard Changes to {file_count} {file_label}")
-            }
-        };
-        let is_bulk = matches!(target_kind, SelectionTargetKind::Multiple);
-        let is_file_or_bulk = !matches!(target_kind, SelectionTargetKind::Directory);
-        let has_tracked = !all_created;
-        let plural = file_count > 1;
-        let titles = EntryMenuTitles::new(file_count);
+        let stage_title = if will_unstage { "Unstage" } else { "Stage" };
+        let is_staging = GitPanelSettings::get_global(cx).group_by == GitPanelGroupBy::Staging;
+        let shelve_disabled_reason = self.shelve_disabled_reason(cx);
         ContextMenu::build(window, cx, |context_menu, _, cx| {
             context_menu
                 .parent_key_context(Self::list_key_context(GitPanelTab::Changes, cx))
                 .context(self.list_focus_handle.clone())
-                .action(stage_title, ToggleStaged.boxed_clone())
-                .action(restore_title, RestoreFile::default().boxed_clone())
-                .separator()
-                .action("Unstaged Changes", ViewUnstagedChanges.boxed_clone())
-                .action("Staged Changes", ViewStagedChanges.boxed_clone())
-                .separator()
-                .map(|context_menu| {
-                    shelve_menu_items(context_menu, true, self.shelve_disabled_reason(cx))
-                })
-                .separator()
-                .action(titles.copy_path, CopyPath.boxed_clone())
-                .action(titles.copy_relative_path, CopyRelativePath.boxed_clone())
-                .separator()
-                .action_disabled_when(
-                    !all_created,
-                    if is_bulk && plural {
-                        "Add Files to .gitignore"
-                    } else {
-                        "Add to .gitignore"
-                    },
-                    git::AddToGitignore.boxed_clone(),
-                )
-                .action_disabled_when(
-                    !all_created,
-                    if is_bulk && plural {
-                        "Add Files to .git/info/exclude"
-                    } else {
-                        "Add to .git/info/exclude"
-                    },
-                    git::AddToGitInfoExclude.boxed_clone(),
-                )
-                .when(is_file_or_bulk, |context_menu| {
+                .when(contents.has_conflicts, |context_menu| {
                     context_menu
-                        .separator()
-                        .action(titles.open_diff, menu::Confirm.boxed_clone())
-                        .action("Open Side-by-Side Diff", OpenSideBySideDiff.boxed_clone())
-                        .action(titles.open_file_diff, menu::SecondaryConfirm.boxed_clone())
-                        .action(titles.view_file, ViewFile.boxed_clone())
                         .action(
                             "Resolve Conflicts…",
                             merge_editor::ResolveConflicts.boxed_clone(),
                         )
-                })
-                .when(is_file_or_bulk && has_tracked, |context_menu| {
-                    context_menu
+                        .action("Accept Theirs", AcceptTheirs.boxed_clone())
+                        .action("Accept Yours", AcceptYours.boxed_clone())
                         .separator()
-                        .action(titles.view_file_history, Box::new(git::FileHistory))
+                })
+                .map(|context_menu| {
+                    if is_staging {
+                        context_menu
+                            .action(stage_title, ToggleStaged.boxed_clone())
+                            .action("Stash Selected Files…", StashSelected.boxed_clone())
+                    } else {
+                        context_menu.action_disabled_when(
+                            !contents.has_tracked,
+                            "Commit File…",
+                            CommitFile.boxed_clone(),
+                        )
+                    }
+                })
+                .action_disabled_when(
+                    !contents.has_tracked,
+                    "Rollback…",
+                    RestoreFile::default().boxed_clone(),
+                )
+                .separator()
+                .when(!is_directory, |context_menu| {
+                    context_menu
+                        .action("Show Diff", OpenSideBySideDiff.boxed_clone())
+                        .action_disabled_when(
+                            !contents.has_files_on_disk,
+                            "Jump to Source",
+                            ViewFile.boxed_clone(),
+                        )
+                })
+                .action("Copy Path", CopyPath.boxed_clone())
+                .action("Copy Relative Path", CopyRelativePath.boxed_clone())
+                .action("Copy File Name", CopyFileName.boxed_clone())
+                .separator()
+                .when(contents.has_untracked && !is_staging, |context_menu| {
+                    context_menu.action("Add to VCS", git::StageFile.boxed_clone())
+                })
+                .action_disabled_when(
+                    !contents.has_files_on_disk,
+                    "Delete…",
+                    DeleteFiles.boxed_clone(),
+                )
+                .when(contents.all_created, |context_menu| {
+                    context_menu.submenu("Add to .gitignore", |menu, _, _| {
+                        menu.action(".gitignore", git::AddToGitignore.boxed_clone())
+                            .action(".git/info/exclude", git::AddToGitInfoExclude.boxed_clone())
+                    })
+                })
+                .when(!is_staging, |context_menu| {
+                    context_menu.action(stage_title, ToggleStaged.boxed_clone())
+                })
+                .separator()
+                .action_disabled_when(
+                    shelve_disabled_reason.is_some(),
+                    "Create Patch…",
+                    CreatePatch.boxed_clone(),
+                )
+                .action_disabled_when(
+                    shelve_disabled_reason.is_some(),
+                    "Copy as Patch to Clipboard",
+                    CopyAsPatch.boxed_clone(),
+                )
+                .map(|context_menu| shelve_menu_items(context_menu, true, shelve_disabled_reason))
+                .when(!is_staging, |context_menu| {
+                    context_menu.action("Stash Selected Files…", StashSelected.boxed_clone())
+                })
+                .separator()
+                .when(!is_directory, |context_menu| {
+                    context_menu
+                        .action_disabled_when(
+                            contents.all_created,
+                            "Show History",
+                            Box::new(git::FileHistory),
+                        )
+                        .separator()
+                })
+                .submenu("Git", move |menu, _, _| {
+                    menu.when(!is_directory, |menu| {
+                        menu.action("Open Diff", menu::Confirm.boxed_clone())
+                            .action("Open File Diff", menu::SecondaryConfirm.boxed_clone())
+                    })
+                    .action("Unstaged Changes", ViewUnstagedChanges.boxed_clone())
+                    .action("Staged Changes", ViewStagedChanges.boxed_clone())
                 })
         })
     }
@@ -10301,20 +10601,14 @@ impl GitPanel {
             return;
         }
 
-        let all_created = entries.iter().all(|entry| entry.status.is_created());
-        let all_deleted = entries.iter().all(|entry| entry.status.is_deleted());
+        let contents = EntryMenuContents::new(&entries);
         let will_unstage = self.should_unstage(target_kind, &entries, cx);
-        let discard_targets = self.discard_targets();
-        let all_trashed = discard_targets.iter().all(DiscardTarget::is_trashed);
 
         self.set_context_menu(
             self.build_context_menu(
                 will_unstage,
-                all_created,
-                all_trashed,
-                all_deleted,
-                entries.len(),
-                target_kind,
+                target_kind == SelectionTargetKind::Directory,
+                contents,
                 window,
                 cx,
             ),
@@ -11253,6 +11547,15 @@ impl GitPanel {
         }
     }
 
+    pub(crate) fn set_commit_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.commit_message_buffer(cx)
+            .update(cx, |buffer, cx| buffer.set_text(message, cx));
+    }
+
+    pub(crate) fn commit_message_text(&self, cx: &App) -> String {
+        self.commit_message_buffer(cx).read(cx).text()
+    }
+
     pub(crate) fn horizontal_overflow(&self) -> Pixels {
         self.scroll_handle.0.borrow().base_handle.max_offset().x
     }
@@ -11329,6 +11632,14 @@ impl GitPanel {
         self.focus_list(window, cx);
         cx.notify();
         self.selected_entry.is_some()
+    }
+
+    pub(crate) fn lists_as_untracked(&self, path: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.status_entry().is_some_and(|entry| {
+                entry.repo_path.as_unix_str() == path && entry.status.is_untracked()
+            })
+        })
     }
 
     pub(crate) fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11412,6 +11723,11 @@ impl Render for GitPanel {
                     .on_action(cx.listener(Self::stash_pop))
                     .on_action(cx.listener(Self::shelve_changes))
                     .on_action(cx.listener(Self::shelve_silently))
+                    .on_action(cx.listener(Self::stash_selected))
+                    .on_action(cx.listener(Self::commit_file))
+                    .on_action(cx.listener(Self::delete_files))
+                    .on_action(cx.listener(Self::accept_theirs))
+                    .on_action(cx.listener(Self::accept_yours))
             })
             .when(can_stage_rows, |this| {
                 this.on_action(cx.listener(Self::toggle_staged_for_selected))
@@ -11443,6 +11759,9 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::view_file_history))
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::copy_relative_path))
+            .on_action(cx.listener(Self::copy_file_name))
+            .on_action(cx.listener(Self::create_patch))
+            .on_action(cx.listener(Self::copy_as_patch))
             .on_action(cx.listener(Self::view_unstaged_changes))
             .on_action(cx.listener(Self::view_staged_changes))
             .on_action(cx.listener(Self::focus_changes_list))
@@ -12196,6 +12515,25 @@ mod tests {
         });
     }
 
+    fn rollback_dialog(
+        panel: &Entity<GitPanel>,
+        files: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> Entity<RollbackDialog> {
+        cx.run_until_parked();
+        let dialog = panel.read_with(cx, |panel, cx| {
+            panel
+                .workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).active_modal::<RollbackDialog>(cx))
+                .expect("the rollback dialog")
+        });
+        dialog.read_with(cx, |dialog, cx| {
+            assert_eq!(dialog.checklist.read(cx).checked_paths(), files);
+        });
+        dialog
+    }
+
     async fn open_drawn_panel(
         fs: Arc<FakeFs>,
         cx: &mut TestAppContext,
@@ -12284,12 +12622,11 @@ mod tests {
             }
             panel.revert_selected(&git::RestoreFile::default(), window, cx);
         });
-        let (message, detail) = cx.pending_prompt().expect("a question");
-        assert_eq!(message, "Discard changes to 1 files and trash 2 files?");
-        for name in ["added.txt", "changed.txt", "theirs.txt"] {
-            assert!(detail.contains(name), "{detail}");
-        }
-        cx.simulate_prompt_answer("Discard and Trash");
+        let dialog = rollback_dialog(&panel, &["added.txt", "changed.txt", "theirs.txt"], cx);
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.set_added_deleted(true);
+            dialog.confirm(&menu::Confirm, window, cx);
+        });
         cx.run_until_parked();
 
         assert_eq!(
@@ -13666,14 +14003,7 @@ mod tests {
             panel.revert_selected(&RestoreFile::default(), window, cx);
         });
 
-        let (message, _detail) = cx
-            .pending_prompt()
-            .expect("discard should show a confirmation prompt");
-
-        assert_eq!(
-            message,
-            "Are you sure you want to discard changes to `__somefile__`?"
-        );
+        rollback_dialog(&panel, &["__somefile__"], cx);
     }
 
     #[gpui::test]
@@ -15547,6 +15877,7 @@ mod tests {
                 commit_messages: panel.serialized_commit_messages(cx),
                 commit_editor_collapsed: None,
                 diff_preview: false,
+                recent_messages: BTreeMap::default(),
             }
         });
 
@@ -15592,6 +15923,7 @@ mod tests {
             signoff_enabled: false,
             commit_editor_collapsed: None,
             diff_preview: false,
+            recent_messages: BTreeMap::default(),
             commit_messages: BTreeMap::from_iter([(
                 path!("/root/other-project").to_string(),
                 SerializedCommitMessage {
@@ -15692,6 +16024,7 @@ mod tests {
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
             diff_preview: false,
+            recent_messages: BTreeMap::default(),
         });
         let buffer = repository.read_with(cx, |repository, _| {
             repository.commit_message_buffer().unwrap().clone()
@@ -15789,6 +16122,7 @@ mod tests {
             commit_messages: panel.serialized_commit_messages(cx),
             commit_editor_collapsed: None,
             diff_preview: false,
+            recent_messages: BTreeMap::default(),
         });
 
         // Simulate a restart and restore from the serialized state.
@@ -18910,22 +19244,7 @@ mod tests {
             panel.restore_tracked_files(&RestoreTrackedFiles, window, cx);
         });
 
-        let (message, detail) = cx
-            .pending_prompt()
-            .expect("discard tracked should show a confirmation prompt");
-        assert_eq!(message, "Discard changes to these files?");
-        assert!(
-            detail.contains("staged_a.rs"),
-            "prompt should list staged_a.rs, got: {detail}"
-        );
-        assert!(
-            detail.contains("staged_b.rs"),
-            "prompt should list staged_b.rs, got: {detail}"
-        );
-        assert!(
-            !detail.contains("unstaged.rs"),
-            "prompt should NOT list unstaged.rs, got: {detail}"
-        );
+        rollback_dialog(&panel, &["staged_a.rs", "staged_b.rs"], cx);
     }
 
     #[gpui::test]
@@ -20469,8 +20788,8 @@ mod tests {
             panel.revert_selected(&git::RestoreFile::default(), window, cx);
         });
 
-        assert!(cx.has_pending_prompt(), "bulk revert should prompt once");
-        cx.simulate_prompt_answer("Cancel");
+        rollback_dialog(&panel, &["a.txt"], &mut cx);
+        cx.dispatch_action(menu::Cancel);
         cx.executor().run_until_parked();
 
         assert!(fs.is_file(path!("/project/a.txt").as_ref()).await);
@@ -20484,7 +20803,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_bulk_revert_trashes_created_files(cx: &mut TestAppContext) {
+    async fn test_bulk_revert_can_trash_added_files(cx: &mut TestAppContext) {
         init_test(cx);
 
         let fs = FakeFs::new(cx.background_executor.clone());
@@ -20537,13 +20856,16 @@ mod tests {
             panel.revert_selected(&git::RestoreFile::default(), window, cx);
         });
 
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Trash");
+        let dialog = rollback_dialog(&panel, &["new2.txt"], &mut cx);
+        dialog.update_in(&mut cx, |dialog, window, cx| {
+            dialog.set_added_deleted(true);
+            dialog.confirm(&menu::Confirm, window, cx);
+        });
         cx.executor().run_until_parked();
 
         assert!(
-            !fs.is_file(path!("/project/new1.txt").as_ref()).await,
-            "created files should be trashed by bulk revert",
+            fs.is_file(path!("/project/new1.txt").as_ref()).await,
+            "Git does not know this file, so there is nothing to go back to",
         );
         assert!(!fs.is_file(path!("/project/new2.txt").as_ref()).await);
     }

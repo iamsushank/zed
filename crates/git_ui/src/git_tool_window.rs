@@ -570,7 +570,7 @@ impl GitToolWindow {
                             .color(Color::Muted),
                     )
                     .child(
-                        IconButton::new("git-worktrees-refresh", IconName::RotateCw)
+                        IconButton::new("git-worktrees-refresh", IconName::ArrowCircle)
                             .icon_size(IconSize::Small)
                             .tooltip(Tooltip::text("Refresh Worktrees"))
                             .on_click(cx.listener(|this, _, _, cx| {

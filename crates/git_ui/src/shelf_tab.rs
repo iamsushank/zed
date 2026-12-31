@@ -5,22 +5,23 @@ use crate::{
         DiffPreviewer, TreeFile, TreeRow, count_of_files, diff_texts, file_label, indent, tree_rows,
     },
     shelf_ui::{
-        RenameShelfDialog, ShelfSettings, UnshelveDialog, import_patches, repo_paths, report,
-        shelved_texts, show_message, show_problem, tree_files, unshelve,
+        RenameShelfDialog, ShelfSettings, UnshelveDialog, copy_patch, import_patches,
+        open_shelve_dialog, repo_paths, save_patch, shelved_texts, show_message, show_problem,
+        tree_files, unshelve,
     },
 };
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use collections::{BTreeMap, BTreeSet, HashSet};
 use git::repository::RepoPath;
 use gpui::{
-    Action, Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context,
-    DismissEvent, Entity, FocusHandle, Focusable, IntoElement, KeyContext, MouseButton,
-    MouseDownEvent, Pixels, Point, PromptLevel, Render, ScrollStrategy, SharedString, Subscription,
-    Task, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, uniform_list,
+    Action, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
+    FocusHandle, Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, Pixels, Point,
+    PromptLevel, Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, anchored, canvas, deferred, uniform_list,
 };
 use merge_editor::{DiffRequest, SideBySideDiffView};
 use project::{
-    DirectoryLister, Project,
+    Project,
     git_store::{GitStoreEvent, Repository},
 };
 use settings::Settings as _;
@@ -682,32 +683,8 @@ impl ShelfTab {
             return;
         };
         self.with_workspace(window, cx, move |workspace, window, cx| {
-            let project = workspace.project().clone();
-            let fs = project.read(cx).fs().clone();
-            let lister = DirectoryLister::Local(project, fs.clone());
-            let name = patch_file_name(&target.shelf.name);
-            let chosen = workspace.prompt_for_new_path(lister, Some(name), window, cx);
             let patch = patch_of(&target, cx);
-            let written = cx.background_spawn(async move {
-                let patch = patch.await?;
-                let Some(path) = chosen.await?.and_then(|paths| paths.into_iter().next()) else {
-                    return Ok(None);
-                };
-                fs.write(&path, &patch).await?;
-                anyhow::Ok(Some(path))
-            });
-            report(
-                cx.weak_entity(),
-                "Cannot create a patch",
-                written,
-                |workspace, path, _, cx| {
-                    if let Some(path) = path {
-                        show_message(workspace, format!("Created {}", path.display()), cx);
-                    }
-                },
-                window,
-                cx,
-            );
+            save_patch(workspace, &target.shelf.name, patch, window, cx);
         });
     }
 
@@ -717,27 +694,14 @@ impl ShelfTab {
             return;
         }
         let patches: Vec<_> = targets.iter().map(|target| patch_of(target, cx)).collect();
-        let text = cx.background_spawn(async move {
+        let patch = cx.background_spawn(async move {
             let mut text = Vec::new();
             for patch in patches {
                 text.extend(patch.await?);
             }
-            String::from_utf8(text).ok().context(
-                "The patch contains text that is not Unicode, which the clipboard would damage. \
-                 Use Create Patch… instead",
-            )
+            Ok(text)
         });
-        report(
-            self.workspace.clone(),
-            "Cannot copy the patch",
-            text,
-            |workspace, text, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                show_message(workspace, "Patch copied to the clipboard", cx);
-            },
-            window,
-            cx,
-        );
+        copy_patch(self.workspace.clone(), patch, window, cx);
     }
 
     fn import(&mut self, _: &ImportPatches, window: &mut Window, cx: &mut Context<Self>) {
@@ -905,6 +869,18 @@ impl ShelfTab {
         cx.notify();
     }
 
+    /// The dialog lets the user choose the files.
+    fn shelve_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.project.read(cx).active_repository(cx) else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                open_shelve_dialog(workspace, repository, Vec::new(), window, cx)
+            })
+            .log_err();
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_folder = self.has_folder_selected();
         let has_selection = !self.selection.is_empty();
@@ -925,14 +901,23 @@ impl ShelfTab {
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(
-                button("shelf-refresh", IconName::RotateCw, "Refresh", false)
+                button("shelf-refresh", IconName::ArrowCircle, "Refresh", false)
                     .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+            )
+            .child(
+                button(
+                    "shelf-shelve-changes",
+                    IconName::Download,
+                    "Shelve Changes…",
+                    matches!(self.state, State::Unsupported(_)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.shelve_changes(window, cx))),
             )
             .child(Divider::vertical())
             .child(
                 button(
                     "shelf-unshelve",
-                    IconName::Undo,
+                    IconName::Unshelve,
                     "Unshelve…",
                     !is_single || has_folder,
                 )
@@ -942,7 +927,7 @@ impl ShelfTab {
             .child(
                 button(
                     "shelf-expand-all",
-                    IconName::ListTree,
+                    IconName::ExpandVertical,
                     "Expand All",
                     !has_shelves,
                 )
@@ -1157,7 +1142,21 @@ impl ShelfTab {
             State::Unsupported(reason) => return Self::render_message(*reason),
             State::Failed(error) => return Self::render_message(error.clone()),
             State::Loaded if self.nodes.is_empty() && self.unreadable == 0 => {
-                return Self::render_message("No shelved changes");
+                return v_flex()
+                    .size_full()
+                    .p_4()
+                    .gap_2()
+                    .items_center()
+                    .justify_center()
+                    .child(Label::new("No shelved changes").color(Color::Muted))
+                    .child(
+                        Button::new("shelve-changes", "Shelve Changes…")
+                            .style(ButtonStyle::Outlined)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.shelve_changes(window, cx)),
+                            ),
+                    )
+                    .into_any_element();
             }
             State::Loaded => {}
         }
@@ -1269,21 +1268,6 @@ fn patch_of(target: &Target, cx: &mut App) -> Task<Result<Vec<u8>>> {
         }
         Ok(patch)
     })
-}
-
-fn patch_file_name(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() || matches!(character, '.' | '_' | '-') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .take(60)
-        .collect();
-    format!("{name}.patch")
 }
 
 fn format_time(timestamp_ms: i64) -> String {
