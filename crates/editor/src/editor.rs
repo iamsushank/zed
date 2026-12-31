@@ -33,6 +33,7 @@ mod git;
 mod highlight_matching_bracket;
 pub mod hover_links;
 pub mod hover_popover;
+mod import_folding;
 mod indent_guides;
 mod inlays;
 mod inline_input;
@@ -1161,6 +1162,7 @@ pub struct Editor {
     >,
     last_bounds: Option<Bounds<Pixels>>,
     last_position_map: Option<Rc<PositionMap>>,
+    default_folding: import_folding::DefaultFolding,
     /// The right margin (vertical scrollbar + minimap width) the editor was
     /// last laid out with, updated on every prepaint.
     /// Used later in the frame by `SplitBufferHeadersElement` to shrink the
@@ -1931,6 +1933,7 @@ impl Editor {
             snapshot
         });
         let clone_snapshot = clone.display_map.update(cx, |map, cx| map.snapshot(cx));
+        clone.default_folding = import_folding::DefaultFolding::copied();
         clone.folds_did_change(cx);
         clone.selections.clone_state(&self.selections);
         clone
@@ -2059,9 +2062,9 @@ impl Editor {
             constrain_width: false,
             render: Arc::new(move |fold_id, fold_range, cx| {
                 let editor = editor.clone();
-                FoldPlaceholder::fold_element(fold_id, cx)
+                let chip = FoldPlaceholder::fold_element(fold_id, cx)
                     .cursor_pointer()
-                    .child("⋯")
+                    .child("…")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _window, cx| {
                         editor
@@ -2075,8 +2078,8 @@ impl Editor {
                                 cx.stop_propagation();
                             })
                             .ok();
-                    })
-                    .into_any()
+                    });
+                gpui::div().h_full().px(px(2.)).child(chip).into_any()
             }),
             merge_adjacent: true,
             ..FoldPlaceholder::default()
@@ -2525,6 +2528,7 @@ impl Editor {
             pixel_position_of_newest_cursor: None,
             last_bounds: None,
             last_position_map: None,
+            default_folding: Default::default(),
             last_right_margin: Pixels::ZERO,
             last_horizontal_scrollbar_visible: false,
             expect_bounds_change: None,
@@ -10383,6 +10387,7 @@ impl Editor {
                 });
             }
             multi_buffer::Event::Reparsed(buffer_id) => {
+                self.fold_pending_imports(window, cx);
                 self.refresh_runnables(Some(*buffer_id), window, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
@@ -10414,6 +10419,7 @@ impl Editor {
                 if let Some(buffer) = multibuffer.read(cx).buffer(*buffer_id) {
                     jsx_tag_auto_close::refresh_enabled_for_buffer(self, &buffer, cx);
                 }
+                self.fold_pending_imports(window, cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
                 self.update_edit_prediction_settings(cx);
                 cx.notify();

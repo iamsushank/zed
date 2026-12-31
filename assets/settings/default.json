@@ -487,6 +487,11 @@
     // Whether to show the author and date of the last change.
     "author": true,
   },
+  // Editor › General › Code Folding.
+  "folding": {
+    // Fold by default: whether the imports of a file are folded when it is opened.
+    "imports": true,
+  },
   // What to do when go to definition yields no results.
   //
   // 1. Do nothing: `none`

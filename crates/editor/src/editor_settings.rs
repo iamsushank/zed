@@ -64,6 +64,7 @@ pub struct EditorSettings {
     pub drag_and_drop_selection: DragAndDropSelection,
     pub code_lens: CodeLens,
     pub code_vision: CodeVision,
+    pub folding: Folding,
     pub lsp_document_colors: DocumentColorsRenderMode,
     pub lsp_document_links: bool,
     pub minimum_contrast_for_highlights: f32,
@@ -140,6 +141,11 @@ pub struct CodeVision {
     pub usages: bool,
     pub implementations: bool,
     pub author: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Folding {
+    pub imports: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -359,6 +365,12 @@ impl Settings for EditorSettings {
                     usages: code_vision.usages.unwrap(),
                     implementations: code_vision.implementations.unwrap(),
                     author: code_vision.author.unwrap(),
+                }
+            },
+            folding: {
+                let folding = editor.folding.unwrap();
+                Folding {
+                    imports: folding.imports.unwrap(),
                 }
             },
             lsp_document_colors: editor.lsp_document_colors.unwrap(),

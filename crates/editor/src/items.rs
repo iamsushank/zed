@@ -1144,15 +1144,17 @@ impl Item for Editor {
             .next()
             .is_some();
 
+        let mut has_remembered_folds = has_folds;
         if !has_folds {
             if let Some(workspace_id) = workspace.database_id()
                 && let Some(file_path) = self.buffer().read(cx).as_singleton().and_then(|buffer| {
                     project::File::from_dyn(buffer.read(cx).file()).map(|file| file.abs_path(cx))
                 })
             {
-                self.load_folds_from_db(workspace_id, file_path, window, cx);
+                has_remembered_folds = self.load_folds_from_db(workspace_id, file_path, window, cx);
             }
         }
+        self.fold_imports_on_open(has_remembered_folds, window, cx);
     }
 
     fn pane_changed(&mut self, new_pane_id: EntityId, cx: &mut Context<Self>) {

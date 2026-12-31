@@ -241,6 +241,9 @@ pub struct EditorSettingsContent {
     /// Usage, implementation and author hints shown above declarations.
     pub code_vision: Option<CodeVisionContent>,
 
+    /// Code folding settings (Editor › General › Code Folding).
+    pub folding: Option<FoldingContent>,
+
     /// How to render LSP `textDocument/documentColor` colors in the editor.
     ///
     /// Default: [`DocumentColorsRenderMode::Inlay`]
@@ -545,6 +548,16 @@ pub struct CodeVisionContent {
     ///
     /// Default: true
     pub author: Option<bool>,
+}
+
+/// Code folding settings
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct FoldingContent {
+    /// Whether the imports of a file are folded when it is opened.
+    ///
+    /// Default: true
+    pub imports: Option<bool>,
 }
 
 /// Gutter related settings

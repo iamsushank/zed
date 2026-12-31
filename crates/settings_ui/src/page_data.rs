@@ -2587,6 +2587,36 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn code_folding_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Code Folding"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Fold Imports by Default",
+                description: "Fold the imports of a file when it is opened.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("folding.imports"),
+                    pick: |settings_content| {
+                        settings_content
+                            .editor
+                            .folding
+                            .as_ref()
+                            .and_then(|folding| folding.imports.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .editor
+                            .folding
+                            .get_or_insert_default()
+                            .imports = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn gutter_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Gutter"),
@@ -3662,6 +3692,7 @@ fn editor_page() -> SettingsPage {
         hover_popover_section(),
         drag_and_drop_selection_section(),
         gutter_section(),
+        code_folding_section(),
         scrollbar_section(),
         minimap_section(),
         toolbar_section(),

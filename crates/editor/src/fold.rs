@@ -675,6 +675,16 @@ impl Editor {
         auto_scroll: bool,
         cx: &mut Context<Self>,
     ) {
+        // Navigation unfolds exclusively; only an inclusive unfold is the user's own.
+        if inclusive && !self.default_folding.keep_unfolded {
+            let display_snapshot = self.display_snapshot(cx);
+            self.default_folding.keep_unfolded = ranges.iter().any(|range| {
+                display_snapshot
+                    .folds_in_range(range.clone())
+                    .next()
+                    .is_some()
+            });
+        }
         self.remove_folds_with(ranges, auto_scroll, cx, |map, cx| {
             map.unfold_intersecting(ranges.iter().cloned(), inclusive, cx);
         });
@@ -945,8 +955,14 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let db = EditorDb::global(cx);
+        let keep_unfolded = self.default_folding.keep_unfolded;
         self.serialize_folds = cx.background_spawn(async move {
             background_executor.timer(SERIALIZATION_THROTTLE_TIME).await;
+            let mut db_folds = db_folds;
+            if db_folds.is_empty() && keep_unfolded {
+                // An empty range restores nothing, but tells that the file has a state.
+                db_folds.push((0, 0, String::new(), String::new()));
+            }
             if db_folds.is_empty() {
                 // No folds - delete any persisted folds for this file
                 db.delete_file_folds(workspace_id, file_path)
@@ -1048,22 +1064,22 @@ impl Editor {
         file_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Editor>,
-    ) {
+    ) -> bool {
         if self.mode.is_minimap()
             || WorkspaceSettings::get(None, cx).restore_on_startup
                 == RestoreOnStartupBehavior::EmptyTab
         {
-            return;
+            return false;
         }
 
         let Some(folds) = EditorDb::global(cx)
             .get_file_folds(workspace_id, &file_path)
             .log_err()
         else {
-            return;
+            return false;
         };
         if folds.is_empty() {
-            return;
+            return false;
         }
 
         let snapshot = self.buffer.read(cx).snapshot(cx);
@@ -1135,6 +1151,7 @@ impl Editor {
         if !valid_folds.is_empty() {
             self.fold_ranges(valid_folds, false, window, cx);
         }
+        true
     }
 
     fn remove_folds_with<T: ToOffset + Clone>(

@@ -54,7 +54,7 @@ impl FoldPlaceholder {
     /// look (background, hover, active, rounded corners, full size).
     /// Callers add children and event handlers on top.
     pub fn fold_element(fold_id: FoldId, cx: &App) -> Stateful<gpui::Div> {
-        use gpui::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+        use gpui::{InteractiveElement as _, Styled as _};
         use settings::Settings as _;
         use theme::ActiveTheme as _;
         use theme_settings::ThemeSettings;
@@ -63,10 +63,10 @@ impl FoldPlaceholder {
             .id(fold_id)
             .font(settings.buffer_font.clone())
             .text_color(cx.theme().colors().text_placeholder)
-            .bg(cx.theme().colors().ghost_element_background)
-            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-            .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-            .rounded_xs()
+            .bg(cx.theme().status().hint_background)
+            .hover(|style| style.bg(cx.theme().colors().text_placeholder.opacity(0.24)))
+            .rounded(gpui::px(4.))
+            .px(gpui::px(5.))
             .size_full()
     }
 
