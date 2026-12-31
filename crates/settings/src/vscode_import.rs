@@ -307,6 +307,7 @@ impl VsCodeSettings {
             inline_code_actions: None,
             code_lens: None,
             code_vision: None,
+            folding: None,
             jupyter: None,
             lsp_document_colors: None,
             lsp_document_links: self.read_bool("editor.links"),
