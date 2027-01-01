@@ -29,7 +29,7 @@ use project::{
 use project_symbols::open_symbol;
 use settings_ui::SettingsSearchEntry;
 use ui::{
-    Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, Divider, HighlightedLabel,
+    Button, ButtonCommon, ButtonSize, ButtonStyle, Checkbox, Clickable, HighlightedLabel,
     KeyBinding, ListItem, ListItemSpacing, ToggleState, Toggleable, prelude::*,
 };
 use util::{
@@ -837,20 +837,26 @@ impl SearchEverywhereDelegate {
 
     fn render_tabs(&self, cx: &mut Context<Picker<Self>>) -> Div {
         h_flex()
-            .h_10()
-            .px_2()
-            .gap_1()
+            .h(ui::spec_rems(44.))
+            .px(ui::spec_rems(8.))
+            .gap(ui::spec_rems(2.))
             .flex_none()
             .items_center()
             .children(SearchTab::ORDER.into_iter().map(|tab| {
                 let selected = tab == self.tab;
-                div()
-                    .rounded_md()
+                h_flex()
+                    .h(ui::spec_rems(26.))
+                    .px(ui::spec_rems(5.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(if selected {
-                        cx.theme().colors().border_focused
-                    } else {
-                        gpui::transparent_black()
+                    .map(|this| {
+                        let colors = cx.theme().colors();
+                        if selected {
+                            this.border_color(colors.border_selected)
+                                .bg(cx.theme().status().info_background)
+                        } else {
+                            this.border_color(gpui::transparent_black())
+                        }
                     })
                     .child(
                         Button::new(("search-everywhere-tab", tab.position()), tab.label())
@@ -1356,30 +1362,31 @@ impl PickerDelegate for SearchEverywhereDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
+        let border_color = cx.theme().colors().border;
+        let field = editor.render(window, cx);
         Some(
             v_flex()
-                .child(self.render_tabs(cx))
-                .child(Divider::horizontal())
+                .child(self.render_tabs(cx).border_b_1().border_color(border_color))
                 .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .gap_2()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().child(editor.render(window, cx)))
-                        .child(
-                            Label::new("Type / to see commands")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                )
-                .child(Divider::horizontal()),
+                    ui::large_search_field(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::MagnifyingGlass)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(div().flex_1().child(field))
+                            .child(
+                                Label::new("Type / to see commands")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        cx,
+                    )
+                    .border_b_1()
+                    .border_color(border_color),
+                ),
         )
     }
 
@@ -1390,14 +1397,8 @@ impl PickerDelegate for SearchEverywhereDelegate {
     ) -> Option<AnyElement> {
         let location = self.selected_location_text().unwrap_or_default();
         Some(
-            h_flex()
-                .w_full()
-                .h_8()
-                .px_2p5()
-                .gap_2()
+            ui::popup_footer(cx)
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     Label::new(location)
                         .size(LabelSize::Small)

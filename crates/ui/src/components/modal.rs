@@ -94,6 +94,30 @@ pub fn large_search_field(field: impl IntoElement, cx: &App) -> Div {
         )
 }
 
+/// The title of a popup, above its content.
+pub fn popup_header() -> Div {
+    h_flex()
+        .w_full()
+        .h(spec_rems(32.))
+        .flex_none()
+        .px(spec_rems(14.))
+        .gap(spec_rems(8.))
+        .overflow_hidden()
+}
+
+/// The line under the list of a popup, for hints about what is selected.
+pub fn popup_footer(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(spec_rems(30.))
+        .flex_none()
+        .px(spec_rems(12.))
+        .gap(spec_rems(14.))
+        .border_t_1()
+        .border_color(cx.theme().colors().border)
+        .text_color(cx.theme().colors().text_muted)
+}
+
 /// The title bar of a dialog.
 pub fn dialog_title_bar(title: impl Into<SharedString>) -> Div {
     h_flex()

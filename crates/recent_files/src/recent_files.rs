@@ -8,6 +8,7 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::ProjectPath;
+use ui::FloatingSurface as _;
 use ui::{
     Checkbox, Icon, IconName, Label, LabelCommon, LabelSize, ListItem, ListItemSpacing,
     ToggleState, prelude::*,
@@ -362,7 +363,7 @@ impl Render for RecentFiles {
             .key_context("RecentFiles")
             .w(px(POPUP_WIDTH_PX))
             .h(px(POPUP_HEIGHT_PX))
-            .elevation_3(cx)
+            .popup_surface(cx)
             .overflow_hidden()
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -370,12 +371,17 @@ impl Render for RecentFiles {
             .on_action(cx.listener(Self::cancel))
             .child(
                 h_flex()
-                    .h(px(40.))
-                    .px_3()
-                    .gap_3()
+                    .h(ui::spec_rems(40.))
+                    .pl(ui::spec_rems(16.))
+                    .pr(ui::spec_rems(12.))
+                    .gap(ui::spec_rems(12.))
                     .border_b_1()
                     .border_color(cx.theme().colors().border)
-                    .child(Label::new(title).size(LabelSize::Default).flex_1())
+                    .child(
+                        Label::new(title)
+                            .weight(gpui::FontWeight::SEMIBOLD)
+                            .flex_1(),
+                    )
                     .child(div().w(px(220.)).child(self.query_editor.clone()))
                     .child(
                         Checkbox::new(
@@ -398,6 +404,9 @@ impl Render for RecentFiles {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .py(ui::spec_rems(6.))
+                    // Makes a row of one line 24px high.
+                    .line_height(ui::spec_rems(24.))
                     .child(
                         v_flex()
                             .id("recent-files-tools")

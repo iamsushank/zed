@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 use tasks_ui::{TaskOverrides, TasksModal};
+use ui::FloatingSurface as _;
 
 use dap::{
     DapRegistry, DebugRequest, TelemetrySpawnLocation, adapters::DebugAdapterName, send_telemetry,
@@ -575,7 +576,7 @@ impl Render for NewProcessModal {
             })
             .size_full()
             .w(rems(34.))
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .overflow_hidden()
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| {
                 cx.emit(DismissEvent);

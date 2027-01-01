@@ -873,7 +873,7 @@ impl ExtensionsPage {
 
         h_flex()
             .key_context(key_context)
-            .h_8()
+            .h(ui::spec_rems(28.))
             .min_w(rems_from_px(384_f32))
             .flex_1()
             .pl_1p5()
@@ -881,7 +881,7 @@ impl ExtensionsPage {
             .gap_2()
             .border_1()
             .border_color(editor_border)
-            .rounded_md()
+            .rounded(px(4.))
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(
                 div()
@@ -1475,7 +1475,7 @@ impl Render for ExtensionsPage {
                             .w_full()
                             .gap_1p5()
                             .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                            .child(Headline::new("Extensions").size(HeadlineSize::XSmall))
                             .child(
                                 Button::new("install-dev-extension", "Install Dev Extension")
                                     .style(ButtonStyle::Outlined)

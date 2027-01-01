@@ -31,8 +31,8 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, PathPromptOptions,
-    StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle,
+    PathPromptOptions, StyledText, Task, TextStyle, prelude::*,
 };
 use gpui::{Entity, FocusHandle, Focusable, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
@@ -46,8 +46,8 @@ use std::path::Path;
 use text::Anchor;
 use theme_settings::ThemeSettings;
 use ui::{
-    Checkbox, ContextMenu, Divider, DropdownMenu, DropdownStyle, FluentBuilder, KeyBinding, ListItem,
-    ListItemSpacing, PopoverMenu, ToggleState, Toggleable, Tooltip, prelude::*,
+    Checkbox, ContextMenu, Divider, DropdownMenu, DropdownStyle, FluentBuilder, KeyBinding,
+    ListItem, ListItemSpacing, PopoverMenu, ToggleState, Toggleable, Tooltip, prelude::*,
 };
 use util::ResultExt;
 use util::paths::{PathMatcher, PathStyle};
@@ -555,7 +555,9 @@ impl Delegate {
                 )
             })
             .collect::<Vec<_>>();
-        let selected_module = self.selected_module.or_else(|| modules.first().map(|(id, _)| *id));
+        let selected_module = self
+            .selected_module
+            .or_else(|| modules.first().map(|(id, _)| *id));
         let label = modules
             .iter()
             .find(|(id, _)| Some(*id) == selected_module)
@@ -646,10 +648,12 @@ impl Delegate {
                 )
                 .label("Recursive")
                 .label_size(LabelSize::Small)
-                .on_click(cx.listener(|picker, state: &ToggleState, window, cx| {
-                    picker.delegate.directory_recursive = state.selected();
-                    picker.refresh(window, cx);
-                })),
+                .on_click(cx.listener(
+                    |picker, state: &ToggleState, window, cx| {
+                        picker.delegate.directory_recursive = state.selected();
+                        picker.refresh(window, cx);
+                    },
+                )),
             )
             .child(
                 IconButton::new("text-finder-browse-directory", IconName::FolderOpen)
@@ -751,8 +755,9 @@ impl Delegate {
                     .is_some_and(|worktree| worktree.read(cx).id() == project_path.worktree_id)
                 {
                     project_path.path.display(path_style).into_owned()
-                } else if let Some(worktree) =
-                    project.read(cx).worktree_for_id(project_path.worktree_id, cx)
+                } else if let Some(worktree) = project
+                    .read(cx)
+                    .worktree_for_id(project_path.worktree_id, cx)
                 {
                     worktree
                         .read(cx)
@@ -779,11 +784,7 @@ impl Delegate {
         }
     }
 
-    pub(crate) fn restore_persisted_scope(
-        &mut self,
-        persisted: &super::PersistedScope,
-        cx: &App,
-    ) {
+    pub(crate) fn restore_persisted_scope(&mut self, persisted: &super::PersistedScope, cx: &App) {
         self.scope = FindScopeTab::from_persisted(&persisted.scope_tab);
         self.named_scope = NamedScope::from_persisted(&persisted.named_scope);
         if !persisted.directory.is_empty() {
@@ -1235,10 +1236,7 @@ impl PickerDelegate for Delegate {
         Some(
             v_flex()
                 .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .gap_2()
+                    ui::popup_header()
                         .justify_between()
                         .child(
                             h_flex()
@@ -1416,13 +1414,8 @@ impl PickerDelegate for Delegate {
     ) -> Option<AnyElement> {
         let focus_handle = self.focus_handle.clone();
         Some(
-            h_flex()
-                .w_full()
-                .h_10()
-                .px_2p5()
+            ui::popup_footer(cx)
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     Checkbox::new(
                         "text-finder-open-in-new-tab",
@@ -2055,7 +2048,8 @@ impl Delegate {
                 let module_id = self.selected_module.or_else(|| self.default_module(cx));
                 if match_full_paths {
                     if let Some(module_id) = module_id
-                        && let Some(worktree) = self.project(cx).read(cx).worktree_for_id(module_id, cx)
+                        && let Some(worktree) =
+                            self.project(cx).read(cx).worktree_for_id(module_id, cx)
                     {
                         let root_name = worktree.read(cx).root_name().display(path_style);
                         let prefix = root_name.into_owned();
@@ -2082,7 +2076,8 @@ impl Delegate {
                     );
                 };
                 if self.directory_recursive {
-                    let prefix = directory_prefix(&directory, match_full_paths, self.project(cx), cx);
+                    let prefix =
+                        directory_prefix(&directory, match_full_paths, self.project(cx), cx);
                     let patterns = scoped_include_patterns(prefix.as_deref(), &mask_includes, true);
                     files_to_include =
                         matcher_from_patterns(&patterns, path_style).unwrap_or_default();
@@ -2236,7 +2231,8 @@ impl Delegate {
                     continue;
                 }
                 let abs_path = snapshot.repo_path_to_abs_path(&entry.repo_path);
-                let Some(project_path) = project.project_path_for_absolute_path(&abs_path, cx) else {
+                let Some(project_path) = project.project_path_for_absolute_path(&abs_path, cx)
+                else {
                     continue;
                 };
                 let Some(worktree) = project.worktree_for_id(project_path.worktree_id, cx) else {
@@ -2554,8 +2550,7 @@ mod tests {
         project: Entity<Project>,
         cx: &mut TestAppContext,
     ) -> (Entity<Picker<Delegate>>, VisualTestContext) {
-        let window =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = window
             .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
             .unwrap();
@@ -2758,11 +2753,8 @@ mod tests {
             }),
         )
         .await;
-        fs.insert_tree(
-            path!("/root_b"),
-            json!({ "b.rs": "needle in b" }),
-        )
-        .await;
+        fs.insert_tree(path!("/root_b"), json!({ "b.rs": "needle in b" }))
+            .await;
         let project = Project::test(
             fs,
             [path!("/root_a").as_ref(), path!("/root_b").as_ref()],
@@ -2850,7 +2842,10 @@ mod tests {
         .await;
         fs.set_status_for_repo(
             path!("/project/.git").as_ref(),
-            &[("changed.rs", git::status::FileStatus::worktree(git::status::StatusCode::Modified))],
+            &[(
+                "changed.rs",
+                git::status::FileStatus::worktree(git::status::StatusCode::Modified),
+            )],
         );
         let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
         project
@@ -2863,17 +2858,16 @@ mod tests {
             .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
-        workspace
-            .update_in(&mut cx, |workspace, window, cx| {
-                workspace
-                    .open_abs_path(
-                        Path::new(path!("/project/open.rs")).into(),
-                        workspace::OpenOptions::default(),
-                        window,
-                        cx,
-                    )
-                    .detach_and_log_err(cx);
-            });
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace
+                .open_abs_path(
+                    Path::new(path!("/project/open.rs")).into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+                .detach_and_log_err(cx);
+        });
         cx.run_until_parked();
 
         let delegate = workspace

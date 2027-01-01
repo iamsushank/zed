@@ -7,6 +7,7 @@ use gpui::{
 use settings::Settings;
 use std::rc::Rc;
 use theme_settings::ThemeSettings;
+use ui::FloatingSurface as _;
 use ui::{DynamicSpacing, prelude::*};
 use workspace::Workspace;
 
@@ -106,7 +107,7 @@ impl Render for WhichKeyModal {
             .right(px(16.))
             .min_w(px(220.))
             .max_w(max_panel_width)
-            .elevation_3(cx)
+            .popup_surface(cx)
             .overflow_hidden()
             .child(PendingBindings::new(
                 "which-key-content",

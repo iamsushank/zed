@@ -2,7 +2,8 @@ use gpui::{ClickEvent, DismissEvent, EventEmitter, FocusHandle, Focusable, Rende
 use project::project_settings::ProjectSettings;
 use remote::RemoteConnectionOptions;
 use settings::Settings;
-use ui::{ElevationIndex, Modal, ModalFooter, ModalHeader, Section, prelude::*};
+use ui::FloatingSurface as _;
+use ui::{Modal, ModalFooter, ModalHeader, Section, prelude::*};
 use workspace::{
     ModalView, MultiWorkspace, OpenOptions, Workspace, notifications::DetachAndPromptErr,
 };
@@ -174,7 +175,7 @@ impl Render for DisconnectedOverlay {
 
         div()
             .track_focus(&self.focus_handle(cx))
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .on_action(cx.listener(Self::cancel))
             .occlude()
             .w(rems(24.))
@@ -190,21 +191,18 @@ impl Render for DisconnectedOverlay {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
-                                .gap_2()
+                                .gap(ui::spec_rems(12.))
                                 .child(
-                                    Button::new("close-window", "Close Window")
-                                        .style(ButtonStyle::Filled)
-                                        .layer(ElevationIndex::ModalSurface)
-                                        .on_click(cx.listener(move |_, _, window, _| {
+                                    ui::DialogButton::new("close-window", "Close Window").on_click(
+                                        cx.listener(move |_, _, window, _| {
                                             window.remove_window();
-                                        })),
+                                        }),
+                                    ),
                                 )
                                 .when(can_reconnect, |el| {
                                     el.child(
-                                        Button::new("reconnect", "Reconnect")
-                                            .style(ButtonStyle::Filled)
-                                            .layer(ElevationIndex::ModalSurface)
-                                            .start_icon(Icon::new(IconName::ArrowCircle))
+                                        ui::DialogButton::new("reconnect", "Reconnect")
+                                            .primary()
                                             .on_click(cx.listener(Self::handle_reconnect)),
                                     )
                                 }),

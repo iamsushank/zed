@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use task::{TaskContext, TaskTemplate, TaskVariables};
 use title_bar::{ListedRunConfiguration, debug_labeled_configuration, list_run_configurations};
 use ui::{
-    Divider, HighlightedLabel, Icon, IconName, KeyBinding, Label, ListItem, ListItemSpacing,
-    prelude::*,
+    HighlightedLabel, Icon, IconName, KeyBinding, Label, ListItem, ListItemSpacing, prelude::*,
 };
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
@@ -363,30 +362,31 @@ impl PickerDelegate for RunAnythingDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<gpui::Div> {
+        let border_color = cx.theme().colors().border;
+        let field = editor.render(window, cx);
         Some(
             v_flex()
                 .child(
-                    h_flex()
-                        .h_8()
-                        .px_2p5()
-                        .child(Label::new("Run Anything").size(LabelSize::Small)),
+                    ui::popup_header()
+                        .border_b_1()
+                        .border_color(border_color)
+                        .child(Label::new("Run Anything").weight(gpui::FontWeight::SEMIBOLD)),
                 )
-                .child(Divider::horizontal())
                 .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .gap_2()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::PlayOutlined)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().child(editor.render(window, cx))),
-                )
-                .child(Divider::horizontal()),
+                    ui::large_search_field(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::PlayOutlined)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(div().flex_1().child(field)),
+                        cx,
+                    )
+                    .border_b_1()
+                    .border_color(border_color),
+                ),
         )
     }
 
@@ -396,14 +396,8 @@ impl PickerDelegate for RunAnythingDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<gpui::AnyElement> {
         Some(
-            h_flex()
-                .w_full()
-                .h_8()
-                .px_2p5()
-                .gap_2()
+            ui::popup_footer(cx)
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     Label::new("Press ⇧↵ to debug")
                         .size(LabelSize::Small)

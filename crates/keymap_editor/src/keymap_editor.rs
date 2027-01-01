@@ -24,6 +24,7 @@ use gpui::{
     actions, anchored, deferred, div,
 };
 use language::{Language, LanguageConfig, ToOffset as _};
+use ui::FloatingSurface as _;
 
 use notifications::status_toast::StatusToast;
 use project::{CompletionDisplayOptions, Project};
@@ -2052,11 +2053,11 @@ impl Render for KeymapEditor {
                                     })
                                     .flex_1()
                                     .min_w_0()
-                                    .h_8()
-                                    .px_2()
+                                    .h(ui::spec_rems(28.))
+                                    .px(ui::spec_rems(8.))
                                     .border_1()
                                     .border_color(theme.colors().border)
-                                    .rounded_md()
+                                    .rounded(px(4.))
                                     .child(self.filter_editor.clone()),
                             )
                             .child(
@@ -3082,14 +3083,13 @@ impl Render for KeybindingEditorModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.add_action_arguments_input(window, cx);
 
-        let theme = cx.theme().colors();
         let matching_bindings_count = self.get_matching_bindings_count(cx);
         let key_context = self.key_context_internal(window, cx);
         let showing_completions = key_context.contains("showing_completions");
 
         v_flex()
             .w(rems(34.))
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .key_context(key_context)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
@@ -3103,15 +3103,16 @@ impl Render for KeybindingEditorModal {
                         ModalHeader::new().child(
                             v_flex()
                                 .w_full()
-                                .pb_1p5()
-                                .mb_1()
+                                .items_center()
+                                .py_1()
                                 .gap_0p5()
-                                .border_b_1()
-                                .border_color(theme.border_variant)
                                 .when(!self.creating, |this| {
-                                    this.child(Label::new(
-                                        self.editing_keybind.action().humanized_name.clone(),
-                                    ))
+                                    this.child(
+                                        Label::new(
+                                            self.editing_keybind.action().humanized_name.clone(),
+                                        )
+                                        .weight(gpui::FontWeight::SEMIBOLD),
+                                    )
                                     .when_some(
                                         self.editing_keybind.action().documentation,
                                         |this, docs| {
@@ -3124,7 +3125,10 @@ impl Render for KeybindingEditorModal {
                                     )
                                 })
                                 .when(self.creating, |this| {
-                                    this.child(Label::new("Create Keybinding"))
+                                    this.child(
+                                        Label::new("Create Keybinding")
+                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                    )
                                 }),
                         ),
                     )
@@ -3206,16 +3210,18 @@ impl Render for KeybindingEditorModal {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
-                                .gap_1()
+                                .gap(ui::spec_rems(12.))
                                 .child(
-                                    Button::new("cancel", "Cancel")
+                                    ui::DialogButton::new("cancel", "Cancel")
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                                 )
-                                .child(Button::new("save-btn", "Save").on_click(cx.listener(
-                                    |this, _event, _window, cx| {
-                                        this.save_or_display_error(cx);
-                                    },
-                                ))),
+                                .child(
+                                    ui::DialogButton::new("save-btn", "Save")
+                                        .primary()
+                                        .on_click(cx.listener(|this, _event, _window, cx| {
+                                            this.save_or_display_error(cx);
+                                        })),
+                                ),
                         ),
                     ),
             )
@@ -3499,11 +3505,11 @@ impl Render for ActionArgumentsEditor {
             .update(cx, |editor, _| editor.set_text_style_refinement(text_style));
 
         h_flex()
-            .min_h_8()
+            .min_h(ui::spec_rems(28.))
             .min_w_48()
-            .px_2()
+            .px(ui::spec_rems(8.))
             .flex_grow_1()
-            .rounded_md()
+            .rounded(px(4.))
             .bg(cx.theme().colors().editor_background)
             .border_1()
             .border_color(border_color)

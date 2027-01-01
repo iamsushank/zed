@@ -829,14 +829,11 @@ impl PickerDelegate for CallHierarchyDelegate {
             CallHierarchyMode::Outgoing => "Show Callees",
         };
         Some(
-            h_flex()
-                .w_full()
-                .p_1p5()
+            ui::popup_footer(cx)
+                .py(ui::spec_rems(2.))
                 .gap_0p5()
                 .justify_end()
                 .flex_wrap()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .when(!self.root_stack.is_empty(), |this| {
                     this.child(
                         Button::new("collapse-call", "Back")
