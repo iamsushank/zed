@@ -87,28 +87,45 @@ impl NavigationBar {
     }
 
     fn render_segment(&self, index: usize, segment: &Segment, cx: &App) -> impl IntoElement {
+        // Only the two ends of the path carry an icon: the project and the file itself.
+        let is_project_root = segment.path.is_empty();
         let icon = if segment.is_file {
-            match FileIcons::get_icon(segment.path.as_std_path(), cx) {
+            Some(match FileIcons::get_icon(segment.path.as_std_path(), cx) {
                 Some(icon_path) => Icon::from_path(icon_path),
                 None => Icon::new(IconName::File),
-            }
+            })
         } else {
-            Icon::new(IconName::Folder)
+            is_project_root.then(|| Icon::new(IconName::Folder))
         }
-        .size(IconSize::Small)
-        .color(Color::Muted);
+        .map(|icon| {
+            icon.size(IconSize::Custom(rems(16. / 15.)))
+                .color(Color::Muted)
+        });
+        let label_color = if index + 1 == self.segments.len() && self.symbols.is_empty() {
+            Color::Default
+        } else {
+            Color::Muted
+        };
+        let module_mark = is_project_root.then(|| {
+            div()
+                .absolute()
+                .left(rems(13. / 15.))
+                .bottom(rems(3. / 15.))
+                .size(rems(6. / 15.))
+                .rounded(px(1.))
+                .bg(cx.theme().colors().text_accent)
+        });
         let project = self.project.clone();
         let workspace = self.workspace.clone();
         let worktree_id = segment.worktree_id;
         let segment_path = segment.path.clone();
         let is_file = segment.is_file;
-        PopoverMenu::new(("navigation-bar-segment", index))
+        let menu = PopoverMenu::new(("navigation-bar-segment", index))
             .anchor(Anchor::BottomLeft)
             .trigger(
                 Button::new(("navigation-bar-button", index), segment.label.clone())
-                    .start_icon(icon)
-                    .label_size(LabelSize::Small)
-                    .color(Color::Muted)
+                    .when_some(icon, |button, icon| button.start_icon(icon))
+                    .color(label_color)
                     .tooltip(Tooltip::text(if is_file {
                         "Siblings of this file"
                     } else {
@@ -126,7 +143,8 @@ impl NavigationBar {
                 Some(ContextMenu::build(window, cx, move |menu, _, cx| {
                     populate_directory_menu(menu, &project, &workspace, worktree_id, &directory, cx)
                 }))
-            })
+            });
+        div().relative().child(menu).children(module_mark)
     }
 }
 
@@ -196,22 +214,25 @@ impl Render for NavigationBar {
         }
         let separator = || {
             Icon::new(IconName::ChevronRight)
-                .size(IconSize::XSmall)
-                .color(Color::Muted)
+                .size(IconSize::Custom(rems(16. / 15.)))
+                .color(Color::Placeholder)
         };
-        let mut row = h_flex().gap_0p5().items_center();
+        let mut row = h_flex().items_center();
         for (index, segment) in self.segments.iter().enumerate() {
             if index > 0 {
                 row = row.child(separator());
             }
             row = row.child(self.render_segment(index, segment, cx));
         }
-        for symbol in &self.symbols {
-            row = row.child(separator()).child(
-                Label::new(symbol.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            );
+        for (index, symbol) in self.symbols.iter().enumerate() {
+            let color = if index + 1 == self.symbols.len() {
+                Color::Default
+            } else {
+                Color::Muted
+            };
+            row = row
+                .child(separator())
+                .child(Label::new(symbol.clone()).color(color));
         }
         row.into_any_element()
     }

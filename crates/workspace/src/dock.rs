@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, TintColor, Tooltip, prelude::*,
+    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -26,6 +26,137 @@ pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
 pub(crate) const ISLAND_GAP: Pixels = px(6.);
 pub(crate) const ISLAND_EDGE: Pixels = px(3.);
 pub(crate) const ISLAND_RADIUS: Pixels = px(10.);
+
+pub fn tool_window_header() -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .h(rems(41. / 15.))
+        .px(rems(8. / 15.))
+        .gap(rems(4. / 15.))
+        .justify_between()
+}
+
+/// The selected tab is only tinted blue while its tool window holds the focus.
+pub fn tool_window_tab(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    focused: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let colors = cx.theme().colors();
+    let (background, border) = if focused {
+        (
+            colors.editor_highlighted_line_background,
+            colors.border_selected,
+        )
+    } else {
+        (colors.background, colors.border)
+    };
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(rems(28. / 15.))
+        .px(rems(10. / 15.))
+        .gap(rems(6. / 15.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .map(|this| {
+            if selected {
+                this.bg(background).border_color(border)
+            } else {
+                let hover = colors.ghost_element_hover;
+                this.hover(move |style| style.bg(hover))
+            }
+        })
+        .child(Label::new(label))
+}
+
+/// The 16px icons of the panels are replaced by their 20px drawings on the stripes.
+fn stripe_icon(icon: IconName) -> IconName {
+    match icon {
+        IconName::FileTree => IconName::ToolWindowProject,
+        IconName::GitCommit => IconName::ToolWindowCommit,
+        IconName::ListTree => IconName::ToolWindowStructure,
+        IconName::Terminal | IconName::TerminalAlt => IconName::ToolWindowTerminal,
+        IconName::Warning => IconName::ToolWindowProblems,
+        IconName::GitBranch => IconName::ToolWindowVcs,
+        IconName::Debug => IconName::ToolWindowDebug,
+        IconName::Bell => IconName::ToolWindowNotifications,
+        IconName::Services => IconName::ToolWindowServices,
+        IconName::ListTodo => IconName::ToolWindowTodo,
+        IconName::Profiler => IconName::ToolWindowProfiler,
+        IconName::Coverage => IconName::ToolWindowCoverage,
+        IconName::Database => IconName::ToolWindowDatabase,
+        IconName::ZedAssistant => IconName::ToolWindowAgents,
+        IconName::CheckDouble => IconName::ToolWindowUnitTests,
+        other => other,
+    }
+}
+
+pub(crate) fn stripe_button(
+    id: impl Into<gpui::ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    active: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .flex_none()
+        .size(rems(30. / 15.))
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .role(gpui::Role::Button)
+        .aria_label(label.into())
+        .aria_toggled(if active {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .map(|this| {
+            if active {
+                this.bg(colors.ghost_element_active)
+            } else {
+                this.hover(move |style| style.bg(hover))
+            }
+        })
+        .child(
+            Icon::new(stripe_icon(icon))
+                .size(IconSize::Custom(rems(20. / 15.)))
+                .color(Color::Custom(colors.icon)),
+        )
+}
+
+fn stripe_badge(count: usize, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
+    let label = if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    };
+    h_flex()
+        .absolute()
+        .top_0()
+        .left(rems(15. / 15.))
+        .min_w(rems(13. / 15.))
+        .h(rems(13. / 15.))
+        .px(rems(3. / 15.))
+        .justify_center()
+        .rounded_full()
+        .bg(colors.border)
+        .text_color(colors.text)
+        .text_size(rems(9. / 15.))
+        .line_height(rems(13. / 15.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label)
+}
 
 pub enum PanelEvent {
     ZoomIn,
@@ -1432,6 +1563,8 @@ impl Render for PanelButtons {
 
         let dock_entity = self.dock.clone();
         let workspace = dock.workspace.clone();
+        let mut has_preceding_button = false;
+        let separator_color = cx.theme().colors().border;
         let mut buttons: Vec<_> = dock
             .panel_entries
             .iter()
@@ -1445,6 +1578,13 @@ impl Render for PanelButtons {
                         anyhow::anyhow!("can't render a panel button without an icon tooltip")
                     })
                     .log_err()?;
+                // The stripe's primary tool windows are set apart from the ones about
+                // the open file, which start with Structure.
+                let is_separated = is_stripe
+                    && dock_position == DockPosition::Left
+                    && icon == IconName::ListTree
+                    && has_preceding_button;
+                has_preceding_button = true;
                 let name = entry.panel.persistent_name();
                 let panel = entry.panel.clone();
                 let supports_flexible = panel.supports_flexible_size(cx);
@@ -1477,7 +1617,8 @@ impl Render for PanelButtons {
                 let workspace_for_tooltip = is_stripe.then(|| workspace.clone());
                 let icon_label = entry.panel.icon_label(window, cx);
 
-                Some(
+                Some((
+                    is_separated,
                     right_click_menu(name)
                         .menu(move |window, cx| {
                             const POSITIONS: [DockPosition; 3] = [
@@ -1569,66 +1710,92 @@ impl Render for PanelButtons {
                         })
                         .anchor(menu_anchor)
                         .attach(menu_attach)
-                        .trigger(move |is_active, _window, _cx| {
+                        .trigger(move |is_active, _window, cx| {
+                            let on_click = {
+                                let action = action.boxed_clone();
+                                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                                    cx.stop_propagation();
+                                    window.focus(&focus_handle, cx);
+                                    window.dispatch_action(action.boxed_clone(), cx)
+                                }
+                            };
+                            let tooltip = move |_window: &mut Window, cx: &mut App| {
+                                // A focused panel binds its own shortcut to hiding it, so
+                                // look the shortcut up from the editor area.
+                                let editor_area = workspace_for_tooltip
+                                    .as_ref()
+                                    .and_then(|workspace| workspace.upgrade())
+                                    .map(|workspace| {
+                                        workspace.read(cx).active_pane().focus_handle(cx)
+                                    });
+                                match editor_area {
+                                    Some(focus_handle) => Tooltip::for_action_in(
+                                        tooltip.clone(),
+                                        &*tooltip_action,
+                                        &focus_handle,
+                                        cx,
+                                    ),
+                                    None => {
+                                        Tooltip::for_action(tooltip.clone(), &*tooltip_action, cx)
+                                    }
+                                }
+                            };
                             // Include active state in element ID to invalidate the cached
                             // tooltip when panel state changes (e.g., via keyboard shortcut)
-                            let button = IconButton::new((name, is_active_button as u64), icon)
-                                .icon_size(IconSize::Small)
-                                .when(is_stripe, |this| {
-                                    this.size(ButtonSize::Medium)
-                                        .icon_size(IconSize::Medium)
-                                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                })
-                                .toggle_state(is_active_button)
-                                .tab_index(0isize)
-                                .aria_label(icon_tooltip)
-                                .on_click({
-                                    let action = action.boxed_clone();
-                                    move |_, window, cx| {
-                                        window.focus(&focus_handle, cx);
-                                        window.dispatch_action(action.boxed_clone(), cx)
-                                    }
-                                })
-                                .when(!is_active, |this| {
-                                    this.tooltip(move |_window, cx| {
-                                        // A focused panel binds its own shortcut to hiding it, so
-                                        // look the shortcut up from the editor area.
-                                        let editor_area = workspace_for_tooltip
-                                            .as_ref()
-                                            .and_then(|workspace| workspace.upgrade())
-                                            .map(|workspace| {
-                                                workspace.read(cx).active_pane().focus_handle(cx)
-                                            });
-                                        match editor_area {
-                                            Some(focus_handle) => Tooltip::for_action_in(
-                                                tooltip.clone(),
-                                                &*tooltip_action,
-                                                &focus_handle,
-                                                cx,
-                                            ),
-                                            None => Tooltip::for_action(
-                                                tooltip.clone(),
-                                                &*tooltip_action,
-                                                cx,
-                                            ),
-                                        }
-                                    })
-                                });
+                            let id = (name, is_active_button as u64);
+                            let count = icon_label
+                                .as_deref()
+                                .and_then(|label| label.parse::<usize>().ok());
 
-                            div().relative().child(button).when_some(
-                                icon_label
-                                    .as_deref()
-                                    .and_then(|label| label.parse::<usize>().ok()),
-                                |this, count| this.child(CountBadge::new(count)),
-                            )
+                            if is_stripe {
+                                let button =
+                                    stripe_button(id, icon, icon_tooltip, is_active_button, cx)
+                                        .tab_index(0isize)
+                                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                            window.prevent_default()
+                                        })
+                                        .on_click(on_click)
+                                        .when(!is_active, |this| this.tooltip(tooltip));
+                                div()
+                                    .relative()
+                                    .child(button)
+                                    .when_some(count, |this, count| {
+                                        this.child(stripe_badge(count, cx))
+                                    })
+                            } else {
+                                let button = IconButton::new(id, icon)
+                                    .icon_size(IconSize::Small)
+                                    .toggle_state(is_active_button)
+                                    .tab_index(0isize)
+                                    .aria_label(icon_tooltip)
+                                    .on_click(on_click)
+                                    .when(!is_active, |this| this.tooltip(tooltip));
+                                div()
+                                    .relative()
+                                    .child(button)
+                                    .when_some(count, |this, count| {
+                                        this.child(CountBadge::new(count))
+                                    })
+                            }
                         }),
-                )
+                ))
+            })
+            .map(|(is_separated, button)| {
+                if !is_separated {
+                    return button.into_any_element();
+                }
+                v_flex()
+                    .items_center()
+                    .gap(rems(10. / 15.))
+                    .child(div().w(rems(24. / 15.)).h(px(1.)).bg(separator_color))
+                    .child(button)
+                    .into_any_element()
             })
             .collect();
 
         if is_stripe {
             return v_flex()
-                .gap_0p5()
+                .gap(rems(10. / 15.))
                 .items_center()
                 .children(buttons)
                 .into_any_element();

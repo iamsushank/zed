@@ -291,6 +291,7 @@ impl DockerTree {
                 ListItem::new(id.clone())
                     .inset(true)
                     .spacing(ListItemSpacing::Dense)
+                    .height(rems(24. / 15.))
                     .toggle_state(is_selected)
                     .start_slot(
                         h_flex()
@@ -313,7 +314,7 @@ impl DockerTree {
                             })
                             .child(
                                 Icon::new(row.icon)
-                                    .size(IconSize::Small)
+                                    .size(IconSize::Custom(rems(16. / 15.)))
                                     .color(row.icon_color),
                             ),
                     )
@@ -322,12 +323,7 @@ impl DockerTree {
                             .min_w_0()
                             .gap_1p5()
                             .child(Label::new(row.label).single_line().color(row.label_color))
-                            .child(
-                                Label::new(row.detail)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
+                            .child(Label::new(row.detail).color(Color::Muted).truncate()),
                     )
                     .on_click({
                         let path = path.clone();

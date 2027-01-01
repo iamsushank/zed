@@ -11,11 +11,11 @@ use project::{
     Project,
     git_store::{GitStore, GitStoreEvent, RepositoryId},
 };
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tab, Tooltip, prelude::*};
+use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
 };
 
 actions!(
@@ -244,31 +244,15 @@ impl GitToolWindow {
             .clone()
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let focused = self.focus_handle.contains_focused(window, cx);
         let pill = |id: &'static str,
                     label: &'static str,
                     tab: GitToolWindowTab,
                     action: Box<dyn Action>| {
-            let active = active_tab == tab;
             let focus_handle = self.focus_handle.clone();
-            h_flex()
-                .id(id)
-                .cursor_pointer()
-                .px_2p5()
-                .py_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(if active {
-                    cx.theme().colors().border_focused
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(active, |this| this.bg(cx.theme().status().info_background))
-                .when(!active, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().element_hover))
-                })
-                .child(Label::new(label).color(if active { Color::Default } else { Color::Muted }))
+            tool_window_tab(id, label, active_tab == tab, focused, cx)
                 .tooltip(Tooltip::for_action_title_in(
                     format!("Show {label} Tab"),
                     action.as_ref(),
@@ -280,17 +264,12 @@ impl GitToolWindow {
         };
 
         let panel = cx.weak_entity();
-        h_flex()
-            .h(Tab::container_height(cx))
-            .w_full()
-            .px_2()
-            .gap_1()
-            .justify_between()
+        tool_window_header()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(rems(2. / 15.))
                     .child(pill(
                         "git-tool-window-git-tab",
                         "Git",
@@ -499,7 +478,7 @@ impl Render for GitToolWindow {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
-            .child(self.render_tab_bar(cx))
+            .child(self.render_tab_bar(window, cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .into_any_element()
     }

@@ -113,7 +113,7 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     DraggedSelection, Item, ModalView, SelectedEntry, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::shelf::{ShelveChanges, ShelveSilently, ShowShelf};
@@ -8533,7 +8533,7 @@ impl GitPanel {
 
         let view_diff_button = is_branch_mode.then(|| {
             IconButton::new("diff-button", IconName::Diff)
-                .icon_size(IconSize::Small)
+                .icon_size(IconSize::Custom(rems(16. / 15.)))
                 .tooltip(Tooltip::text("View Branch Diff"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_branch_diff(None, window, cx);
@@ -8557,7 +8557,7 @@ impl GitPanel {
                         .when(!is_branch_mode, |this| {
                             this.child(
                                 IconButton::new("refresh-changes", IconName::ArrowCircle)
-                                    .icon_size(IconSize::Small)
+                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                                     .tooltip(Tooltip::text("Refresh"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(repository) = &this.active_repository {
@@ -8570,7 +8570,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("rollback-changes", IconName::Undo)
-                                    .icon_size(IconSize::Small)
+                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                                     .tooltip(Tooltip::text("Rollback"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.rollback_changes(window, cx);
@@ -8578,7 +8578,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("shelve-silently", IconName::Download)
-                                    .icon_size(IconSize::Small)
+                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                                     .disabled(shelve_disabled_reason.is_some())
                                     .tooltip(move |_window, cx| match shelve_disabled_reason {
                                         Some(reason) => {
@@ -8597,7 +8597,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("update-project", IconName::ArrowDownLeft)
-                                    .icon_size(IconSize::Small)
+                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                                     .tooltip(Tooltip::text("Update Project"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.pull(false, window, cx);
@@ -8609,7 +8609,7 @@ impl GitPanel {
                         .when(!is_branch_mode, |this| {
                             this.child(
                                 IconButton::new("preview-diff", IconName::EditorPreview)
-                                    .icon_size(IconSize::Small)
+                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
                                     .toggle_state(self.selection_preview.is_some())
                                     .tooltip(Tooltip::text("Preview Diff"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -8619,7 +8619,7 @@ impl GitPanel {
                             .child(
                                 div().ml_1p5().child(
                                     IconButton::new("select-opened-file", IconName::Crosshair)
-                                        .icon_size(IconSize::Small)
+                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
                                         .tooltip(Tooltip::text("Select Opened File"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.select_opened_file(window, cx);
@@ -8629,7 +8629,7 @@ impl GitPanel {
                             .when(tree_view, |this| {
                                 this.child(
                                     IconButton::new("expand-all", IconName::ExpandVertical)
-                                        .icon_size(IconSize::Small)
+                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
                                         .tooltip(Tooltip::text("Expand All"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_all_expanded(true, window, cx);
@@ -8637,7 +8637,7 @@ impl GitPanel {
                                 )
                                 .child(
                                     IconButton::new("collapse-all", IconName::ListCollapse)
-                                        .icon_size(IconSize::Small)
+                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
                                         .tooltip(Tooltip::text("Collapse All"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_all_expanded(false, window, cx);
@@ -9083,34 +9083,17 @@ impl GitPanel {
             )
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.active_tab;
+        let focused = self.focus_handle.contains_focused(window, cx);
         let focus_handle = self.list_focus_handle.clone();
         let pill = |id: &'static str,
                     label: &'static str,
                     tab: GitPanelTab,
                     count: usize,
                     tooltip_action: Option<Box<dyn Action>>| {
-            let active = active_tab == tab;
             let focus_handle = focus_handle.clone();
-            h_flex()
-                .id(id)
-                .cursor_pointer()
-                .px_2p5()
-                .py_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(if active {
-                    cx.theme().colors().border_focused
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(active, |this| this.bg(cx.theme().status().info_background))
-                .when(!active, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().element_hover))
-                })
-                .gap_1p5()
-                .child(Label::new(label).color(if active { Color::Default } else { Color::Muted }))
+            tool_window_tab(id, label, active_tab == tab, focused, cx)
                 .when(count > 0, |this| {
                     this.child(
                         Label::new(count.to_string())
@@ -9130,16 +9113,11 @@ impl GitPanel {
                 )
         };
 
-        h_flex()
+        tool_window_header()
             .relative()
-            .h(Tab::container_height(cx))
-            .w_full()
-            .px_2()
-            .gap_1()
-            .justify_between()
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(rems(2. / 15.))
                     .child(pill(
                         "changes-tab",
                         "Commit",
@@ -10363,7 +10341,7 @@ impl GitPanel {
     }
 
     fn list_item_height(&self) -> Rems {
-        rems(1.75)
+        rems(24. / 15.)
     }
 
     fn render_list_header(
@@ -11866,7 +11844,7 @@ impl Render for GitPanel {
             .child(
                 v_flex()
                     .size_full()
-                    .child(self.render_tab_bar(cx))
+                    .child(self.render_tab_bar(window, cx))
                     .map(|this| match self.active_tab {
                         GitPanelTab::Changes => {
                             let changes = v_flex()

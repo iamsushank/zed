@@ -25,7 +25,7 @@ use ui::{
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
 };
 
 const DEFAULT_WIDTH: f32 = 300.;
@@ -1072,6 +1072,7 @@ impl DatabasePanel {
         let item = ListItem::new(("database-row", index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
+            .height(rems(24. / 15.))
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1089,7 +1090,7 @@ impl DatabasePanel {
                     })
                     .child(
                         Icon::new(row.icon)
-                            .size(IconSize::Small)
+                            .size(IconSize::Custom(rems(16. / 15.)))
                             .color(row.icon_color),
                     ),
             )
@@ -1105,7 +1106,6 @@ impl DatabasePanel {
                     )
                     .child(
                         Label::new(row.detail.clone())
-                            .size(LabelSize::Small)
                             .color(Color::Muted)
                             .single_line()
                             .truncate(),
@@ -1152,21 +1152,14 @@ impl DatabasePanel {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_source = self.selection.is_some();
-        h_flex()
-            .px_2()
-            .py_1()
-            .justify_between()
-            .child(
-                Label::new("Data Sources")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+        tool_window_header()
+            .child(Label::new("Data Sources"))
             .child(
                 h_flex()
                     .gap_1()
                     .child(
                         IconButton::new("database-new", IconName::Plus)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .aria_label("New Data Source")
                             .tooltip(Tooltip::text("New Data Source"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1175,7 +1168,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-console", IconName::Terminal)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .aria_label("Open Console")
                             .disabled(!has_source)
                             .tooltip(Tooltip::text("Open Console"))
@@ -1185,7 +1178,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-refresh", IconName::RotateCw)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .aria_label("Refresh")
                             .tooltip(Tooltip::text("Refresh"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1194,7 +1187,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-disconnect", IconName::Disconnected)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .aria_label("Disconnect")
                             .disabled(!has_source)
                             .tooltip(Tooltip::text("Disconnect"))

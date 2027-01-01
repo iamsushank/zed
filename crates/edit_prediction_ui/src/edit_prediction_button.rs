@@ -108,7 +108,7 @@ impl Render for EditPredictionButton {
                 if let Status::Error(e) = status {
                     return div().child(
                         IconButton::new("copilot-error", icon)
-                            .icon_size(IconSize::Small)
+                            .icon_size(IconSize::Custom(rems(16. / 15.)))
                             .tab_index(0isize)
                             .aria_label("GitHub Copilot")
                             .on_click(cx.listener(move |_, _, window, cx| {

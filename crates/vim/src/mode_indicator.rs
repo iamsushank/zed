@@ -151,7 +151,7 @@ impl Render for ModeIndicator {
             .when(!label.is_empty(), |el| {
                 el.child(
                     Label::new(label)
-                        .size(LabelSize::Small)
+                        .color(Color::Muted)
                         .weight(FontWeight::MEDIUM),
                 )
             })
@@ -166,7 +166,7 @@ impl Render for ModeIndicator {
                         .bg(bg_color)
                         .child(
                             Label::new(mode)
-                                .size(LabelSize::Small)
+                                .color(Color::Muted)
                                 .weight(FontWeight::MEDIUM)
                                 .when(
                                     bg_color != system_transparent

@@ -1707,7 +1707,7 @@ struct DispatchingKeystrokes {
 /// A `Workspace` usually consists of 1 or more projects, a central pane group, 3 docks and a status bar.
 /// The `Workspace` owns everybody's state and serves as a default, "global context",
 /// that can be used to register a global action to be triggered from any place in the window.
-const STRIPE_WIDTH: Pixels = px(34.);
+const STRIPE_WIDTH: gpui::Rems = gpui::rems(40. / 15.);
 
 struct StripeButtons {
     left: Entity<PanelButtons>,
@@ -9375,16 +9375,19 @@ impl Workspace {
 
     fn render_problems_stripe_button(cx: &App) -> impl IntoElement {
         let deploy_action = cx.build_action("diagnostics::Deploy", None).log_err();
-        IconButton::new("problems-stripe-button", IconName::Warning)
-            .size(ButtonSize::Medium)
-            .icon_size(IconSize::Medium)
-            .aria_label("Problems")
-            .tooltip(Tooltip::text("Problems"))
-            .on_click(move |_, window, cx| {
-                if let Some(action) = deploy_action.as_ref() {
-                    window.dispatch_action(action.boxed_clone(), cx);
-                }
-            })
+        dock::stripe_button(
+            "problems-stripe-button",
+            IconName::Warning,
+            "Problems",
+            false,
+            cx,
+        )
+        .tooltip(Tooltip::text("Problems"))
+        .on_click(move |_, window, cx| {
+            if let Some(action) = deploy_action.as_ref() {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        })
     }
 
     fn render_stripe(&self, position: DockPosition, cx: &App) -> impl IntoElement {
@@ -9402,7 +9405,8 @@ impl Workspace {
             .flex_none()
             .h_full()
             .w(STRIPE_WIDTH)
-            .py_1()
+            .py(rems(6. / 15.))
+            .gap(rems(10. / 15.))
             .items_center()
             .bg(colors.background)
             .border_color(colors.border);

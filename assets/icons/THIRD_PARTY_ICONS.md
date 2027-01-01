@@ -65,6 +65,24 @@ Some icons in this folder are JetBrains IntelliJ Platform "expui" icons from int
 - unshelve.svg (from vcs/unshelve.svg)
 - whole_word.svg (from inline/exactWords.svg)
 
+## Tool window stripe icons (20px)
+
+- tool_window_agents.svg (from openidea/toolwindows/agents@20x20.svg)
+- tool_window_commit.svg (from toolwindows/commit@20x20.svg)
+- tool_window_coverage.svg (from toolwindows/coverage@20x20.svg)
+- tool_window_database.svg (from openidea/toolwindows/database@20x20.svg)
+- tool_window_debug.svg (from toolwindows/debug@20x20.svg)
+- tool_window_notifications.svg (from toolwindows/notifications@20x20.svg)
+- tool_window_problems.svg (from toolwindows/problems@20x20.svg)
+- tool_window_profiler.svg (from toolwindows/profiler@20x20.svg)
+- tool_window_project.svg (from toolwindows/project@20x20.svg)
+- tool_window_services.svg (from toolwindows/services@20x20.svg)
+- tool_window_structure.svg (from toolwindows/structure@20x20.svg)
+- tool_window_terminal.svg (from toolwindows/terminal@20x20.svg)
+- tool_window_todo.svg (from toolwindows/todo@20x20.svg)
+- tool_window_unit_tests.svg (from openidea/toolwindows/unitTests@20x20.svg)
+- tool_window_vcs.svg (from toolwindows/vcs@20x20.svg)
+
 ## Islands icon theme (assets/icon_themes/islands/)
 
 Coloured file-type and folder icons for the bundled "Islands" and "Islands Light" icon themes, copied from the OpenIDEA source tree (https://github.com/l0ng-ai/openidea, Apache-2.0) without modification unless noted. The expui icons originate from JetBrains intellij-community (Apache-2.0) and keep their copyright comments. Each icon has a light file (`name.svg`) and a dark file (`name_dark.svg`); where the source has no dark variant the light file is duplicated.

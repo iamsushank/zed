@@ -5,7 +5,7 @@ mod title_bar_settings;
 use gpui::{
     Action, AnyElement, App, Context, Decorations, Entity, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    WindowButtonLayout, WindowControlArea, div, px,
+    WindowButtonLayout, WindowControlArea, div, linear_color_stop, linear_gradient, px,
 };
 use project::DisableAiSettings;
 use settings::Settings;
@@ -78,6 +78,7 @@ pub struct PlatformTitleBar {
     system_window_tabs: Option<Entity<SystemWindowTabs>>,
     button_layout: Option<WindowButtonLayout>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
+    tint: Option<Hsla>,
 }
 
 impl PlatformTitleBar {
@@ -93,6 +94,7 @@ impl PlatformTitleBar {
             system_window_tabs,
             button_layout: None,
             multi_workspace: None,
+            tint: None,
         }
     }
 
@@ -127,6 +129,11 @@ impl PlatformTitleBar {
         T: IntoIterator<Item = AnyElement>,
     {
         self.children = children.into_iter().collect();
+    }
+
+    /// The colour that glows behind the project widget at the start of the title bar.
+    pub fn set_tint(&mut self, tint: Option<Hsla>) {
+        self.tint = tint;
     }
 
     pub fn set_button_layout(&mut self, button_layout: Option<WindowButtonLayout>) {
@@ -230,6 +237,42 @@ pub fn render_right_window_controls(
     }
 }
 
+fn render_tint(tint: Hsla) -> impl IntoElement {
+    // Two linear fades around the project widget stand in for a radial gradient.
+    let center = px(103.);
+    let reach = px(600.);
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(center)
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(tint.opacity(0.83), 0.),
+                    linear_color_stop(tint, 1.),
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(center)
+                .w(reach)
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(tint, 0.),
+                    linear_color_stop(tint.opacity(0.), 1.),
+                )),
+        )
+}
+
 impl Render for PlatformTitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let supported_controls = window.window_controls();
@@ -241,11 +284,14 @@ impl Render for PlatformTitleBar {
 
         let button_layout = self.effective_button_layout(&decorations, cx);
         let sidebar = self.sidebar_render_state(cx);
+        let main_toolbar = TitleBarSettings::get_global(cx).main_toolbar;
 
         let title_bar = h_flex()
+            .relative()
             .window_control_area(WindowControlArea::Drag)
             .w_full()
             .h(height)
+            .children(self.tint.map(render_tint))
             .map(|this| {
                 this.on_mouse_down_out(cx.listener(move |this, _ev, _window, _cx| {
                     this.should_move = false;
@@ -299,6 +345,7 @@ impl Render for PlatformTitleBar {
                     this.pl_2()
                 } else if self.platform_style == PlatformStyle::Mac && show_left_controls {
                     this.pl(px(TRAFFIC_LIGHT_PADDING))
+                        .when(main_toolbar, |this| this.pl(px(TRAFFIC_LIGHT_PADDING + 5.)))
                 } else if let Some(controls) = show_left_controls
                     .then(|| {
                         render_left_window_controls(
@@ -338,7 +385,9 @@ impl Render for PlatformTitleBar {
             .child(
                 div()
                     .id(self.id.clone())
+                    .relative()
                     .flex()
+                    .when(main_toolbar, |this| this.pt(px(2.)))
                     .flex_row()
                     .items_center()
                     .justify_between()
