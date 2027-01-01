@@ -1,4 +1,4 @@
-name = "Zed Keybind Context"
+name = "Key Binding Context"
 grammar = "rust"
 hidden = true
 autoclose_before = ")"

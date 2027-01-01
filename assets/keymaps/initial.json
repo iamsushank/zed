@@ -1,10 +1,6 @@
-// Zed keymap
+// One IDE keymap
 //
-// For information on binding keys, see the Zed
-// documentation: https://zed.dev/docs/key-bindings
-//
-// To see the default key bindings run `zed: open default keymap`
-// from the command palette.
+// To see the default key bindings, run "Open Default Keymap" from Find Action.
 [
   {
     "context": "Workspace",

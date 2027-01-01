@@ -537,11 +537,11 @@
       "shift-h": "pane::ActivatePreviousItem", // not a helix default
       "g w": "vim::HelixJumpToWord",
       "g .": "vim::HelixGotoLastModification",
-      "g o": "editor::ToggleSelectedDiffHunks", // Zed specific
-      "g shift-o": "git::ToggleStaged", // Zed specific
-      "g shift-r": "git::Restore", // Zed specific
-      "g u": "git::StageAndNext", // Zed specific
-      "g shift-u": "git::UnstageAndNext", // Zed specific
+      "g o": "editor::ToggleSelectedDiffHunks", // One IDE specific
+      "g shift-o": "git::ToggleStaged", // One IDE specific
+      "g shift-r": "git::Restore", // One IDE specific
+      "g u": "git::StageAndNext", // One IDE specific
+      "g shift-u": "git::UnstageAndNext", // One IDE specific
 
       // Window mode
       "space w v": "pane::SplitRight",
