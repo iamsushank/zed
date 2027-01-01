@@ -971,7 +971,6 @@ fn entries() -> Vec<ActionEntry> {
         ),
         entry("vcs.branches", "Branches…", "git::Branch"),
         entry("vcs.newTag", "New Tag…", "git::CreateTagAtHead"),
-        entry("vcs.newWorktree", "New Worktree…", "git::CreateWorktree"),
         entry("vcs.worktrees", "Worktrees…", "git::Worktree"),
         entry(
             "vcs.showLog",
@@ -1111,11 +1110,6 @@ fn entries() -> Vec<ActionEntry> {
             "toolwindow.project",
             "Project",
             "project_panel::ToggleFocus",
-        ),
-        entry(
-            "toolwindow.bookmarks",
-            "Bookmarks",
-            "project_bookmarks::ToggleProjectBookmarks",
         ),
         entry(
             "toolwindow.debug",
