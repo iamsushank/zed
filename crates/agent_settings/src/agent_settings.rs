@@ -240,7 +240,6 @@ pub struct AgentSettings {
     pub single_file_review: bool,
     pub model_parameters: Vec<LanguageModelParameters>,
     pub auto_compact: AutoCompactSettings,
-    pub enable_feedback: bool,
     pub expand_edit_card: bool,
     pub expand_terminal_card: bool,
     pub terminal_init_command: Option<String>,
@@ -791,7 +790,7 @@ impl Settings for AgentSettings {
                 None
             },
             flexible: agent.flexible.unwrap(),
-            default_model: Some(agent.default_model.unwrap()),
+            default_model: agent.default_model,
             subagent_model: agent.subagent_model,
             commit_message_include_project_rules: agent
                 .commit_message_include_project_rules
@@ -824,7 +823,6 @@ impl Settings for AgentSettings {
                     threshold,
                 }
             },
-            enable_feedback: agent.enable_feedback.unwrap(),
             expand_edit_card: agent.expand_edit_card.unwrap(),
             expand_terminal_card: agent.expand_terminal_card.unwrap(),
             terminal_init_command: agent

@@ -73,9 +73,8 @@ pub struct CreateThreadToolInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 
-    /// Optional model override as `provider/model-id` (e.g.,
-    /// `anthropic/claude-haiku-4-latest`). Only meaningful for Zed's native
-    /// agent. Omit to use the user's configured default.
+    /// Optional model override as `provider/model-id`. Only meaningful for One
+    /// IDE's native agent. Omit to use the user's configured default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 

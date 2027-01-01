@@ -329,10 +329,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Resets the trial upsell notification.
-        ResetTrialUpsell,
-        /// Resets the trial end upsell notification.
-        ResetTrialEndUpsell,
         /// Re-enables the fast mode warning for every provider and model.
         ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
@@ -541,7 +537,7 @@ impl Agent {
 
     pub fn label(&self) -> SharedString {
         match self {
-            Self::NativeAgent => "Zed Agent".into(),
+            Self::NativeAgent => agent::agent_display_name(&agent::ZED_AGENT_ID),
             Self::Custom { id, .. } => id.0.clone(),
             #[cfg(any(test, feature = "test-support"))]
             Self::Stub => "Stub Agent".into(),
@@ -882,11 +878,9 @@ fn update_command_palette_filter(cx: &mut App) {
             filter.hide_namespace("agents");
             filter.hide_namespace("assistant");
             filter.hide_namespace("copilot");
-            filter.hide_namespace("zed_predict_onboarding");
             filter.hide_namespace("edit_prediction");
 
             filter.hide_action_types(&edit_prediction_actions);
-            filter.hide_action_types(&[TypeId::of::<zed_actions::OpenZedPredictOnboarding>()]);
         } else {
             if agent_enabled {
                 filter.show_namespace("agent");
@@ -909,8 +903,7 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_namespace("copilot");
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
-                EditPredictionProvider::Zed
-                | EditPredictionProvider::Codestral
+                EditPredictionProvider::Codestral
                 | EditPredictionProvider::Ollama
                 | EditPredictionProvider::OpenAiCompatibleApi
                 | EditPredictionProvider::Mercury => {
@@ -919,9 +912,6 @@ fn update_command_palette_filter(cx: &mut App) {
                     filter.show_action_types(edit_prediction_actions.iter());
                 }
             }
-
-            filter.show_namespace("zed_predict_onboarding");
-            filter.show_action_types(&[TypeId::of::<zed_actions::OpenZedPredictOnboarding>()]);
 
             filter.show_namespace("multi_workspace");
         }
@@ -971,7 +961,7 @@ fn update_active_language_model_from_settings(cx: &mut App) {
         .raw_user_settings()
         .and_then(|user| user.content.agent.as_ref())
         .and_then(|agent| agent.default_model.as_ref())
-        .is_none();
+        .is_none_or(|selection| selection.provider.0 == language_model::REMOVED_HOSTED_PROVIDER_ID);
 
     let default = settings.default_model.as_ref().map(to_selected_model);
     let commit_message = settings
@@ -1007,19 +997,56 @@ mod tests {
     };
 
     #[gpui::test]
-    fn test_removed_saved_hosted_default_and_background_model_recovery(cx: &mut TestAppContext) {
+    fn test_saved_removed_provider_counts_as_not_set(cx: &mut TestAppContext) {
+        use language_model::{LanguageModelProvider, fake_provider::FakeLanguageModelProvider};
+
+        let personal = Arc::new(FakeLanguageModelProvider::default());
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            AgentSettings::register(cx);
+            language_model::init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{
+                            "language_models": { "zed.dev": { "available_models": [] } },
+                            "agent": {
+                                "default_model": { "provider": "zed.dev", "model": "removed-model" }
+                            }
+                        }"#,
+                        cx,
+                    )
+                    .result()
+                    .expect("settings naming a removed provider still load");
+            });
+            init_language_model_settings(cx);
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.register_provider(personal.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let model = LanguageModelRegistry::read_global(cx).default_model();
+            assert_eq!(model.map(|model| model.provider_id), Some(personal.id()));
+        });
+    }
+
+    #[gpui::test]
+    fn test_withdrawn_model_and_background_model_recovery(cx: &mut TestAppContext) {
         use language_model::{
             LanguageModelProvider, LanguageModelProviderName,
             fake_provider::FakeLanguageModelProvider,
         };
 
         let hosted = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId("catalog".into()),
+            LanguageModelProviderName("Catalog".into()),
         ));
-        let claude = hosted.update_model("fake", |model| {
-            model.id = LanguageModelId("claude-opus-4-6".into());
-            model.name = "Claude Opus 4.6".to_string().into();
+        let withdrawn = hosted.update_model("fake", |model| {
+            model.id = LanguageModelId("withdrawn-model".into());
+            model.name = "Withdrawn Model".to_string().into();
         });
         let personal = Arc::new(FakeLanguageModelProvider::new(
             LanguageModelProviderId("personal".into()),
@@ -1045,34 +1072,40 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("catalog", "withdrawn-model"));
                 });
             });
             init_language_model_settings(cx);
             let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), claude.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), claude.id());
+            assert_eq!(registry.default_model().unwrap().id(), withdrawn.id());
+            assert_eq!(
+                registry.default_fast_model(cx).unwrap().id(),
+                withdrawn.id()
+            );
+            assert_eq!(
+                registry.commit_message_model(cx).unwrap().id(),
+                withdrawn.id()
+            );
         });
         cx.run_until_parked();
 
-        let luna_only = Arc::new(FakeLanguageModelProvider::new(
-            language_model::ZED_CLOUD_PROVIDER_ID,
-            language_model::ZED_CLOUD_PROVIDER_NAME,
+        let replacement_only = Arc::new(FakeLanguageModelProvider::new(
+            LanguageModelProviderId("catalog".into()),
+            LanguageModelProviderName("Catalog".into()),
         ));
-        let luna = luna_only.update_model("fake", |model| {
-            model.id = LanguageModelId("gpt-6-luna".into());
-            model.name = "GPT-6 Luna".to_string().into();
+        let replacement = replacement_only.update_model("fake", |model| {
+            model.id = LanguageModelId("replacement-model".into());
+            model.name = "Replacement Model".to_string().into();
         });
         cx.update(|cx| {
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only.clone(), cx);
+                registry.register_provider(replacement_only.clone(), cx);
             });
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let registry = LanguageModelRegistry::read_global(cx);
-            assert!(luna_only.default_fast_model(cx).is_some());
+            assert!(replacement_only.default_fast_model(cx).is_some());
             assert!(registry.default_model().is_none());
             assert!(registry.default_fast_model(cx).is_none());
             assert!(registry.commit_message_model(cx).is_none());
@@ -1083,7 +1116,7 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .model,
-                "claude-opus-4-6",
+                "withdrawn-model",
                 "catalog updates must not rewrite saved preferences"
             );
             assert!(registry.provider_for_model(&personal_model).is_ok());
@@ -1094,18 +1127,27 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |settings| {
                     let agent = settings.agent.get_or_insert_default();
-                    agent.default_model = Some(selection("zed.dev", "gpt-6-luna"));
-                    agent.commit_message_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                    agent.default_model = Some(selection("catalog", "replacement-model"));
+                    agent.commit_message_model = Some(selection("catalog", "withdrawn-model"));
                 });
             });
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let registry = LanguageModelRegistry::read_global(cx);
-            assert_eq!(registry.default_model().unwrap().id(), luna.id());
-            assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.commit_message_model(cx).unwrap().id(), luna.id());
-            assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
+            assert_eq!(registry.default_model().unwrap().id(), replacement.id());
+            assert_eq!(
+                registry.default_fast_model(cx).unwrap().id(),
+                replacement.id()
+            );
+            assert_eq!(
+                registry.commit_message_model(cx).unwrap().id(),
+                replacement.id()
+            );
+            assert_eq!(
+                registry.thread_summary_model(cx).unwrap().id(),
+                replacement.id()
+            );
         });
 
         // A personal default and explicit background override remain independent.
@@ -1118,7 +1160,7 @@ mod tests {
                 });
             });
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                registry.register_provider(luna_only, cx);
+                registry.register_provider(replacement_only, cx);
             });
         });
         cx.run_until_parked();
@@ -1174,7 +1216,6 @@ mod tests {
                 enabled: false,
                 threshold: agent_settings::AutoCompactThreshold::DEFAULT,
             },
-            enable_feedback: false,
             expand_edit_card: true,
             expand_terminal_card: true,
             terminal_init_command: None,

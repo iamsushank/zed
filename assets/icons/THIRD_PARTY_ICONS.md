@@ -224,3 +224,22 @@ The person of the author hint above declarations is OpenIDEA's own path from `sr
 ## Drawings from the OpenIDEA source code
 
 - git_ref_label.svg (the reference label of `src/features/vcs/GitLog.module.css`)
+
+## Agent and edit prediction icons
+
+The sparkle of OpenIDEA's Agents tool window, copied unmodified from the OpenIDEA source tree (`src/ui/openidea/toolwindows/`, Apache-2.0):
+
+- agent.svg (from openidea/toolwindows/agents.svg)
+- agent_panel.svg (from openidea/toolwindows/agents@20x20.svg)
+
+The plugin icon of the same tree (`src/ui/expui/nodes/plugin.svg`, originally JetBrains IntelliJ Platform "expui" icons from intellij-community, Apache-2.0), with its inner fill removed so that it reads in one colour:
+
+- plugin.svg
+
+Drawn for this project from the sparkle of agents.svg, in the style of the expui icons:
+
+- edit_prediction.svg
+- edit_prediction_disabled.svg
+- edit_prediction_down.svg
+- edit_prediction_error.svg
+- edit_prediction_up.svg

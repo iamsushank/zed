@@ -112,7 +112,7 @@ impl SandboxCreationError {
                     .to_string()
             }
             SandboxCreationError::SetuidRejected => {
-                "The only `bwrap` available is setuid-root, which Zed refuses to run. Install \
+                "The only `bwrap` available is setuid-root, which One IDE refuses to run. Install \
                  a non-setuid Bubblewrap to let the agent sandbox terminal commands."
                     .to_string()
             }
@@ -122,31 +122,6 @@ impl SandboxCreationError {
                     .to_string()
             }
             SandboxCreationError::Other(message) => message.clone(),
-        }
-    }
-
-    /// The slug of the sandboxing docs section that best explains how to resolve
-    /// this failure, for deep-linking from the UI. Pair with
-    /// `client::zed_urls::sandboxing_docs`.
-    pub fn docs_section(&self) -> &'static str {
-        match self {
-            // Both "no bwrap" and "only a setuid-root bwrap" are resolved by
-            // installing a non-setuid Bubblewrap.
-            SandboxCreationError::BwrapNotFound | SandboxCreationError::SetuidRejected => {
-                "installing-bubblewrap"
-            }
-            // A failed probe on Linux is almost always disabled unprivileged
-            // user namespaces, which the Ubuntu-specific section covers.
-            SandboxCreationError::SandboxProbeFailed => "installing-bubblewrap-ubuntu",
-            // Catch-all (includes Windows messages): point at the platform
-            // overview for the current OS.
-            SandboxCreationError::Other(_) => {
-                if cfg!(target_os = "windows") {
-                    "windows"
-                } else {
-                    "linux"
-                }
-            }
         }
     }
 }

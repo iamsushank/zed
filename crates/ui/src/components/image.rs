@@ -14,14 +14,8 @@ use crate::traits::transformable::Transformable;
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum VectorName {
-    BusinessStamp,
-    VipStamp,
-    Grid,
-    ProTrialStamp,
-    ProUserStamp,
-    StudentStamp,
     ZedLogo,
-    ZedXCopilot,
+    Copilot,
 }
 
 impl VectorName {
@@ -173,7 +167,7 @@ impl Component for Vector {
                     "Different Vectors",
                     vec![single_example(
                         "Zed X Copilot",
-                        Vector::square(VectorName::ZedXCopilot, rems_from_px(100_f32))
+                        Vector::square(VectorName::Copilot, rems_from_px(100_f32))
                             .into_any_element(),
                     )],
                 ),

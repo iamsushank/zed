@@ -1019,19 +1019,22 @@ pub fn is_agents_skills_path(path: &Path) -> bool {
     false
 }
 
-/// The `zed://` scheme used by share links.
-const SKILL_SHARE_LINK_SCHEME: &str = "zed";
-/// The host (the part after `zed://`) that identifies a skill share link.
+/// The scheme of new share links.
+const SKILL_SHARE_LINK_SCHEME: &str = "oneide";
+// The app routes `oneide://` links as `zed://` ones, and links copied by older
+// versions use that scheme too.
+const INTERNAL_LINK_SCHEME: &str = "zed";
+/// The host that identifies a skill share link.
 const SKILL_SHARE_LINK_HOST: &str = "skill";
 /// The query parameter that carries the embedded `SKILL.md` payload.
 const SKILL_SHARE_LINK_DATA_PARAM: &str = "data";
 
-/// The `zed://` deep-link prefix for a shared skill. Opening a link with this
-/// prefix prompts the recipient to review and install the embedded skill.
+/// The prefix of a routed share link. Opening a link with this prefix prompts
+/// the recipient to review and install the embedded skill.
 pub const SKILL_SHARE_LINK_PREFIX: &str =
-    concatcp!(SKILL_SHARE_LINK_SCHEME, "://", SKILL_SHARE_LINK_HOST);
+    concatcp!(INTERNAL_LINK_SCHEME, "://", SKILL_SHARE_LINK_HOST);
 
-/// Build a shareable `zed://skill?data=…` link that fully embeds the given
+/// Build a shareable `oneide://skill?data=…` link that fully embeds the given
 /// `SKILL.md` file contents.
 ///
 /// The contents are base64url-encoded (no padding) so the link is
@@ -1041,19 +1044,25 @@ pub fn encode_skill_share_link(skill_file_content: &str) -> String {
     use base64::Engine as _;
     let data =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(skill_file_content.as_bytes());
-    let mut url = Url::parse(SKILL_SHARE_LINK_PREFIX).expect("skill share link prefix is valid");
+    let mut url = Url::parse(concatcp!(
+        SKILL_SHARE_LINK_SCHEME,
+        "://",
+        SKILL_SHARE_LINK_HOST
+    ))
+    .expect("skill share link prefix is valid");
     url.query_pairs_mut()
         .append_pair(SKILL_SHARE_LINK_DATA_PARAM, &data);
     url.into()
 }
 
-/// Recover the `SKILL.md` contents embedded in a `zed://skill?data=…` link
+/// Recover the `SKILL.md` contents embedded in a `oneide://skill?data=…` link
 /// produced by [`encode_skill_share_link`].
 pub fn decode_skill_share_link(link: &str) -> Result<String> {
     use base64::Engine as _;
     let url = Url::parse(link).context("skill share link is not a valid URL")?;
     anyhow::ensure!(
-        url.scheme() == SKILL_SHARE_LINK_SCHEME && url.host_str() == Some(SKILL_SHARE_LINK_HOST),
+        [SKILL_SHARE_LINK_SCHEME, INTERNAL_LINK_SCHEME].contains(&url.scheme())
+            && url.host_str() == Some(SKILL_SHARE_LINK_HOST),
         "not a skill share link"
     );
     let data = url
@@ -2410,11 +2419,14 @@ description: A skill with no body content
             "---\nname: my-skill\ndescription: Does a thing.\n---\n\n## Steps\n\nDo the thing.\n";
         let link = encode_skill_share_link(content);
         let data = link
-            .strip_prefix("zed://skill?data=")
+            .strip_prefix("oneide://skill?data=")
             .expect("link should start with the skill share prefix");
         // base64url (no-pad) output must not require percent-encoding.
         assert!(!data.contains('+') && !data.contains('/') && !data.contains('='));
         assert_eq!(decode_skill_share_link(&link).unwrap(), content);
+
+        let routed_link = format!("{SKILL_SHARE_LINK_PREFIX}?data={data}");
+        assert_eq!(decode_skill_share_link(&routed_link).unwrap(), content);
     }
 
     #[test]

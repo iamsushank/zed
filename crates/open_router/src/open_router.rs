@@ -20,7 +20,7 @@ use std::{convert::TryFrom, io, time::Duration};
 use thiserror::Error;
 
 pub const OPEN_ROUTER_API_URL: &str = "https://openrouter.ai/api/v1";
-const OPEN_ROUTER_APP_TITLE: &str = "Zed";
+const OPEN_ROUTER_APP_TITLE: &str = "One IDE";
 
 fn extract_retry_after(headers: &http::HeaderMap) -> Option<std::time::Duration> {
     if let Some(reset) = headers.get("X-RateLimit-Reset") {
@@ -460,11 +460,7 @@ pub async fn stream_completion(
 }
 
 fn completion_headers(extra_headers: &CustomHeaders) -> CustomHeaders {
-    let mut headers = Vec::with_capacity(extra_headers.iter().len() + 2);
-    headers.push((
-        http::HeaderName::from_static("http-referer"),
-        http::HeaderValue::from_static("https://zed.dev"),
-    ));
+    let mut headers = Vec::with_capacity(extra_headers.iter().len() + 1);
     headers.push((
         http::HeaderName::from_static("x-title"),
         http::HeaderValue::from_static(OPEN_ROUTER_APP_TITLE),
@@ -489,7 +485,6 @@ pub async fn list_models(
         .uri(uri)
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {}", api_key))
-        .header("HTTP-Referer", "https://zed.dev")
         .header("X-Title", OPEN_ROUTER_APP_TITLE)
         .extra_headers(extra_headers)
         .body(AsyncBody::default())
@@ -798,7 +793,7 @@ mod tests {
         assert!(responses[0].choices.is_empty());
         let headers = captured_headers.lock().expect("captured headers lock");
         let headers = headers.as_ref().expect("captured headers");
-        assert_eq!(headers["http-referer"], "https://zed.dev");
+        assert!(!headers.contains_key("http-referer"));
         assert_eq!(headers["x-title"], OPEN_ROUTER_APP_TITLE);
         assert_eq!(headers["x-custom-header"], "custom-value");
     }

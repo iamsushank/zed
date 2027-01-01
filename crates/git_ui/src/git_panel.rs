@@ -12489,9 +12489,11 @@ mod tests {
     #[gpui::test]
     fn test_commit_generation_hint_distinguishes_unavailable_saved_model(cx: &mut TestAppContext) {
         use language_model::{
-            ZED_CLOUD_PROVIDER_ID, ZED_CLOUD_PROVIDER_NAME,
+            LanguageModelProviderId, LanguageModelProviderName,
             fake_provider::FakeLanguageModelProvider,
         };
+
+        let provider_id = LanguageModelProviderId("catalog".into());
 
         init_test(cx);
         cx.update(|cx| {
@@ -12501,7 +12503,7 @@ mod tests {
             ));
             SettingsStore::update_global(cx, |store, cx| {
                 store.set_user_settings(
-                    r#"{"agent":{"default_model":{"provider":"zed.dev","model":"claude-opus-4-6"}}}"#,
+                    r#"{"agent":{"default_model":{"provider":"catalog","model":"withdrawn-model"}}}"#,
                     cx,
                 ).unwrap();
             });
@@ -12511,7 +12513,7 @@ mod tests {
             ), "a missing provider still needs provider setup");
 
             let provider = Arc::new(FakeLanguageModelProvider::new(
-                ZED_CLOUD_PROVIDER_ID, ZED_CLOUD_PROVIDER_NAME,
+                provider_id.clone(), LanguageModelProviderName("Catalog".into()),
             ));
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
                 registry.register_provider(provider, cx);
@@ -12527,7 +12529,7 @@ mod tests {
 
             SettingsStore::update_global(cx, |store, cx| {
                 store.set_user_settings(
-                    r#"{"agent":{"commit_message_model":{"provider":"zed.dev","model":"claude-opus-4-6"}}}"#,
+                    r#"{"agent":{"commit_message_model":{"provider":"catalog","model":"withdrawn-model"}}}"#,
                     cx,
                 ).unwrap();
             });
@@ -12537,7 +12539,7 @@ mod tests {
             ));
 
             LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
-                let available = registry.provider(&ZED_CLOUD_PROVIDER_ID).unwrap().default_model(cx);
+                let available = registry.provider(&provider_id).unwrap().default_model(cx);
                 registry.set_commit_message_model(available, cx);
             });
             assert!(matches!(

@@ -641,7 +641,7 @@ async fn run_agent(
             ));
         }
         let language_models_settings = format!("{{{}}}", language_models_fields.join(","));
-        // Disable specific tools (e.g. `fetch`/`search_web` on air-gapped
+        // Disable specific tools (e.g. `fetch` on air-gapped
         // benchmarks) the canonical way: via the agent profile. The model only
         // sees a built-in tool when the active profile enables it (see
         // Thread::enabled_tools), so we define a dedicated "eval" profile that
@@ -683,7 +683,6 @@ async fn run_agent(
                     "skill",
                     "spawn_agent",
                     "terminal",
-                    "search_web",
                 ];
                 let tools = WRITE_TOOLS
                     .iter()

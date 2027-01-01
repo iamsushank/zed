@@ -17,7 +17,6 @@ use anyhow::{Context as _, Result, anyhow};
 #[cfg(feature = "audio")]
 use audio::{Audio, Sound};
 use buffer_diff::BufferDiff;
-use client::zed_urls;
 use collections::{HashMap, HashSet, IndexMap};
 use editor::scroll::Autoscroll;
 use editor::{
@@ -32,9 +31,7 @@ use gpui::{
     Window, div, ease_in_out, img, linear_color_stop, linear_gradient, list, pulsating_between,
 };
 use language::{Buffer, Language};
-use language_model::{
-    LanguageModelCompletionError, ProviderErrorCategory, ZED_CLOUD_PROVIDER_NAME,
-};
+use language_model::{LanguageModelCompletionError, ProviderErrorCategory};
 use markdown::{
     CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle,
 };
@@ -115,16 +112,8 @@ mod thread_view;
 pub use message_queue::*;
 pub use thread_view::*;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ThreadFeedback {
-    Positive,
-    Negative,
-}
-
 #[derive(Debug)]
 pub(crate) enum ThreadError {
-    ZedPaymentRequired,
-    DataRetentionConsentRequired,
     Refusal,
     AuthenticationRequired(SharedString),
     RateLimitExceeded {
@@ -209,11 +198,6 @@ impl From<&anyhow::Error> for ThreadError {
                         provider: provider.to_string().into(),
                     },
                     ProviderErrorCategory::PromptTooLarge { .. } => Self::PromptTooLarge,
-                    ProviderErrorCategory::PaymentRequired
-                        if provider == &ZED_CLOUD_PROVIDER_NAME =>
-                    {
-                        Self::ZedPaymentRequired
-                    }
                     ProviderErrorCategory::Authentication => Self::AuthenticationFailed {
                         provider: provider.to_string().into(),
                     },
@@ -244,7 +228,6 @@ impl From<&anyhow::Error> for ThreadError {
                 | HttpSend { provider, .. } => Self::StreamError {
                     provider: provider.to_string().into(),
                 },
-                DataRetentionConsentRequired { .. } => Self::DataRetentionConsentRequired,
                 _ => {
                     let message: SharedString = format!("{:#}", error).into();
                     Self::Other {
@@ -862,7 +845,7 @@ impl ConversationView {
             .read(cx)
             .agent_display_name(&id)
             .or_else(|| connection.agent_display_name().map(SharedString::from))
-            .unwrap_or(id.0)
+            .unwrap_or_else(|| agent::agent_display_name(&id))
     }
 
     pub fn has_auth_methods(&self) -> bool {
@@ -2015,14 +1998,26 @@ impl ConversationView {
                 .clone()
                 .unwrap_or_else(|| "Loading…".into()),
             ServerState::LoadError { error, .. } => match error {
-                LoadError::Unsupported { .. } => {
-                    format!("Upgrade {}", self.agent.agent_id()).into()
-                }
-                LoadError::FailedToInstall(_) => {
-                    format!("Failed to Install {}", self.agent.agent_id()).into()
-                }
-                LoadError::Exited { .. } => format!("{} Exited", self.agent.agent_id()).into(),
-                LoadError::Other(_) => format!("Error Loading {}", self.agent.agent_id()).into(),
+                LoadError::Unsupported { .. } => format!(
+                    "Upgrade {}",
+                    agent::agent_display_name(&self.agent.agent_id())
+                )
+                .into(),
+                LoadError::FailedToInstall(_) => format!(
+                    "Failed to Install {}",
+                    agent::agent_display_name(&self.agent.agent_id())
+                )
+                .into(),
+                LoadError::Exited { .. } => format!(
+                    "{} Exited",
+                    agent::agent_display_name(&self.agent.agent_id())
+                )
+                .into(),
+                LoadError::Other(_) => format!(
+                    "Error Loading {}",
+                    agent::agent_display_name(&self.agent.agent_id())
+                )
+                .into(),
             },
         }
     }
@@ -3452,7 +3447,10 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (heading_label, description_label) = (
-            format!("Upgrade {} to work with Zed", self.agent.agent_id()),
+            format!(
+                "Upgrade {} to work with One IDE",
+                agent::agent_display_name(&self.agent.agent_id())
+            ),
             if version.is_empty() {
                 format!(
                     "Currently using {}, which does not report a valid --version",
@@ -3992,7 +3990,7 @@ fn native_available_skills(
 }
 
 fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
-    if agent_name == agent::ZED_AGENT_ID.as_ref() {
+    if agent_name == agent::agent_display_name(&agent::ZED_AGENT_ID).as_ref() {
         format!(
             "Message the {}, @ to include context, / for commands",
             agent_name
@@ -4132,7 +4130,7 @@ impl Render for ConversationView {
                         .flex_wrap()
                         .when(unconfirmed, |this| this.child(
                             div().debug_selector(|| "saved-input-outcome-unknown".into())
-                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Zed has not sent them again.").size(LabelSize::Small))
+                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. One IDE has not sent them again.").size(LabelSize::Small))
                         ))
                         .child(self.copy_saved_input_button(cx))
                         .when(
@@ -4551,21 +4549,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_data_retention_error_maps_from_provider_error() {
-        // The agent wraps the provider error in a fresh `anyhow::Error`, so
-        // the mapping must downcast to `LanguageModelCompletionError` rather
-        // than matching on the anyhow error directly.
-        let provider_error = LanguageModelCompletionError::DataRetentionConsentRequired {
-            model_name: "Claude Fable 5".to_string(),
-        };
-        let error = ThreadError::from(anyhow!(provider_error));
-        assert!(
-            matches!(error, ThreadError::DataRetentionConsentRequired),
-            "expected ThreadError::DataRetentionConsentRequired, got: {error:?}"
-        );
-    }
-
-    #[test]
     fn test_provider_rejection_preserves_provider_message() {
         let provider_error = LanguageModelCompletionError::from_provider_response(
             language_model::OPEN_AI_PROVIDER_NAME,
@@ -4586,7 +4569,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_payment_required_preserves_non_zed_provider_message() {
+    fn test_payment_required_preserves_provider_message() {
         for provider in [
             language_model::LanguageModelProviderName::new("OpenRouter"),
             language_model::OPEN_AI_PROVIDER_NAME,
@@ -4614,25 +4597,6 @@ pub(crate) mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_payment_required_from_zed_uses_upgrade_prompt() {
-        let provider_error = LanguageModelCompletionError::from_provider_response(
-            ZED_CLOUD_PROVIDER_NAME,
-            Some(http_client::StatusCode::PAYMENT_REQUIRED),
-            None,
-            "Payment required".to_string(),
-            None,
-            ProviderErrorCategory::PaymentRequired,
-        );
-
-        let error = ThreadError::from(anyhow!(provider_error));
-
-        assert!(
-            matches!(error, ThreadError::ZedPaymentRequired),
-            "expected Zed upgrade prompt, got: {error:?}"
-        );
     }
 
     #[gpui::test]
@@ -7339,7 +7303,7 @@ pub(crate) mod tests {
             thread
                 .report_local_execution_error(
                     Arc::new(anyhow!(LanguageModelCompletionError::NoApiKey {
-                        provider: ZED_CLOUD_PROVIDER_NAME,
+                        provider: language_model::ANTHROPIC_PROVIDER_NAME,
                     })),
                     cx,
                 )
@@ -7350,7 +7314,10 @@ pub(crate) mod tests {
             let Some(ThreadError::NoCredentials { provider }) = &view.thread_error else {
                 panic!("local provider error classification should be retained");
             };
-            assert_eq!(provider.to_string(), ZED_CLOUD_PROVIDER_NAME.to_string());
+            assert_eq!(
+                provider.to_string(),
+                language_model::ANTHROPIC_PROVIDER_NAME.to_string()
+            );
             assert_eq!(view.message_queue.len(), 1);
             assert!(view.message_queue.auto_send_candidate(false).is_none());
         });
@@ -11493,7 +11460,7 @@ pub(crate) mod tests {
         C: 'static + AgentConnection + Send + Clone,
     {
         fn logo(&self) -> ui::IconName {
-            ui::IconName::ZedAgent
+            ui::IconName::Agent
         }
 
         fn agent_id(&self) -> AgentId {
@@ -11569,7 +11536,7 @@ pub(crate) mod tests {
 
     impl AgentServer for FlakyAgentServer {
         fn logo(&self) -> ui::IconName {
-            ui::IconName::ZedAgent
+            ui::IconName::Agent
         }
 
         fn agent_id(&self) -> AgentId {
@@ -11716,7 +11683,7 @@ pub(crate) mod tests {
 
     impl AgentServer for SessionCreationRequestElicitationServer {
         fn logo(&self) -> ui::IconName {
-            ui::IconName::ZedAgent
+            ui::IconName::Agent
         }
 
         fn agent_id(&self) -> AgentId {
@@ -11848,7 +11815,7 @@ pub(crate) mod tests {
 
     impl AgentServer for ReleaseRequestElicitationServer {
         fn logo(&self) -> ui::IconName {
-            ui::IconName::ZedAgent
+            ui::IconName::Agent
         }
 
         fn agent_id(&self) -> AgentId {

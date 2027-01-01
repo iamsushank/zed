@@ -1,5 +1,5 @@
 use crate::{
-    EditPredictionId, EditPredictionInputs, EditPredictionModelInput, cursor_excerpt,
+    EditPredictionId, EditPredictionModelInput, cursor_excerpt,
     open_ai_compatible::{self, load_open_ai_compatible_api_key_if_needed},
     prediction::EditPredictionResult,
 };
@@ -9,8 +9,8 @@ use language::{
     Anchor, Buffer, BufferSnapshot, EditPredictionPromptFormat, ToOffset, ToPoint as _,
     ZetaVersion, language_settings::all_language_settings,
 };
-use std::{path::Path, sync::Arc, time::Instant};
-use zeta_prompt::{Zeta2PromptInput, compute_editable_and_context_ranges};
+use std::{sync::Arc, time::Instant};
+use zeta_prompt::compute_editable_and_context_ranges;
 
 const FIM_CONTEXT_TOKENS: usize = 512;
 
@@ -19,7 +19,6 @@ struct FimRequestOutput {
     edits: Vec<(std::ops::Range<Anchor>, Arc<str>)>,
     editable_range: std::ops::Range<Anchor>,
     snapshot: BufferSnapshot,
-    inputs: Zeta2PromptInput,
     buffer: Entity<Buffer>,
 }
 
@@ -28,8 +27,6 @@ pub fn request_prediction(
         buffer,
         snapshot,
         position,
-        events,
-        trigger,
         ..
     }: EditPredictionModelInput,
     prompt_format: EditPredictionPromptFormat,
@@ -38,15 +35,8 @@ pub fn request_prediction(
     let settings = &all_language_settings(None, cx).edit_predictions;
     let provider = settings.provider;
 
-    let full_path: Arc<Path> = snapshot
-        .file()
-        .map(|file| file.full_path(cx))
-        .unwrap_or_else(|| "untitled".into())
-        .into();
-
     let http_client = cx.http_client();
     let cursor_point = position.to_point(&snapshot);
-    let request_start = cx.background_executor().now();
 
     let Some(settings) = (match provider {
         settings::EditPredictionProvider::Ollama => settings.ollama.clone(),
@@ -61,6 +51,7 @@ pub fn request_prediction(
     let api_key = load_open_ai_compatible_api_key_if_needed(provider, cx);
 
     let result = cx.background_spawn(async move {
+        let request_start = Instant::now();
         let cursor_offset = cursor_point.to_offset(&snapshot);
         let (excerpt_point_range, excerpt_offset_range, cursor_offset_in_excerpt) =
             cursor_excerpt::compute_cursor_excerpt(&snapshot, cursor_offset);
@@ -78,22 +69,7 @@ pub fn request_prediction(
             0,
         );
 
-        let inputs = Zeta2PromptInput {
-            events,
-            related_files: Some(Vec::new()),
-            active_buffer_diagnostics: Vec::new(),
-            cursor_offset_in_excerpt: cursor_offset - excerpt_offset_range.start,
-            cursor_path: full_path.clone(),
-            excerpt_start_row: Some(excerpt_point_range.start.row),
-            cursor_excerpt,
-            excerpt_ranges: Default::default(),
-            syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
-        };
-
-        let editable_text = &inputs.cursor_excerpt[editable_range.clone()];
+        let editable_text = &cursor_excerpt[editable_range.clone()];
         let cursor_in_editable = cursor_offset_in_excerpt.saturating_sub(editable_range.start);
         let prefix = editable_text[..cursor_in_editable].to_string();
         let suffix = editable_text[cursor_in_editable..].to_string();
@@ -142,7 +118,6 @@ pub fn request_prediction(
             edits,
             editable_range,
             snapshot,
-            inputs,
             buffer,
         })
     });
@@ -157,10 +132,6 @@ pub fn request_prediction(
                 output.edits.into(),
                 None,
                 Some(output.editable_range),
-                EditPredictionInputs::V2(output.inputs),
-                None,
-                trigger,
-                cx.background_executor().now() - request_start,
                 cx,
             )
             .await,

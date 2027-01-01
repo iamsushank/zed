@@ -47,6 +47,8 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
 // Key maps written for earlier versions may still bind these. Their bindings are skipped
 // without an error.
 const REMOVED_ACTIONS: &[&str] = &[
+    "agent::ResetTrialEndUpsell",
+    "agent::ResetTrialUpsell",
     "auto_update::Check",
     "auto_update::DismissMessage",
     "auto_update::ViewReleaseNotes",
@@ -78,6 +80,8 @@ const REMOVED_ACTIONS: &[&str] = &[
     "collab_panel::Toggle",
     "collab_panel::ToggleFocus",
     "collab_panel::ToggleSelectedChannelFavorite",
+    "edit_prediction::RatePredictions",
+    "edit_prediction::ResetOnboarding",
     "feedback::EmailZed",
     "feedback::FileBugReport",
     "feedback::RequestFeature",
@@ -101,6 +105,13 @@ const REMOVED_ACTIONS: &[&str] = &[
     "zed::OpenZedUrl",
     "zed::ShowUpdateNotification",
     "zed::ToggleBaseKeymapSelector",
+    "zed_predict_onboarding::OpenZedPredictOnboarding",
+    "zeta::FocusPredictions",
+    "zeta::NextEdit",
+    "zeta::PreviewPrediction",
+    "zeta::PreviousEdit",
+    "zeta::ThumbsDownActivePrediction",
+    "zeta::ThumbsUpActivePrediction",
 ];
 
 // Note that the doc comments on these are shown by json-language-server when editing the keymap, so

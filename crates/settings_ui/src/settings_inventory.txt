@@ -14,7 +14,6 @@ agent.cancel_generation_on_terminal_stop
 agent.default_height
 agent.default_width
 agent.dock
-agent.enable_feedback
 agent.expand_edit_card
 agent.expand_terminal_card
 agent.flexible
@@ -101,7 +100,6 @@ drag_and_drop_selection.delay
 drag_and_drop_selection.enabled
 drop_target_size
 edit_prediction.display_mode
-edit_predictions.allow_data_collection
 edit_predictions.button
 edit_predictions.providers
 editor.completion_detail_alignment
@@ -396,7 +394,6 @@ tabs.file_icons
 tabs.git_status
 tabs.show_close_button
 tabs.show_diagnostics
-telemetry.anthropic_retention
 telemetry.diagnostics
 telemetry.metrics
 terminal.alternate_scroll
