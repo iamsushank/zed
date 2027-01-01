@@ -12817,8 +12817,17 @@ impl EditorSnapshot {
 
             let shows_folds = is_singleton && gutter_settings.folds;
 
+            let icon_area_width =
+                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
+
             let right_padding = if shows_folds && show_line_numbers {
-                ch_width * 4.0
+                // The room of the change bar and the fold column, and the padding after the
+                // numbers, which the icon area already has in front of its icons.
+                if icon_area_width.is_zero() {
+                    px(24.)
+                } else {
+                    px(20.)
+                }
             } else if shows_folds || (!is_singleton && show_line_numbers) {
                 ch_width * 3.0
             } else if show_line_numbers {
@@ -12826,9 +12835,6 @@ impl EditorSnapshot {
             } else {
                 px(0.)
             };
-
-            let icon_area_width =
-                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
 
             GutterDimensions {
                 left_padding,
