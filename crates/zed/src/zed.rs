@@ -471,6 +471,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     init_app_appearance(cx);
     init_reduce_motion(cx);
     init_global_config_error_notifications(cx);
+    title_bar::init(cx);
 
     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -4045,6 +4046,7 @@ mod tests {
         let editor = multi_workspace
             .update(cx, |multi_workspace, _, cx| {
                 multi_workspace.workspace().update(cx, |workspace, cx| {
+                    assert!(workspace.titlebar_item().is_some());
                     let editor = workspace
                         .active_item(cx)
                         .unwrap()
