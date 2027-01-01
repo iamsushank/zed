@@ -2501,7 +2501,6 @@ const AI_ACTION_NAMESPACES: &[&str] = &[
     "agent::",
     "assistant::",
     "edit_prediction::",
-    "zeta::",
 ];
 
 fn is_ai_keybinding(binding: &KeyBinding) -> bool {
@@ -6622,7 +6621,6 @@ mod tests {
                 "worktree_picker",
                 "zed",
                 "zed_actions",
-                "zeta",
             ];
             assert_eq!(
                 all_namespaces,
