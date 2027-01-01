@@ -64,6 +64,7 @@ pub mod picker_prompt;
 pub mod project_diff;
 pub(crate) mod remote_output;
 pub mod repository_selector;
+mod revision_browser;
 mod rollback_dialog;
 mod shelf_tab;
 #[cfg(all(test, unix))]
@@ -1744,6 +1745,9 @@ mod changes_tests;
 
 #[cfg(test)]
 mod commit_operation_tests;
+
+#[cfg(test)]
+mod history_action_tests;
 
 #[cfg(test)]
 mod operation_tests;

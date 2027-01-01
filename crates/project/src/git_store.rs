@@ -10556,6 +10556,67 @@ impl Repository {
         )
     }
 
+    /// The changes of `commits`, newest first, as one patch.
+    pub fn commits_patch(
+        &mut self,
+        commits: Vec<Oid>,
+        reverse: bool,
+    ) -> oneshot::Receiver<Result<Vec<u8>>> {
+        self.send_job("commits_patch", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    let commits = commits.iter().map(ToString::to_string).collect();
+                    backend.commits_patch(commits, reverse).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    /// The files of the repository as `commit` has them.
+    pub fn revision_files(&mut self, commit: Oid) -> oneshot::Receiver<Result<Vec<RepoPath>>> {
+        self.send_job("revision_files", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.revision_files(commit.to_string()).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    /// The text of a file in `commit`, or `None` if it has none that can be shown.
+    pub fn load_file_at_revision(
+        &mut self,
+        commit: Oid,
+        path: RepoPath,
+        cx: &App,
+    ) -> Task<Result<Option<String>>> {
+        let content = self.send_job("load_file_at_revision", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    let revision = format!("{commit}:{}", path.as_unix_str());
+                    let mut contents = backend.load_revisions(vec![revision]).await?;
+                    Ok(contents.pop().flatten())
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        });
+        cx.background_spawn(async move {
+            let Some(content) = content.await?? else {
+                return Ok(None);
+            };
+            let content = decode_git_text(content)?;
+            Ok((!is_binary_content(content.as_bytes())).then_some(content))
+        })
+    }
+
     /// The branches of remotes, such as `origin/main`, that contain `commit`.
     pub fn remote_branches_containing(
         &mut self,

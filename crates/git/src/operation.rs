@@ -1,4 +1,4 @@
-use crate::repository::{GitBinary, LITERAL_PATHSPECS};
+use crate::repository::{GitBinary, LITERAL_PATHSPECS, RepoPath};
 use crate::{REBASE_APPLY_DIR, REBASE_MERGE_DIR, REFTABLE_DIR, SEQUENCER_DIR};
 use anyhow::{Context as _, Result, bail};
 use collections::{HashMap, HashSet};
@@ -607,6 +607,62 @@ pub(crate) async fn reword_commit(
 fn quote_for_shell(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
     format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// The changes of `commits`, which come newest first, as one patch. A merge is compared with its
+/// first parent. In reverse the patch takes the changes back, the newest ones first.
+pub(crate) async fn commits_patch(
+    git: &GitBinary,
+    commits: &[String],
+    reverse: bool,
+) -> Result<Vec<u8>> {
+    let mut patch = Vec::new();
+    let mut ordered = commits.iter().collect::<Vec<_>>();
+    if !reverse {
+        ordered.reverse();
+    }
+    for commit in ordered {
+        let parent = first_parent(git, commit).await?;
+        let mut arguments = vec![
+            "diff-tree",
+            "-p",
+            "--binary",
+            "--full-index",
+            "-M",
+            "--no-commit-id",
+        ];
+        if reverse {
+            arguments.push("-R");
+        }
+        match &parent {
+            Some(parent) => arguments.push(parent),
+            None => arguments.push("--root"),
+        }
+        arguments.push(commit);
+        // The files in a patch need not be text in Unicode.
+        let output = git.build_command(&arguments).output().await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "git diff-tree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        patch.extend(output.stdout);
+    }
+    if patch.is_empty() {
+        bail!(Refusal("No changes to create a patch from".into()));
+    }
+    Ok(patch)
+}
+
+pub(crate) async fn revision_files(git: &GitBinary, commit: &str) -> Result<Vec<RepoPath>> {
+    let files = git
+        .run_raw(&["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit])
+        .await?;
+    files
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(RepoPath::new)
+        .collect()
 }
 
 /// The branches of remotes, such as `origin/main`, that contain `commit`.

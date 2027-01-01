@@ -46,12 +46,12 @@ const RESET_MODES: [(ResetMode, &str, &str); 4] = [
     ),
 ];
 
-fn subject(details: &CommitDetails) -> &str {
+pub(super) fn subject(details: &CommitDetails) -> &str {
     details.message.lines().next().unwrap_or_default()
 }
 
 impl BranchOperations {
-    async fn commit_details(
+    pub(super) async fn commit_details(
         &self,
         commit: Oid,
         cx: &mut AsyncWindowContext,
@@ -68,7 +68,7 @@ impl BranchOperations {
             .read_with(cx, |repository, _| repository.branch.clone())
     }
 
-    async fn confirm(
+    pub(super) async fn confirm(
         &self,
         title: &str,
         detail: &str,
@@ -171,7 +171,7 @@ impl BranchOperations {
             .await
     }
 
-    async fn confirm_rewriting_history(
+    pub(super) async fn confirm_rewriting_history(
         &self,
         title: &str,
         button: &str,

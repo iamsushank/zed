@@ -1270,6 +1270,20 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    /// The changes of `commits`, newest first, as one patch.
+    fn commits_patch(
+        &self,
+        _commits: Vec<String>,
+        _reverse: bool,
+    ) -> BoxFuture<'_, Result<Vec<u8>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// The files of the repository as `commit` has them.
+    fn revision_files(&self, _commit: String) -> BoxFuture<'_, Result<Vec<RepoPath>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The branches of remotes, such as `origin/main`, that contain `commit`.
     fn remote_branches_containing(
         &self,
@@ -1637,6 +1651,28 @@ impl GitRepository for RealGitRepository {
                 ensure_revision_is_not_an_option(&commit)?;
                 let git_binary = git_binary?.envs(operation::environment(&env));
                 operation::reword_commit(&git_binary, &git_dir, &commit, &message).await
+            })
+            .boxed()
+    }
+
+    fn commits_patch(&self, commits: Vec<String>, reverse: bool) -> BoxFuture<'_, Result<Vec<u8>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                for commit in &commits {
+                    ensure_revision_is_not_an_option(commit)?;
+                }
+                operation::commits_patch(&git_binary?, &commits, reverse).await
+            })
+            .boxed()
+    }
+
+    fn revision_files(&self, commit: String) -> BoxFuture<'_, Result<Vec<RepoPath>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                operation::revision_files(&git_binary?, &commit).await
             })
             .boxed()
     }

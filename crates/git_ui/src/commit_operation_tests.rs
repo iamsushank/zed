@@ -14,21 +14,21 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px
 use merge_editor::ConflictsDialog;
 use std::path::Path;
 
-fn commit(root: &Path, file: &str, content: &str, message: &str) {
+pub(crate) fn commit(root: &Path, file: &str, content: &str, message: &str) {
     std::fs::write(root.join(file), content).unwrap();
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "-m", message]);
 }
 
 /// Three commits that each add a file.
-fn three_files(root: &Path) {
+pub(crate) fn three_files(root: &Path) {
     for name in ["one", "two", "three"] {
         commit(root, name, &format!("{name}\n"), name);
     }
 }
 
 /// The repository of the branch `name` is beside the root.
-fn push(root: &Path, name: &str) {
+pub(crate) fn push(root: &Path, name: &str) {
     let remote = root.parent().unwrap().join("remote.git");
     let remote = remote.to_str().unwrap();
     git(root, &["init", "-q", "--bare", "-b", "main", remote]);
@@ -36,13 +36,13 @@ fn push(root: &Path, name: &str) {
     git(root, &["push", "-q", "-u", "origin", name]);
 }
 
-struct Log {
-    fixture: Fixture,
-    graph: Entity<GitGraph>,
+pub(crate) struct Log {
+    pub(crate) fixture: Fixture,
+    pub(crate) graph: Entity<GitGraph>,
 }
 
 impl Log {
-    async fn open(
+    pub(crate) async fn open(
         prepare: impl FnOnce(&Path),
         cx: &mut TestAppContext,
     ) -> (Self, VisualTestContext) {
@@ -77,25 +77,25 @@ impl Log {
         (log, cx)
     }
 
-    fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.fixture.root
     }
 
-    fn id(&self, revision: &str) -> Oid {
+    pub(crate) fn id(&self, revision: &str) -> Oid {
         git(self.root(), &["rev-parse", revision])
             .trim()
             .parse()
             .unwrap()
     }
 
-    fn subjects(&self) -> String {
+    pub(crate) fn subjects(&self) -> String {
         git(self.root(), &["log", "--format=%s"])
             .trim()
             .replace('\n', " ")
     }
 
     /// Waits until the Log and the repository know what Git knows.
-    async fn settle(&self, cx: &mut VisualTestContext) {
+    pub(crate) async fn settle(&self, cx: &mut VisualTestContext) {
         let head = self.id("HEAD").to_string();
         let count = git(
             self.root(),
@@ -139,20 +139,20 @@ impl Log {
         .await;
     }
 
-    fn open_menu(&self, commit: Oid, cx: &mut VisualTestContext) {
+    pub(crate) fn open_menu(&self, commit: Oid, cx: &mut VisualTestContext) {
         self.graph.update_in(cx, |graph, window, cx| {
             graph.open_menu_of(commit, point(px(20.), px(20.)), window, cx)
         });
         cx.run_until_parked();
     }
 
-    fn choose(&self, commit: Oid, label: &str, cx: &mut VisualTestContext) {
+    pub(crate) fn choose(&self, commit: Oid, label: &str, cx: &mut VisualTestContext) {
         self.open_menu(commit, cx);
         click(format!("MENU_ITEM-{label}").leak(), cx);
         cx.run_until_parked();
     }
 
-    async fn answer(&self, expected: &str, button: &str, cx: &mut VisualTestContext) {
+    pub(crate) async fn answer(&self, expected: &str, button: &str, cx: &mut VisualTestContext) {
         wait_until("the question", cx, |cx| cx.has_pending_prompt()).await;
         let (_, detail) = cx.pending_prompt().unwrap();
         assert!(detail.contains(expected), "{detail}");
