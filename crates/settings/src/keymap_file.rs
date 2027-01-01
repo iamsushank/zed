@@ -19,7 +19,9 @@ use util::{
 };
 
 use crate::SettingsAssets;
-use settings_content::{ActionName, ActionWithArguments};
+use settings_content::{
+    ActionName, ActionWithArguments, LEGACY_ACTION_NAMESPACE_PATTERN, current_action_name,
+};
 use settings_json::{
     append_top_level_array_value_in_json_text, parse_json_with_comments,
     replace_top_level_array_value_in_json_text,
@@ -632,13 +634,20 @@ impl KeymapFile {
                 }
             }
             Some((name, Some(action_input))) => {
+                let name = current_action_name(name);
+                let action_input = match action_input {
+                    Value::String(target) if name == Unbind::name_for_type() => {
+                        Value::String(current_action_name(target).into_owned())
+                    }
+                    _ => action_input.clone(),
+                };
                 let action_input_string = action_input.to_string();
                 (
-                    cx.build_action(name, Some(action_input.clone())),
+                    cx.build_action(&name, Some(action_input)),
                     Some(action_input_string),
                 )
             }
-            Some((name, None)) => (cx.build_action(name, None), None),
+            Some((name, None)) => (cx.build_action(&current_action_name(name), None), None),
             None => (Ok(NoAction.boxed_clone()), None),
         };
 
@@ -814,9 +823,26 @@ impl KeymapFile {
             deprecation_messages,
         );
 
-        let mut action_with_arguments_alternatives = vec![empty_action_name_with_input.clone()];
-        let mut unbind_target_action_alternatives =
-            vec![empty_action_name, empty_action_name_with_input];
+        let legacy_name = json_schema!({
+            "type": "string",
+            "pattern": LEGACY_ACTION_NAMESPACE_PATTERN
+        });
+        let legacy_name_with_input = json_schema!({
+            "type": "array",
+            "items": [legacy_name.clone(), true],
+            "minItems": 2,
+            "maxItems": 2
+        });
+        let mut action_with_arguments_alternatives = vec![
+            empty_action_name_with_input.clone(),
+            legacy_name_with_input.clone(),
+        ];
+        let mut unbind_target_action_alternatives = vec![
+            empty_action_name,
+            empty_action_name_with_input,
+            legacy_name.clone(),
+            legacy_name_with_input,
+        ];
 
         let mut empty_schema_action_names = vec![];
         let mut empty_schema_unbind_target_action_names = vec![];
@@ -924,10 +950,16 @@ impl KeymapFile {
             unbind_target_action_alternatives.push(actions_with_empty_input);
         }
 
-        generator.definitions_mut().insert(
-            ActionName::schema_name().to_string(),
-            action_name_schema.to_value(),
-        );
+        let mut action_name_schema = action_name_schema.to_value();
+        if let Some(alternatives) = action_name_schema
+            .get_mut("anyOf")
+            .and_then(Value::as_array_mut)
+        {
+            alternatives.push(legacy_name.to_value());
+        }
+        generator
+            .definitions_mut()
+            .insert(ActionName::schema_name().to_string(), action_name_schema);
         generator.definitions_mut().insert(
             ActionWithArguments::schema_name().to_string(),
             json!({ "anyOf": action_with_arguments_alternatives }),
@@ -1328,9 +1360,11 @@ impl KeymapFile {
                 },
                 _ => return false,
             };
-            let Some(&preferred_name) = deprecated_aliases.get(name) else {
-                return false;
-            };
+            let current_name = current_action_name(name);
+            let preferred_name = deprecated_aliases
+                .get(current_name.as_ref())
+                .copied()
+                .unwrap_or(current_name.as_ref());
             match target_action_value {
                 Value::String(target_name) => target_name == preferred_name && arguments.is_none(),
                 Value::Array(items) => match items.as_slice() {
@@ -1676,6 +1710,99 @@ mod tests {
     };
 
     gpui::actions!(test_keymap_file, [StringAction, InputAction]);
+    gpui::actions!(one_ide, [RenamedNamespaceProbe]);
+
+    #[gpui::test]
+    fn names_with_the_old_namespace_still_load(cx: &mut App) {
+        let key_bindings = match KeymapFile::load(
+            indoc::indoc! {r#"
+                [
+                    {
+                        "unbind": {
+                            "ctrl-a": "zed::RenamedNamespaceProbe"
+                        },
+                        "bindings": {
+                            "ctrl-b": "zed::RenamedNamespaceProbe",
+                            "ctrl-c": ["zed::Unbind", "zed::RenamedNamespaceProbe"],
+                            "ctrl-d": ["action::Sequence", ["zed::RenamedNamespaceProbe"]],
+                            "ctrl-e": "zed::NoAction",
+                            "ctrl-f": ["one_ide::Unbind", "one_ide::RenamedNamespaceProbe"]
+                        }
+                    }
+                ]
+            "#},
+            cx,
+        ) {
+            crate::keymap_file::KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            crate::keymap_file::KeymapFileLoadResult::SomeFailedToLoad {
+                error_message, ..
+            } => panic!("{error_message}"),
+            crate::keymap_file::KeymapFileLoadResult::JsonParseFailure { error } => {
+                panic!("{error}")
+            }
+        };
+
+        let names = key_bindings
+            .iter()
+            .map(|binding| binding.action().name())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "zed::Unbind",
+                "one_ide::RenamedNamespaceProbe",
+                "zed::Unbind",
+                "action::Sequence",
+                "zed::NoAction",
+                "zed::Unbind",
+            ]
+        );
+        for index in [0, 2, 5] {
+            let target = key_bindings[index]
+                .action()
+                .as_any()
+                .downcast_ref::<Unbind>()
+                .map(|unbind| unbind.0.to_string());
+            assert_eq!(target.as_deref(), Some("one_ide::RenamedNamespaceProbe"));
+        }
+    }
+
+    #[test]
+    fn updating_a_binding_written_with_the_old_namespace() {
+        check_keymap_update(
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-a": "zed::SomeAction"
+                    }
+                }
+            ]"#
+            .unindent(),
+            KeybindUpdateOperation::Replace {
+                source: KeybindUpdateTarget {
+                    keystrokes: &parse_keystrokes("ctrl-b"),
+                    action_name: "one_ide::SomeAction",
+                    context: None,
+                    action_arguments: None,
+                },
+                target: KeybindUpdateTarget {
+                    keystrokes: &parse_keystrokes("ctrl-a"),
+                    action_name: "one_ide::SomeAction",
+                    context: None,
+                    action_arguments: None,
+                },
+                target_keybind_source: KeybindSource::User,
+            },
+            r#"[
+                {
+                    "bindings": {
+                        "ctrl-b": "one_ide::SomeAction"
+                    }
+                }
+            ]"#
+            .unindent(),
+        );
+    }
 
     #[test]
     fn can_deserialize_keymap_with_trailing_comma() {
@@ -1950,14 +2077,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-a"),
-                action_name: "zed::SomeAction",
+                action_name: "one_ide::SomeAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -1968,14 +2095,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("\\ a"),
-                action_name: "zed::SomeAction",
+                action_name: "one_ide::SomeAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -1986,14 +2113,14 @@ mod tests {
             "[]",
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-a"),
-                action_name: "zed::SomeAction",
+                action_name: "one_ide::SomeAction",
                 context: None,
                 action_arguments: Some(""),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2004,26 +2131,26 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "one_ide::SomeOtherAction",
                 context: None,
                 action_arguments: None,
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "one_ide::SomeOtherAction"
                     }
                 }
             ]"#
@@ -2034,27 +2161,27 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "one_ide::SomeOtherAction",
                 context: None,
                 action_arguments: Some(r#"{"foo": "bar"}"#),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2069,28 +2196,28 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
             .unindent(),
             KeybindUpdateOperation::add(KeybindUpdateTarget {
                 keystrokes: &parse_keystrokes("ctrl-b"),
-                action_name: "zed::SomeOtherAction",
+                action_name: "one_ide::SomeOtherAction",
                 context: Some("Zed > Editor && some_condition = true"),
                 action_arguments: Some(r#"{"foo": "bar"}"#),
             }),
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "context": "Zed > Editor && some_condition = true",
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2105,7 +2232,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2113,13 +2240,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2128,13 +2255,13 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2143,7 +2270,7 @@ mod tests {
                 },
                 {
                     "unbind": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2156,7 +2283,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2164,13 +2291,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2179,12 +2306,12 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeOtherAction"
+                        "ctrl-a": "one_ide::SomeOtherAction"
                     }
                 }
             ]"#
@@ -2198,7 +2325,7 @@ mod tests {
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2206,13 +2333,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: Some("SomeContext"),
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: Some("SomeContext"),
                     action_arguments: None,
                 },
@@ -2222,19 +2349,19 @@ mod tests {
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "context": "SomeContext",
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "one_ide::SomeOtherAction"
                     }
                 },
                 {
                     "context": "SomeContext",
                     "unbind": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2245,7 +2372,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "a": "zed::SomeAction"
+                        "a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2253,13 +2380,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2269,7 +2396,7 @@ mod tests {
                 {
                     "bindings": {
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2284,7 +2411,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2292,13 +2419,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2308,7 +2435,7 @@ mod tests {
                 {
                     "bindings": {
                         "\\ b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }
@@ -2323,7 +2450,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2331,13 +2458,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("\\ a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2346,7 +2473,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "\\ a": "zed::SomeAction"
+                        "\\ a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2357,7 +2484,7 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 }
             ]"#
@@ -2365,13 +2492,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeNonexistentAction",
+                    action_name: "one_ide::SomeNonexistentAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: None,
                 },
@@ -2380,12 +2507,12 @@ mod tests {
             r#"[
                 {
                     "bindings": {
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                     }
                 },
                 {
                     "bindings": {
-                        "ctrl-b": "zed::SomeOtherAction"
+                        "ctrl-b": "one_ide::SomeOtherAction"
                     }
                 }
             ]"#
@@ -2397,7 +2524,7 @@ mod tests {
                 {
                     "bindings": {
                         // some comment
-                        "ctrl-a": "zed::SomeAction"
+                        "ctrl-a": "one_ide::SomeAction"
                         // some other comment
                     }
                 }
@@ -2406,13 +2533,13 @@ mod tests {
             KeybindUpdateOperation::Replace {
                 target: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-a"),
-                    action_name: "zed::SomeAction",
+                    action_name: "one_ide::SomeAction",
                     context: None,
                     action_arguments: None,
                 },
                 source: KeybindUpdateTarget {
                     keystrokes: &parse_keystrokes("ctrl-b"),
-                    action_name: "zed::SomeOtherAction",
+                    action_name: "one_ide::SomeOtherAction",
                     context: None,
                     action_arguments: Some(r#"{"foo": "bar"}"#),
                 },
@@ -2423,7 +2550,7 @@ mod tests {
                     "bindings": {
                         // some comment
                         "ctrl-b": [
-                            "zed::SomeOtherAction",
+                            "one_ide::SomeOtherAction",
                             {
                                 "foo": "bar"
                             }

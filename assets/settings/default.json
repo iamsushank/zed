@@ -26,15 +26,9 @@
   // The name of a base set of key bindings to use.
   // This setting can take the following values:
   //
-  // 1. "Zed"
+  // 1. "JetBrains"
   // 2. "VSCode"
-  // 3. "Atom"
-  // 4. "JetBrains"
-  // 5. "SublimeText"
-  // 6. "TextMate"
-  // 7. "Emacs"
-  // 8. "Cursor"
-  // 9. "None"
+  // 3. "None"
   "base_keymap": "JetBrains",
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to JetBrains Mono
@@ -661,7 +655,7 @@
   },
   // Whether to allow windows to tab together based on the user's tabbing preference (macOS only).
   "use_system_window_tabs": true,
-  // Which fullscreen mode the `zed::ToggleFullScreen` action enters (macOS only).
+  // Which fullscreen mode the `one_ide::ToggleFullScreen` action enters (macOS only).
   //
   // 1. Use macOS's native fullscreen, which moves the window into its own Mission Control space.
   //     "native"

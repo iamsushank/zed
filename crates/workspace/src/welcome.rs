@@ -37,7 +37,7 @@ pub struct OpenRecentProject {
 }
 
 actions!(
-    zed,
+    one_ide,
     [
         /// Show the One IDE welcome screen
         ShowWelcome

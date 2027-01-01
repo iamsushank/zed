@@ -15,7 +15,31 @@ use settings_macros::MergeFrom;
 /// we don't want to weaken those guarantees and accept any arbitrary string.
 #[derive(Serialize, Deserialize, Default, MergeFrom, Clone, Debug, PartialEq)]
 #[serde(transparent)]
-pub struct CommandAliasTarget(String);
+pub struct CommandAliasTarget(#[serde(deserialize_with = "deserialize_command_name")] String);
+
+fn deserialize_command_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(current_action_name(&name).into_owned())
+}
+
+/// The prefix command names had before. Files users wrote may still contain it.
+pub const LEGACY_ACTION_NAMESPACE_PATTERN: &str = "^zed::";
+
+/// Returns the name an action is registered under, for a name read from a file of the user.
+pub fn current_action_name(name: &str) -> Cow<'_, str> {
+    // These two are registered by the UI framework itself and keep its namespace.
+    match name {
+        "one_ide::NoAction" => "zed::NoAction".into(),
+        "one_ide::Unbind" => "zed::Unbind".into(),
+        "zed::NoAction" | "zed::Unbind" => name.into(),
+        _ => match name.strip_prefix("zed::") {
+            Some(action) => format!("one_ide::{action}").into(),
+            None => name.into(),
+        },
+    }
+}
 
 impl CommandAliasTarget {
     pub fn new(name: impl Into<String>) -> Self {
@@ -60,6 +84,10 @@ impl CommandAliasTarget {
         alternatives.push(serde_json::json!({
             "type": "string",
             "not": { "anyOf": exclude }
+        }));
+        alternatives.push(serde_json::json!({
+            "type": "string",
+            "pattern": LEGACY_ACTION_NAMESPACE_PATTERN
         }));
 
         json_schema!({ "anyOf": alternatives })
@@ -224,6 +252,21 @@ impl JsonSchema for ActionWithArguments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_alias_with_the_old_namespace_names_the_renamed_command() {
+        let aliases: Vec<CommandAliasTarget> =
+            serde_json::from_str(r#"["zed::OpenSettings", "zed::NoAction", "wq"]"#)
+                .expect("aliases should parse");
+        assert_eq!(
+            aliases,
+            [
+                CommandAliasTarget::new("one_ide::OpenSettings"),
+                CommandAliasTarget::new("zed::NoAction"),
+                CommandAliasTarget::new("wq"),
+            ]
+        );
+    }
 
     #[test]
     fn build_schema_produces_anyof_of_consts_per_name() {

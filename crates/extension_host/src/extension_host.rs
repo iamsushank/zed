@@ -308,7 +308,7 @@ pub struct ExtensionIndexLanguageEntry {
 }
 
 actions!(
-    zed,
+    one_ide,
     [
         /// Reloads all installed extensions.
         ReloadExtensions
