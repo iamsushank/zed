@@ -21725,6 +21725,7 @@ dependencies = [
  "tempfile",
  "terminal_view",
  "test_runner",
+ "text",
  "theme",
  "theme_extension",
  "theme_selector",

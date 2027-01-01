@@ -50,6 +50,7 @@ pub mod refactor;
 pub mod rename_dialog;
 mod runnables;
 pub use runnables::{GutterRunButton, RunnableTaskStatus};
+pub use symbol_strip::symbol_name;
 mod rust_analyzer_ext;
 mod save_file_as_template;
 pub mod scroll;
@@ -11873,6 +11874,13 @@ impl Editor {
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: !self.mode.is_minimap(),
         }
+    }
+
+    /// The symbols around the caret, outermost first, with the buffer they are in.
+    pub fn symbols_at_cursor(&self) -> Option<(BufferId, &[OutlineItem<Anchor>])> {
+        self.outline_symbols_at_cursor
+            .as_ref()
+            .map(|(buffer_id, symbols)| (*buffer_id, symbols.as_slice()))
     }
 
     fn breadcrumbs_inner(&self, cx: &App) -> Option<Vec<HighlightedText>> {

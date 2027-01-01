@@ -5673,7 +5673,7 @@ fn keyword_kind(text: &str) -> Option<SymbolKind> {
     None
 }
 
-fn outline_kind<T>(outline: &OutlineItem<T>, parent: Option<&OutlineItem<T>>) -> SymbolKind {
+pub fn outline_kind<T>(outline: &OutlineItem<T>, parent: Option<&OutlineItem<T>>) -> SymbolKind {
     if let Some(kind) = keyword_kind(&outline.text) {
         if matches!(kind, SymbolKind::Function)
             && parent.is_some_and(|parent| {
@@ -5781,7 +5781,7 @@ fn arrange_outlines<T>(
     arranged
 }
 
-fn symbol_icon_path(kind: SymbolKind, appearance: Appearance) -> &'static str {
+pub fn symbol_icon_path(kind: SymbolKind, appearance: Appearance) -> &'static str {
     let dark = !appearance.is_light();
     match (kind, dark) {
         (
