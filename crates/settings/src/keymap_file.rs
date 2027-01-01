@@ -76,6 +76,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "git::ToggleFillCoAuthors",
     "livekit_client::Quit",
     "workspace::FollowNextCollaborator",
+    "zed::OpenTelemetryLog",
     "zed::OpenZedUrl",
 ];
 

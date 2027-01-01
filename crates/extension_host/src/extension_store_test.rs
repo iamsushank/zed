@@ -533,7 +533,6 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             fs.clone(),
             http_client.clone(),
             http_client.clone(),
-            None,
             managed_resources(cx),
             cx,
         )
@@ -682,7 +681,6 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             fs.clone(),
             http_client.clone(),
             http_client.clone(),
-            None,
             managed_resources(cx),
             cx,
         )
@@ -940,7 +938,6 @@ async fn test_extension_store_with_test_extension(cx: &mut TestAppContext) {
             fs.clone(),
             extension_client.clone(),
             builder_client,
-            None,
             managed_resources(cx),
             cx,
         )
@@ -4131,7 +4128,6 @@ fn create_extension_store_with(
             fs,
             http_client.clone(),
             http_client,
-            None,
             managed_resources(cx),
             cx,
         )

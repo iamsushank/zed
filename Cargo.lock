@@ -2801,10 +2801,8 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "settings",
- "sha2 0.10.9",
  "smol",
  "telemetry",
- "telemetry_events",
  "text",
  "thiserror 2.0.21",
  "time",
@@ -2815,7 +2813,6 @@ dependencies = [
  "url",
  "util",
  "windows 0.62.2",
- "worktree",
  "zed_credentials_provider",
 ]
 
@@ -7475,17 +7472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hang_telemetry"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "log",
- "serde",
- "serde_json",
- "telemetry_events",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8397,12 +8383,8 @@ name = "input_latency_ui"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "collections",
  "gpui",
  "hdrhistogram",
- "serde_json",
- "sysinfo",
- "telemetry",
 ]
 
 [[package]]
@@ -17707,11 +17689,6 @@ dependencies = [
 [[package]]
 name = "telemetry"
 version = "0.1.0"
-dependencies = [
- "futures 0.3.34",
- "serde_json",
- "telemetry_events",
-]
 
 [[package]]
 name = "telemetry_events"
@@ -22117,7 +22094,6 @@ dependencies = [
  "gpui_http_client",
  "gpui_platform",
  "gpui_tokio",
- "hang_telemetry",
  "http_requests_ui",
  "image",
  "image_viewer",
@@ -22203,7 +22179,6 @@ dependencies = [
  "tabular_data_preview",
  "tasks_ui",
  "telemetry",
- "telemetry_events",
  "tempfile",
  "terminal_view",
  "test_runner",

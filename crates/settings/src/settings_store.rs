@@ -3621,6 +3621,7 @@ mod tests {
             r#""audio": { "experimental.output_audio_device": "speakers" }"#,
             r#""collaboration_panel": { "button": false, "default_width": 300 }"#,
             r#""show_call_status_icon": false"#,
+            r#""telemetry": { "diagnostics": true, "metrics": true }"#,
             r#""file_finder": { "include_channels": true }"#,
             r#""title_bar": { "show_user_picture": false, "show_user_menu": false, "show_sign_in": true }"#,
         ] {

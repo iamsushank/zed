@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 use cloud_api_client::websocket_protocol::MessageToClient;
 use cloud_api_client::{
     GetAuthenticatedUserResponse, KnownOrUnknown, Organization, OrganizationId, Plan, PlanInfo,
-    UpdateSystemSettingsBody,
 };
 use cloud_api_types::OrganizationConfiguration;
 use cloud_llm_client::{
@@ -14,9 +13,7 @@ use collections::HashMap;
 use derive_more::Deref;
 use feature_flags::FeatureFlagAppExt;
 use futures::{StreamExt, channel::mpsc};
-use gpui::{
-    App, AppContext as _, Context, EventEmitter, SharedString, SharedUri, Task, TaskExt, WeakEntity,
-};
+use gpui::{App, Context, EventEmitter, SharedString, SharedUri, Task, TaskExt, WeakEntity};
 use http_client::http::{HeaderMap, HeaderValue};
 use postage::{sink::Sink, watch};
 use rpc::proto::{RequestMessage, UsersResponse};
@@ -159,11 +156,9 @@ impl UserStore {
                         | Status::Reauthenticated
                         | Status::Connected { .. } => {
                             if let Some(user_id) = client.user_id() {
-                                let system_id =
-                                    client.telemetry().system_id().map(|id| id.to_string());
                                 let response = client
                                     .cloud_client()
-                                    .get_authenticated_user(system_id)
+                                    .get_authenticated_user(None)
                                     .await
                                     .log_err();
 
@@ -319,31 +314,11 @@ impl UserStore {
             return Task::ready(Ok(()));
         }
 
-        let organization_id = organization.id.clone();
         self.current_organization.replace(organization);
         cx.emit(Event::OrganizationChanged);
         cx.notify();
 
-        let Some(client) = self.client.upgrade() else {
-            return Task::ready(Ok(()));
-        };
-        let Some(system_id) = client.telemetry().system_id().map(|id| id.to_string()) else {
-            // Without a system ID we have no addressable target row on the
-            // server, so the selection stays purely session-local.
-            return Task::ready(Ok(()));
-        };
-        let cloud_client = client.cloud_client();
-
-        cx.background_spawn(async move {
-            let body = UpdateSystemSettingsBody {
-                selected_organization_id: Some(organization_id),
-            };
-            cloud_client
-                .update_system_settings(system_id, body)
-                .await
-                .context("failed to persist selected organization")?;
-            Ok(())
-        })
+        Task::ready(Ok(()))
     }
 
     pub fn organizations(&self) -> &Vec<Arc<Organization>> {
@@ -503,12 +478,6 @@ impl UserStore {
     ) {
         let staff = response.user.is_staff && !*feature_flags::ZED_DISABLE_STAFF;
         cx.update_flags(staff, response.feature_flags);
-        if let Some(client) = self.client.upgrade() {
-            client
-                .telemetry
-                .set_authenticated_user_info(Some(response.user.metrics_id.clone()), staff);
-        }
-
         let previous_organization_id = self
             .current_organization
             .as_ref()
@@ -567,18 +536,15 @@ impl UserStore {
         }
 
         cx.spawn(async move |cx| {
-            let (cloud_client, system_id) = cx
+            let cloud_client = cx
                 .update(|cx| {
                     this.read_with(cx, |this, _cx| {
-                        this.client.upgrade().map(|client| {
-                            let system_id = client.telemetry().system_id().map(|id| id.to_string());
-                            (client.cloud_client(), system_id)
-                        })
+                        this.client.upgrade().map(|client| client.cloud_client())
                     })
                 })?
                 .ok_or(anyhow::anyhow!("Failed to get Cloud client"))?;
 
-            let response = cloud_client.get_authenticated_user(system_id).await?;
+            let response = cloud_client.get_authenticated_user(None).await?;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
                     this.update_authenticated_user(response, cx);

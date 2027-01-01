@@ -47,10 +47,8 @@ serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 settings.workspace = true
-sha2.workspace = true
 smol.workspace = true
 telemetry.workspace = true
-telemetry_events.workspace = true
 text.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -58,7 +56,6 @@ tiny_http.workspace = true
 tokio.workspace = true
 url.workspace = true
 util.workspace = true
-worktree.workspace = true
 zed_credentials_provider.workspace = true
 
 [dev-dependencies]
