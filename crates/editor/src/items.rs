@@ -2106,6 +2106,7 @@ mod tests {
     use fs::MTime;
     use gpui::{App, VisualTestContext};
     use language::TestFile;
+    use multi_buffer::PathKey;
     use project::FakeFs;
     use serde_json::json;
     use std::path::{Path, PathBuf};
