@@ -3166,7 +3166,8 @@ async fn test_debug_tabs_follow_the_toolbar(executor: BackgroundExecutor, cx: &m
     let tabs = cx
         .debug_bounds("debug-content-tabs")
         .expect("tabs are rendered");
-    assert_eq!(actions.center().y, tabs.center().y);
+    // Layout snaps to device pixels, so centers can differ by a fraction of one.
+    assert!((actions.center().y - tabs.center().y).abs() <= gpui::px(0.5));
     assert!(
         tabs.left() - actions.right() < gpui::px(24.),
         "tabs at {:?} are detached from the toolbar ending at {:?}",

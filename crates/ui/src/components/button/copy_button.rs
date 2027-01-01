@@ -118,6 +118,7 @@ impl RenderOnce for CopyButton {
 
         let button = IconButton::new(id, icon)
             .icon_color(Color::Custom(icon_color))
+            .size(ButtonSize::Compact)
             .icon_size(self.icon_size)
             .when_some(self.theme.as_deref(), |this, theme| {
                 this.background(theme.colors().ghost_element_background)

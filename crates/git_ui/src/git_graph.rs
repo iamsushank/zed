@@ -9711,10 +9711,13 @@ mod tests {
                 window.focus(&handle, cx);
                 window.draw(cx).clear(cx);
                 let quads = window.painted_quads();
+                let row_height = GitGraph::row_height(window, cx).scale(window.scale_factor());
+                // Selected buttons share the color, but they are lower than a row.
                 let count = |color| {
                     quads
                         .iter()
                         .filter(|quad| quad.background.as_solid() == Some(color))
+                        .filter(|quad| quad.bounds.size.height == row_height)
                         .count()
                 };
                 assert_eq!(count(expected), 3, "refs, graph, and table should match");

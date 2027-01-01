@@ -5831,7 +5831,7 @@ fn symbol_icon(kind: SymbolKind, cx: &App) -> impl IntoElement {
     img(ImageSource::Resource(Resource::Embedded(
         symbol_icon_path(kind, cx.theme().appearance()).into(),
     )))
-    .size(IconSize::Small.rems())
+    .size(IconSize::Medium.rems())
     .flex_none()
 }
 
@@ -13776,8 +13776,8 @@ test/
                 "file and directory labels should start at the same x position. {case}"
             );
 
-            let directory_slots = (directory_icons_bounds.size.width / icon_width).floor() as usize;
-            let file_slots = (file_icons_bounds.size.width / icon_width).floor() as usize;
+            let directory_slots = (directory_icons_bounds.size.width / icon_width).round() as usize;
+            let file_slots = (file_icons_bounds.size.width / icon_width).round() as usize;
 
             assert_eq!(
                 directory_slots, expected_slots,

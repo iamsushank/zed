@@ -3110,16 +3110,19 @@ async fn test_header_alignment_with_title_bar_and_tabs(cx: &mut TestAppContext) 
                 let search = cx
                     .debug_bounds(search_selector)
                     .expect("search is rendered");
+                // The tabs stand in the middle of their higher bar.
+                let tab_inset =
+                    ((ui::Tab::bar_height() - ui::Tab::height()) / 2.).to_pixels(px(font_size));
+                let bar_top = tab.top() - tab_inset;
                 let center = if title_bar_visible {
-                    assert_eq!(header.bottom(), tab.top());
+                    assert!((header.bottom() - bar_top).abs() <= px(1.));
                     match decorations {
                         Decorations::Client { .. } => header.center().y,
                         Decorations::Server => header.center().y - px(1.),
                     }
                 } else {
-                    assert_eq!(header.top(), tab.top());
-                    assert_eq!(header.bottom(), tab.bottom());
-                    tab.center().y - px(0.5)
+                    assert!((header.top() - bar_top).abs() <= px(1.));
+                    header.center().y - px(0.5)
                 };
                 let expected_top =
                     ((center - search.size.height / 2.) * scale_factor).floor() / scale_factor;

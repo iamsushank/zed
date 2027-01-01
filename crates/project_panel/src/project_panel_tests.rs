@@ -11653,7 +11653,8 @@ fn click_project_entry(
             / item_count as f32;
         bounds.origin
             + scroll.base_handle.offset()
-            + point(bounds.size.width / 2., item_height * (index as f32 + 0.5))
+            // Right of the name, whose segments a click selects in folded rows.
+            + point(bounds.size.width * 0.9, item_height * (index as f32 + 0.5))
     });
     cx.simulate_click(position, modifiers);
     cx.run_until_parked();
