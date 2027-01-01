@@ -6148,17 +6148,6 @@ mod tests {
         });
     }
 
-    /// The actions the emacs keymap resolves for `keystroke` in `context`.
-    fn emacs_bindings_for(keystroke: &str, context: &str, cx: &mut TestAppContext) -> Vec<String> {
-        base_keymap_bindings_for(
-            "keymaps/default-linux.json",
-            "keymaps/linux/emacs.json",
-            keystroke,
-            context,
-            cx,
-        )
-    }
-
     /// The actions `base_keymap`, layered over `default_keymap`, resolves for `keystroke` in
     /// `context_stack`, which lists contexts outermost first, separated by ` > `.
     fn base_keymap_bindings_for(
@@ -6197,61 +6186,6 @@ mod tests {
         })
     }
 
-    /// `editor::MoveDown` and `editor::MoveUp` propagate when the cursor doesn't move, which at the
-    /// ends of a buffer let `ctrl-n` and `ctrl-p` fall through to the default bindings and open a
-    /// new file / the file finder.
-    #[gpui::test]
-    fn test_emacs_cursor_keys_do_not_fall_back_to_default_bindings(cx: &mut TestAppContext) {
-        init_keymap_test(cx);
-
-        let ctrl_n = emacs_bindings_for("ctrl-n", "Workspace Editor", cx);
-        assert!(
-            ctrl_n.contains(&"editor::MoveDown".to_string()),
-            "ctrl-n should still move down, got {ctrl_n:?}"
-        );
-        assert!(
-            !ctrl_n.contains(&"workspace::NewFile".to_string()),
-            "ctrl-n should not fall through to workspace::NewFile, got {ctrl_n:?}"
-        );
-
-        let ctrl_p = emacs_bindings_for("ctrl-p", "Workspace Editor", cx);
-        assert!(
-            ctrl_p.contains(&"editor::MoveUp".to_string()),
-            "ctrl-p should still move up, got {ctrl_p:?}"
-        );
-        assert!(
-            !ctrl_p.contains(&"file_finder::Toggle".to_string()),
-            "ctrl-p should not fall through to file_finder::Toggle, got {ctrl_p:?}"
-        );
-    }
-
-    /// The unbind above only targets `workspace::NewFile` / `file_finder::Toggle`, so the narrower
-    /// `ctrl-n` and `ctrl-p` bindings still win where they apply.
-    #[gpui::test]
-    fn test_emacs_cursor_keys_keep_narrower_bindings(cx: &mut TestAppContext) {
-        init_keymap_test(cx);
-
-        let completions = "Workspace Editor showing_completions";
-        assert_eq!(
-            emacs_bindings_for("ctrl-n", completions, cx).first(),
-            Some(&"editor::ContextMenuNext".to_string())
-        );
-        assert_eq!(
-            emacs_bindings_for("ctrl-p", completions, cx).first(),
-            Some(&"editor::ContextMenuPrevious".to_string())
-        );
-
-        let selection_mode = "Workspace Editor selection_mode";
-        assert_eq!(
-            emacs_bindings_for("ctrl-n", selection_mode, cx).first(),
-            Some(&"editor::SelectDown".to_string())
-        );
-        assert_eq!(
-            emacs_bindings_for("ctrl-p", selection_mode, cx).first(),
-            Some(&"editor::SelectUp".to_string())
-        );
-    }
-
     /// The jetbrains keymap's `"shift-escape": null` has no context, so it matches at the focused
     /// element and hides any binding that only matches an ancestor, such as the panel around a
     /// focused child.
@@ -6287,6 +6221,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_removed_base_keymaps_load_as_the_default(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+        for name in [
+            "Zed",
+            "Atom",
+            "Cursor",
+            "Emacs",
+            "SublimeText",
+            "Sublime Text",
+            "TextMate",
+        ] {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                let result = store.set_user_settings(&format!(r#"{{"base_keymap": "{name}"}}"#), cx);
+                assert!(
+                    matches!(result.parse_status, settings::ParseStatus::Success),
+                    "{name}: {:?}",
+                    result.parse_status
+                );
+            });
+            cx.update(|cx| assert_eq!(*BaseKeymap::get_global(cx), BaseKeymap::JetBrains));
+        }
+    }
+
+    #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
         let app_state = init_keymap_test(cx);
@@ -6297,18 +6255,16 @@ mod tests {
             .read_with(cx, |mw, _| mw.workspace().clone())
             .unwrap();
 
-        // From the Atom keymap
-        use workspace::ActivatePreviousPane;
-        // From the JetBrains keymap
-        use workspace::ActivatePreviousItem;
         // From the VSCode keymap
         use debugger_ui::Start;
+        // From the JetBrains keymap
+        use workspace::ActivatePreviousItem;
 
         app_state
             .fs
             .save(
                 paths::settings_file(),
-                &r#"{"base_keymap": "Atom"}"#.into(),
+                &r#"{"base_keymap": "VSCode"}"#.into(),
                 Default::default(),
             )
             .await
@@ -6338,7 +6294,7 @@ mod tests {
                 workspace.update(cx, |workspace, cx| {
                     workspace.register_action(|_, _: &ActionA, _window, _cx| {});
                     workspace.register_action(|_, _: &ActionB, _window, _cx| {});
-                    workspace.register_action(|_, _: &ActivatePreviousPane, _window, _cx| {});
+                    workspace.register_action(|_, _: &Start, _window, _cx| {});
                     workspace.register_action(|_, _: &ActivatePreviousItem, _window, _cx| {});
                     cx.notify();
                 });
@@ -6349,7 +6305,7 @@ mod tests {
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionA), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionA), ("f5", &Start)],
             line!(),
         );
 
@@ -6369,7 +6325,7 @@ mod tests {
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionB), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionB), ("f5", &Start)],
             line!(),
         );
 
@@ -6409,16 +6365,6 @@ mod tests {
 
         executor.run_until_parked();
 
-        window
-            .update(cx, |_, _, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.register_action(|_, _: &Start, _window, _cx| {});
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        executor.run_until_parked();
-
         assert_key_bindings_for(
             window.into(),
             cx,
@@ -6438,8 +6384,8 @@ mod tests {
             .read_with(cx, |mw, _| mw.workspace().clone())
             .unwrap();
 
-        // From the Atom keymap
-        use workspace::ActivatePreviousPane;
+        // From the VSCode keymap
+        use debugger_ui::Start;
         // From the JetBrains keymap
         use diagnostics::problems_panel::ToggleFocus;
 
@@ -6457,7 +6403,7 @@ mod tests {
             .fs
             .save(
                 paths::settings_file(),
-                &r#"{"base_keymap": "Atom"}"#.into(),
+                &r#"{"base_keymap": "VSCode"}"#.into(),
                 Default::default(),
             )
             .await
@@ -6490,7 +6436,7 @@ mod tests {
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionA), ("k", &ActivatePreviousPane)],
+            vec![("backspace", &ActionA), ("f5", &Start)],
             line!(),
         );
 
@@ -6510,7 +6456,7 @@ mod tests {
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("k", &ActivatePreviousPane)],
+            vec![("f5", &Start)],
             line!(),
         );
 

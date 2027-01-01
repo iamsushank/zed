@@ -775,7 +775,7 @@ pub struct ExtensionsSettingsContent {
 
 /// Base key bindings scheme. Base keymaps can be overridden with user keymaps.
 ///
-/// Default: Zed
+/// Default: JetBrains
 #[derive(
     Copy,
     Clone,
@@ -790,28 +790,30 @@ pub struct ExtensionsSettingsContent {
     strum::VariantArray,
 )]
 pub enum BaseKeymapContent {
-    #[default]
-    Zed,
     VSCode,
+    // Settings may still name a key map that no longer exists; they get the default one.
+    #[default]
+    #[serde(
+        alias = "Zed",
+        alias = "Atom",
+        alias = "Cursor",
+        alias = "Emacs",
+        alias = "SublimeText",
+        alias = "Sublime Text",
+        alias = "TextMate"
+    )]
     JetBrains,
-    SublimeText,
-    Atom,
-    TextMate,
-    Emacs,
-    Cursor,
     None,
 }
 
 impl strum::VariantNames for BaseKeymapContent {
     const VARIANTS: &'static [&'static str] = &[
-        "Zed",
-        "VSCode",
-        "JetBrains",
-        "Sublime Text",
-        "Atom",
-        "TextMate",
-        "Emacs",
-        "Cursor",
+        "VS Code",
+        if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            "Windows"
+        },
         "None",
     ];
 }
