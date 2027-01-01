@@ -948,14 +948,10 @@ fn format_installed_extensions_for_clipboard(cx: &mut App) -> String {
     lines.sort();
 
     if lines.is_empty() {
-        return "No extensions installed.".to_string();
+        return "No plugins installed.".to_string();
     }
 
-    format!(
-        "Installed extensions ({}):\n{}",
-        lines.len(),
-        lines.join("\n")
-    )
+    format!("Installed plugins ({}):\n{}", lines.len(), lines.join("\n"))
 }
 
 pub fn init_welcome(cx: &mut App) {

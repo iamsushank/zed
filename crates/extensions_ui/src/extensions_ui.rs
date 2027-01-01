@@ -29,8 +29,8 @@ use settings::{Settings, SettingsContent};
 use strum::IntoEnumIterator as _;
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, CommonAnimationExt, ContextMenu, Divider, ListItem, ListItemSpacing, ScrollableHandle,
-    Switch, ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
+    Banner, CommonAnimationExt, ContextMenu, ListItem, ListItemSpacing, ScrollableHandle, Switch,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple,
     WithScrollbar, prelude::*,
 };
 use util::ResultExt;
@@ -75,15 +75,13 @@ struct DevExtensionNotInstalledError {
 impl WorkspaceError for DevExtensionNotInstalledError {
     fn primary_message(&self) -> SharedString {
         match &self.extension_id {
-            Some(extension_id) => {
-                format!("Dev extension '{extension_id}' is not installed.").into()
-            }
-            None => "No dev extensions are installed.".into(),
+            Some(extension_id) => format!("Dev plugin '{extension_id}' is not installed.").into(),
+            None => "No dev plugins are installed.".into(),
         }
     }
 
     fn primary_action(&self) -> ErrorAction {
-        ErrorAction::new("Install Dev Extension", InstallDevExtension)
+        ErrorAction::new("Install Dev Plugin", InstallDevExtension)
     }
 
     fn severity(&self) -> ErrorSeverity {
@@ -214,13 +212,13 @@ pub fn init(cx: &mut App) {
                         match install_task.await {
                             Ok(_) => {}
                             Err(err) => {
-                                log::error!("Failed to install dev extension: {:?}", err);
+                                log::error!("Failed to install dev plugin: {:?}", err);
                                 workspace_handle
                                     .update(cx, |workspace, cx| {
                                         // NOTE: using `anyhow::context` here ends up not printing
                                         // the error
                                         workspace.show_error(
-                                            format!("Failed to install dev extension: {}", err),
+                                            format!("Failed to install dev plugin: {}", err),
                                             cx,
                                         );
                                     })
@@ -444,7 +442,7 @@ impl ExtensionsPage {
 
             let query_editor = cx.new(|cx| {
                 let mut input = Editor::single_line(window, cx);
-                input.set_placeholder_text("Search extensions...", window, cx);
+                input.set_placeholder_text("Search plugins...", window, cx);
                 if let Some(id) = focus_extension_id {
                     input.set_text(format!("id:{id}"), window, cx);
                 }
@@ -812,7 +810,7 @@ impl ExtensionsPage {
                         }
                     }),
                 )
-                .entry("Copy Extension ID", None, {
+                .entry("Copy Plugin ID", None, {
                     let extension_id = extension_id.clone();
                     move |_, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(extension_id.to_string()));
@@ -997,30 +995,30 @@ impl ExtensionsPage {
             self.fetch_state == ExtensionFetchState::Failed && fetch_is_relevant;
         let is_loading = self.fetch_state == ExtensionFetchState::Fetching && fetch_is_relevant;
         let message = if is_loading {
-            "Loading extensions…"
+            "Loading plugins…"
         } else if fetch_failure_is_relevant {
-            "Failed to load extensions. Please check your connection and try again."
+            "Failed to load plugins. Please check your connection and try again."
         } else {
             match self.filter {
                 ExtensionFilter::All => {
                     if has_search {
-                        "No extensions that match your search."
+                        "No plugins that match your search."
                     } else {
-                        "No extensions."
+                        "No plugins."
                     }
                 }
                 ExtensionFilter::Installed => {
                     if has_search {
-                        "No installed extensions that match your search."
+                        "No installed plugins that match your search."
                     } else {
-                        "No installed extensions."
+                        "No installed plugins."
                     }
                 }
                 ExtensionFilter::NotInstalled => {
                     if has_search {
-                        "No not installed extensions that match your search."
+                        "No not installed plugins that match your search."
                     } else {
-                        "No not installed extensions."
+                        "No not installed plugins."
                     }
                 }
             }
@@ -1121,23 +1119,9 @@ impl ExtensionsPage {
     fn render_feature_upsell_banner(
         &self,
         label: &'static str,
-        docs_url: &'static str,
         vim: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let docs_url_button = Button::new("open_docs", "View Documentation")
-            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
-            .on_click({
-                move |_event, _window, cx| {
-                    telemetry::event!(
-                        "Documentation Viewed",
-                        source = "Feature Upsell",
-                        url = docs_url,
-                    );
-                    cx.open_url(docs_url)
-                }
-            });
-
         div()
             .pt_4()
             .px_4()
@@ -1148,44 +1132,40 @@ impl ExtensionsPage {
                     .map(|this| {
                         if vim {
                             this.action_slot(
-                                h_flex()
-                                    .gap_1()
-                                    .child(docs_url_button)
-                                    .child(Divider::vertical().color(ui::DividerColor::Border))
-                                    .child(
-                                        h_flex()
-                                            .pl_1()
-                                            .gap_1()
-                                            .child(Label::new("Enable Vim mode"))
-                                            .child(
-                                                Switch::new(
-                                                    "enable-vim",
-                                                    if VimModeSetting::get_global(cx).0 {
-                                                        ui::ToggleState::Selected
-                                                    } else {
-                                                        ui::ToggleState::Unselected
-                                                    },
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, selection, _, cx| {
-                                                        telemetry::event!(
-                                                            "Vim Mode Toggled",
-                                                            source = "Feature Upsell"
-                                                        );
-                                                        this.update_settings(
-                                                            selection,
-                                                            cx,
-                                                            |setting, value| {
-                                                                setting.vim_mode = Some(value)
-                                                            },
-                                                        );
-                                                    },
-                                                )),
+                                h_flex().gap_1().child(
+                                    h_flex()
+                                        .pl_1()
+                                        .gap_1()
+                                        .child(Label::new("Enable Vim mode"))
+                                        .child(
+                                            Switch::new(
+                                                "enable-vim",
+                                                if VimModeSetting::get_global(cx).0 {
+                                                    ui::ToggleState::Selected
+                                                } else {
+                                                    ui::ToggleState::Unselected
+                                                },
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, selection, _, cx| {
+                                                    telemetry::event!(
+                                                        "Vim Mode Toggled",
+                                                        source = "Feature Upsell"
+                                                    );
+                                                    this.update_settings(
+                                                        selection,
+                                                        cx,
+                                                        |setting, value| {
+                                                            setting.vim_mode = Some(value)
+                                                        },
+                                                    );
+                                                }),
                                             ),
-                                    ),
+                                        ),
+                                ),
                             )
                         } else {
-                            this.action_slot(docs_url_button)
+                            this
                         }
                     }),
             )
@@ -1195,113 +1175,85 @@ impl ExtensionsPage {
     fn render_feature_upsells(&self, cx: &Context<Self>) -> impl IntoElement {
         v_flex().children(self.upsells.iter().map(|feature| match feature {
             Feature::AgentClaude => self.render_feature_upsell_banner(
-                "Claude Agent support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#claude-agent",
+                "Claude Agent support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::AgentCodex => self.render_feature_upsell_banner(
-                "Codex CLI support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#codex-cli",
+                "Codex CLI support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::AgentGemini => self.render_feature_upsell_banner(
-                "Gemini CLI support is built-in to Zed!",
-                "https://zed.dev/docs/ai/external-agents#gemini-cli",
+                "Gemini CLI support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::ExtensionBasedpyright => self.render_feature_upsell_banner(
-                "Basedpyright (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#basedpyright",
+                "Basedpyright (Python language server) support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::ExtensionRuff => self.render_feature_upsell_banner(
-                "Ruff (linter for Python) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python#code-formatting--linting",
+                "Ruff (linter for Python) support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::ExtensionTailwind => self.render_feature_upsell_banner(
-                "Tailwind CSS support is built-in to Zed!",
-                "https://zed.dev/docs/languages/tailwindcss",
+                "Tailwind CSS support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::ExtensionTy => self.render_feature_upsell_banner(
-                "Ty (Python language server) support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
+                "Ty (Python language server) support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::Git => self.render_feature_upsell_banner(
-                "Zed comes with basic Git support—more features are coming in the future.",
-                "https://zed.dev/docs/git",
+                "One IDE comes with basic Git support—more features are coming in the future.",
                 false,
                 cx,
             ),
             Feature::LanguageBash => self.render_feature_upsell_banner(
-                "Shell support is built-in to Zed!",
-                "https://zed.dev/docs/languages/bash",
+                "Shell support is built-in to One IDE!",
                 false,
                 cx,
             ),
-            Feature::LanguageC => self.render_feature_upsell_banner(
-                "C support is built-in to Zed!",
-                "https://zed.dev/docs/languages/c",
-                false,
-                cx,
-            ),
-            Feature::LanguageCpp => self.render_feature_upsell_banner(
-                "C++ support is built-in to Zed!",
-                "https://zed.dev/docs/languages/cpp",
-                false,
-                cx,
-            ),
-            Feature::LanguageGo => self.render_feature_upsell_banner(
-                "Go support is built-in to Zed!",
-                "https://zed.dev/docs/languages/go",
-                false,
-                cx,
-            ),
+            Feature::LanguageC => {
+                self.render_feature_upsell_banner("C support is built-in to One IDE!", false, cx)
+            }
+            Feature::LanguageCpp => {
+                self.render_feature_upsell_banner("C++ support is built-in to One IDE!", false, cx)
+            }
+            Feature::LanguageGo => {
+                self.render_feature_upsell_banner("Go support is built-in to One IDE!", false, cx)
+            }
             Feature::LanguagePython => self.render_feature_upsell_banner(
-                "Python support is built-in to Zed!",
-                "https://zed.dev/docs/languages/python",
+                "Python support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::LanguageReact => self.render_feature_upsell_banner(
-                "React support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
+                "React support is built-in to One IDE!",
                 false,
                 cx,
             ),
-            Feature::LanguageRust => self.render_feature_upsell_banner(
-                "Rust support is built-in to Zed!",
-                "https://zed.dev/docs/languages/rust",
-                false,
-                cx,
-            ),
+            Feature::LanguageRust => {
+                self.render_feature_upsell_banner("Rust support is built-in to One IDE!", false, cx)
+            }
             Feature::LanguageTypescript => self.render_feature_upsell_banner(
-                "Typescript support is built-in to Zed!",
-                "https://zed.dev/docs/languages/typescript",
+                "Typescript support is built-in to One IDE!",
                 false,
                 cx,
             ),
             Feature::OpenIn => self.render_feature_upsell_banner(
-                "Zed supports linking to a source line on GitHub and others.",
-                "https://zed.dev/docs/git#git-integrations",
+                "One IDE supports linking to a source line on GitHub and others.",
                 false,
                 cx,
             ),
-            Feature::Vim => self.render_feature_upsell_banner(
-                "Vim support is built-in to Zed!",
-                "https://zed.dev/docs/vim",
-                true,
-                cx,
-            ),
+            Feature::Vim => {
+                self.render_feature_upsell_banner("Vim support is built-in to One IDE!", true, cx)
+            }
         }))
     }
 }
@@ -1420,7 +1372,7 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
     fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        Arc::from("Rebuild dev extension…")
+        Arc::from("Rebuild dev plugin…")
     }
 
     fn render_match(
@@ -1455,7 +1407,7 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        Some("No dev extensions found".into())
+        Some("No dev plugins found".into())
     }
 }
 
@@ -1475,9 +1427,9 @@ impl Render for ExtensionsPage {
                             .w_full()
                             .gap_1p5()
                             .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::XSmall))
+                            .child(Headline::new("Plugins").size(HeadlineSize::XSmall))
                             .child(
-                                Button::new("install-dev-extension", "Install Dev Extension")
+                                Button::new("install-dev-extension", "Install Dev Plugin")
                                     .style(ButtonStyle::Outlined)
                                     .size(ButtonSize::Medium)
                                     .on_click(|_event, window, cx| {
@@ -1605,7 +1557,7 @@ impl Render for ExtensionsPage {
                                         .severity(Severity::Warning)
                                         .child(
                                             Label::new(
-                                                "Failed to load extensions. Showing installed extensions only.",
+                                                "Failed to load extensions. Showing installed plugins only.",
                                             )
                                             .mt_0p5(),
                                         )
@@ -1639,7 +1591,7 @@ impl Item for ExtensionsPage {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Extensions".into()
+        "Plugins".into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

@@ -567,10 +567,10 @@ fn general_page(cx: &App) -> SettingsPage {
 
     fn extensions_section() -> [SettingsPageItem; 2] {
         [
-            SettingsPageItem::SectionHeader("Extensions"),
+            SettingsPageItem::SectionHeader("Plugins"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Suggest Extensions",
-                description: "Whether to suggest installing extensions based on the files you open.",
+                title: "Suggest Plugins",
+                description: "Whether to suggest installing plugins based on the files you open.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("suggest_extensions"),
@@ -1757,13 +1757,13 @@ fn dispatch_from_original_window(
 
 fn extensions_page() -> SettingsPage {
     SettingsPage {
-        title: "Extensions",
+        title: "Plugins",
         items: Box::new([
-            SettingsPageItem::SectionHeader("Extensions"),
+            SettingsPageItem::SectionHeader("Plugins"),
             SettingsPageItem::ActionLink(ActionLink {
-                title: "Browse Extensions".into(),
-                description: Some("Install themes, language support and other extensions.".into()),
-                button_text: "Open Extensions".into(),
+                title: "Browse Plugins".into(),
+                description: Some("Install themes, language support and other plugins.".into()),
+                button_text: "Open Plugins".into(),
                 on_click: dispatch_from_original_window(|| {
                     zed_actions::Extensions::default().boxed_clone()
                 }),
@@ -11213,7 +11213,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Prefer LSP",
-                description: "Use LSP tasks over {product} language extension tasks.",
+                description: "Use LSP tasks over {product} language plugin tasks.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).tasks.prefer_lsp"),

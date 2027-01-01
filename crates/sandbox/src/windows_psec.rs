@@ -49,7 +49,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, PROC_THREAD_ATTRIBUTE_INPUT};
 use windows_core::{BOOL, HRESULT, PCSTR, PCWSTR, PWSTR};
 
-/// Argv flag that makes the Zed CLI act as the PSEC launcher.
+/// Argv flag that makes the One IDE CLI act as the PSEC launcher.
 pub(crate) const LAUNCHER_FLAG: &str = "--windows-sandbox-launcher";
 
 /// Vtable offset of the spec's `fs_read_write` field, which the launcher also
@@ -259,7 +259,12 @@ pub(crate) fn wrap_invocation(
     let launcher = launcher_path()?;
     let launcher = launcher
         .to_str()
-        .ok_or_else(|| anyhow!("Zed CLI path is not valid UTF-8: {}", launcher.display()))?
+        .ok_or_else(|| {
+            anyhow!(
+                "One IDE CLI path is not valid UTF-8: {}",
+                launcher.display()
+            )
+        })?
         .to_string();
     let mut launcher_args = Vec::with_capacity(args.len() + 4);
     launcher_args.push(LAUNCHER_FLAG.to_string());
@@ -272,7 +277,7 @@ pub(crate) fn wrap_invocation(
 /// The launcher an embedding application named with [`set_launcher_path`].
 static LAUNCHER_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-/// Use `path` as the launcher instead of the Zed CLI, for an application that
+/// Use `path` as the launcher instead of the One IDE CLI, for an application that
 /// embeds this crate and ships its own console program. That program must call
 /// [`run_launcher_if_invoked`] first thing in `main`. Only the first call has
 /// any effect.
@@ -288,7 +293,7 @@ fn launcher_path() -> Result<PathBuf> {
     // in the CLI executable.
     let launcher = util::get_zed_cli_path()
         .context("in a development build, run `cargo build -p cli`")
-        .context("could not find the Zed CLI, which starts sandboxed commands")?;
+        .context("could not find the One IDE CLI, which starts sandboxed commands")?;
     Ok(dunce::simplified(&launcher).to_path_buf())
 }
 

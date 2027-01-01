@@ -138,8 +138,6 @@ fn suggest_for_buffer(
                         .into_any_element()
                 })
                 .with_title(suggestion.title)
-                .more_info_message("Learn more")
-                .more_info_url(suggestion.docs_url)
                 .primary_message(suggestion.install_message)
                 .secondary_message("Don't show again")
             });
@@ -164,11 +162,11 @@ fn suggest_for_buffer(
             show_suggestion(workspace, &extension_id, cx, |cx| {
                 MessageNotification::new(
                     format!(
-                        "Do you want to install the recommended '{extension_id}' extension for '{file_name_or_extension}' files?"
+                        "Do you want to install the recommended '{extension_id}' plugin for '{file_name_or_extension}' files?"
                     ),
                     cx,
                 )
-                .primary_message("Yes, install extension")
+                .primary_message("Yes, install plugin")
                 .secondary_message("No, don't install it")
             });
         }

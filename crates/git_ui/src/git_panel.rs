@@ -31,7 +31,6 @@ use agent_settings::{AgentSettings, UserAgentsMd};
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
 use branch_mode::{BranchBase, ChangesMode};
-use client::zed_urls;
 use collections::{BTreeMap, HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorElement, EditorMode, MultiBuffer, MultiBufferOffset, SizingBehavior};
@@ -11333,36 +11332,21 @@ impl Render for GenerateCommitMessageConfigurationTooltip {
         };
         ui::tooltip_container(cx, move |container, _cx| {
             container.gap_1p5().child(Label::new(description)).child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("configure-commit-message-provider", "Configure Provider")
-                            .style(ButtonStyle::Filled)
-                            .label_size(LabelSize::Small)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::OpenSettingsAt {
-                                        path: "llm_providers".to_string(),
-                                        target: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }),
-                    )
-                    .child(
-                        Button::new("llm-provider-docs", "See Docs")
-                            .style(ButtonStyle::OutlinedGhost)
-                            .end_icon(
-                                Icon::new(IconName::ArrowUpRight)
-                                    .color(Color::Muted)
-                                    .size(IconSize::Small),
-                            )
-                            .label_size(LabelSize::Small)
-                            .on_click(move |_, _, cx| {
-                                cx.open_url(&zed_urls::llm_provider_docs(cx))
-                            }),
-                    ),
+                h_flex().gap_1().child(
+                    Button::new("configure-commit-message-provider", "Configure Provider")
+                        .style(ButtonStyle::Filled)
+                        .label_size(LabelSize::Small)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                zed_actions::OpenSettingsAt {
+                                    path: "llm_providers".to_string(),
+                                    target: None,
+                                }
+                                .boxed_clone(),
+                                cx,
+                            );
+                        }),
+                ),
             )
         })
     }

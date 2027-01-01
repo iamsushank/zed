@@ -369,7 +369,7 @@ impl ExtensionCard {
                             move |_, cx| {
                                 Tooltip::simple(
                                     format!(
-                                        "v{version} is not compatible with this version of Zed."
+                                        "v{version} is not compatible with this version of One IDE."
                                     ),
                                     cx,
                                 )
@@ -464,8 +464,8 @@ impl Component for ExtensionCard {
                     name: name.to_owned(),
                     version: version.into(),
                     description: Some(description.to_owned()),
-                    authors: vec!["Zed Industries".to_owned()],
-                    repository: "https://github.com/zed-industries/zed".to_owned(),
+                    authors: vec!["One IDE".to_owned()],
+                    repository: "https://github.com/example/extension".to_owned(),
                     schema_version: Some(1),
                     wasm_api_version: None,
                     provides: BTreeSet::from_iter(provides),
@@ -482,9 +482,9 @@ impl Component for ExtensionCard {
                 name: "Local Theme".to_owned(),
                 version: "0.1.0".into(),
                 schema_version: SchemaVersion::ZERO,
-                description: Some("A locally installed extension under development.".to_owned()),
-                repository: Some("https://github.com/zed-industries/zed".to_owned()),
-                authors: vec!["Extension Developer".to_owned()],
+                description: Some("A locally installed plugin under development.".to_owned()),
+                repository: Some("https://github.com/example/extension".to_owned()),
+                authors: vec!["Plugin Developer".to_owned()],
                 lib: Default::default(),
                 themes: Vec::new(),
                 icon_themes: Vec::new(),
@@ -558,7 +558,7 @@ impl Component for ExtensionCard {
                 .into_any_element(),
             ),
             single_example(
-                "Development Extension",
+                "Development Plugin",
                 ExtensionCard::manifest(
                     dev_extension(),
                     ExtensionStatus::Installed("0.1.0".into()),
@@ -567,13 +567,13 @@ impl Component for ExtensionCard {
                 .into_any_element(),
             ),
             single_example(
-                "Overridden by Development Extension",
+                "Overridden by Development Plugin",
                 ExtensionCard::remote(
                     &remote_extension(
                         "preview-overridden-theme",
                         "Local Theme",
                         "1.3.0",
-                        "The published version of a locally developed extension.",
+                        "The published version of a locally developed plugin.",
                         36_512,
                         [ExtensionProvides::Themes],
                     ),
@@ -719,7 +719,7 @@ impl RenderOnce for ExtensionCard {
                                             .icon_size(IconSize::Small)
                                             .tooltip(move |_, cx| {
                                                 Tooltip::with_meta(
-                                                    "Visit Extension Repository",
+                                                    "Visit Plugin Repository",
                                                     None,
                                                     repository_url_for_tooltip.clone(),
                                                     cx,
@@ -768,7 +768,7 @@ impl RenderOnce for ExtensionCard {
                             .size_full()
                             .justify_center()
                             .bg(cx.theme().colors().elevated_surface_background.alpha(0.8))
-                            .child(Label::new("Overridden by dev extension.")),
+                            .child(Label::new("Overridden by dev plugin.")),
                     )
                 }),
         )

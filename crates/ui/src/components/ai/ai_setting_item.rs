@@ -60,7 +60,7 @@ impl AiSettingItemSource {
 
     fn tooltip_text(&self, label: &str) -> String {
         match self {
-            Self::Extension => format!("{label} was installed from an extension."),
+            Self::Extension => format!("{label} was installed from a plugin."),
             Self::AcpRegistry => format!("{label} was installed from the ACP registry."),
             Self::Custom => format!("{label} was configured manually."),
         }
