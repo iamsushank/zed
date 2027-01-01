@@ -2009,7 +2009,10 @@
       "**/*.crt",
       "**/.dev.vars",
       "**/secrets.yml",
-      "**/.zed/settings.json", // zed project settings
+      "**/.oneide/settings.json", // project settings
+      "**/.zed/settings.json",
+      "/**/oneide/settings.json", // user settings
+      "/**/oneide/keymap.json",
       "/**/zed/settings.json", // zed user settings
       "/**/zed/keymap.json",
     ],
@@ -2405,6 +2408,7 @@
   //
   "file_types": {
     "JSONC": [
+      "**/.oneide/*.json",
       "**/.zed/*.json",
       "**/.vscode/**/*.json",
       "**/{zed,Zed}/{settings,keymap,tasks,debug}.json",

@@ -4,34 +4,35 @@ use anyhow::{Context as _, Result};
 use collections::HashMap;
 use fs::Fs;
 use gpui::App;
-use project::{Inventory, Project, TaskSourceKind};
+use project::{Inventory, Project, TaskSourceKind, project_settings::project_file_in_use};
 use serde_json::json;
 use settings_json::{
     append_top_level_array_value_in_json_text, infer_json_indent_size, parse_json_with_comments,
     replace_top_level_array_value_in_json_text, to_pretty_json,
 };
 use task::TaskTemplate;
+use util::rel_path::RelPath;
 
 use crate::model::{ConfigurationScope, RunConfiguration};
 
-/// Resolves the path of `.zed/tasks.json` inside the first visible directory worktree.
+/// Resolves the path of the project's `tasks.json` inside the first visible directory worktree.
 pub fn project_tasks_file_path(project: &Project, cx: &App) -> Option<PathBuf> {
-    let worktree = project.visible_worktrees(cx).find(|worktree| {
-        let worktree = worktree.read(cx);
-        worktree.root_entry().is_some_and(|entry| entry.is_dir())
-    })?;
-    let root = worktree.read(cx).abs_path();
-    Some(root.join(paths::local_tasks_file_relative_path().as_std_path()))
+    project_file_path(project, paths::local_tasks_file_relative_paths(), cx)
 }
 
-/// Resolves the path of `.zed/debug.json` inside the first visible directory worktree.
+/// Resolves the path of the project's `debug.json` inside the first visible directory worktree.
 pub fn project_debug_file_path(project: &Project, cx: &App) -> Option<PathBuf> {
+    project_file_path(project, paths::local_debug_file_relative_paths(), cx)
+}
+
+fn project_file_path(project: &Project, candidates: [&RelPath; 2], cx: &App) -> Option<PathBuf> {
     let worktree = project.visible_worktrees(cx).find(|worktree| {
         let worktree = worktree.read(cx);
         worktree.root_entry().is_some_and(|entry| entry.is_dir())
     })?;
-    let root = worktree.read(cx).abs_path();
-    Some(root.join(paths::local_debug_file_relative_path().as_std_path()))
+    let worktree = worktree.read(cx);
+    let path = project_file_in_use(worktree, RelPath::empty(), candidates);
+    Some(worktree.abs_path().join(path.as_std_path()))
 }
 
 /// Returns the root directory of the first visible directory worktree.
@@ -113,7 +114,7 @@ pub fn load_from_inventory(
 }
 
 /// Persists changes between `original` and `updated` configurations back to the
-/// appropriate project (`.zed/tasks.json`) or global (`paths::tasks_file()`) files
+/// appropriate project (`tasks.json`) or global (`paths::tasks_file()`) files
 /// through `fs`, preserving JSONC comments and untouched entries.
 pub async fn save_configurations(
     fs: &dyn Fs,
@@ -130,7 +131,7 @@ pub async fn save_configurations(
                 }
                 project_tasks_path
                     .map(Path::to_path_buf)
-                    .context("No project directory is open to store .zed/tasks.json")
+                    .context("No project directory is open to store .oneide/tasks.json")
             }
             ConfigurationScope::Global => {
                 if let Some(path) = &config.source_path {
@@ -176,7 +177,7 @@ pub async fn save_configurations(
             ConfigurationScope::Project => project_tasks_path
                 .map(Path::to_path_buf)
                 .or_else(|| config.source_path.clone())
-                .context("No project directory is open to store .zed/tasks.json")?,
+                .context("No project directory is open to store .oneide/tasks.json")?,
             ConfigurationScope::Global => global_tasks_path.to_path_buf(),
         };
         updated_by_file

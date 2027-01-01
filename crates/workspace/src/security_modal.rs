@@ -190,7 +190,7 @@ impl Render for SecurityModal {
                             )
                             .child(
                                 Label::new(
-                                    "Review .zed/settings.json and .devcontainer for any plugins or commands configured by this project.",
+                                    "Review .oneide/settings.json, .zed/settings.json and .devcontainer for any plugins or commands configured by this project.",
                                 )
                                 .color(Color::Muted),
                             ),

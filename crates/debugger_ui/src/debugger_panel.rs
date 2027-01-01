@@ -27,7 +27,7 @@ use itertools::Itertools as _;
 use language::Buffer;
 use project::debugger::session::{Session, SessionQuirks, SessionState, SessionStateEvent};
 use project::{DebugScenarioContext, Fs, ProjectPath, TaskSourceKind, WorktreeId};
-use project::{Project, debugger::session::ThreadStatus};
+use project::{Project, debugger::session::ThreadStatus, project_settings::project_file_in_use};
 use rpc::proto::{self};
 use settings::Settings;
 use std::sync::Arc;
@@ -1529,9 +1529,20 @@ impl DebugPanel {
         let project = self.project.clone();
         self.workspace
             .update(cx, |workspace, cx| {
-                let Some(mut path) = workspace.absolute_path_of_worktree(worktree_id, cx) else {
+                let Some(worktree) = workspace
+                    .project()
+                    .read(cx)
+                    .worktree_for_id(worktree_id, cx)
+                else {
                     return Task::ready(Err(anyhow!("Couldn't get worktree path")));
                 };
+                let worktree = worktree.read(cx);
+                let debug_file = project_file_in_use(
+                    worktree,
+                    RelPath::empty(),
+                    paths::local_debug_file_relative_paths(),
+                );
+                let path = worktree.abs_path().join(debug_file.as_std_path());
 
                 let serialized_scenario = serde_json::to_value(scenario);
 
@@ -1540,13 +1551,11 @@ impl DebugPanel {
                     let fs =
                         workspace.read_with(cx, |workspace, _| workspace.app_state().fs.clone())?;
 
-                    path.push(paths::local_settings_folder_name());
-                    if !fs.is_dir(path.as_path()).await {
-                        fs.create_dir(path.as_path()).await?;
+                    if let Some(folder) = path.parent()
+                        && !fs.is_dir(folder).await
+                    {
+                        fs.create_dir(folder).await?;
                     }
-                    path.pop();
-
-                    path.push(paths::local_debug_file_relative_path().as_std_path());
                     let path = path.as_path();
 
                     if !fs.is_file(path).await {
@@ -1564,9 +1573,7 @@ impl DebugPanel {
                             .project()
                             .read(cx)
                             .project_path_for_absolute_path(path, cx)
-                            .context(
-                                "Couldn't get project path for .zed/debug.json in active worktree",
-                            )
+                            .context("Couldn't get project path for debug.json in active worktree")
                     })??;
 
                     let editor = this

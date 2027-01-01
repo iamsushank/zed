@@ -1430,6 +1430,243 @@ async fn test_fifo_settings_file_does_not_block_other_settings_files(
     );
 }
 
+/// The tab size of each directory with settings, and the labels of all tasks and debug scenarios
+/// that come from the project's files.
+fn project_folder_contents(
+    project: &Entity<Project>,
+    cx: &mut gpui::TestAppContext,
+) -> (Vec<(String, u32)>, Vec<String>, Vec<String>) {
+    project.read_with(cx, |project, cx| {
+        let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+        let tab_sizes = cx
+            .global::<SettingsStore>()
+            .local_settings(worktree_id)
+            .filter_map(|(directory, content)| {
+                Some((
+                    directory.as_unix_str().to_owned(),
+                    content.all_languages.defaults.tab_size?.get(),
+                ))
+            })
+            .collect();
+        let inventory = project
+            .task_store()
+            .read(cx)
+            .task_inventory()
+            .unwrap()
+            .read(cx);
+        let mut tasks = inventory
+            .file_based_templates(Some(worktree_id))
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, TaskSourceKind::Worktree { .. }))
+            .map(|(_, task)| task.label)
+            .collect::<Vec<_>>();
+        tasks.sort();
+        let mut scenarios = inventory
+            .file_based_debug_scenarios(Some(worktree_id))
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, TaskSourceKind::Worktree { .. }))
+            .map(|(_, scenario)| scenario.label.to_string())
+            .collect::<Vec<_>>();
+        scenarios.sort();
+        (tab_sizes, tasks, scenarios)
+    })
+}
+
+fn project_folder_files(tab_size: u32, label: &str) -> serde_json::Value {
+    json!({
+        "settings.json": format!(r#"{{ "tab_size": {tab_size} }}"#),
+        "tasks.json": format!(r#"[{{ "label": "{label} task", "command": "echo" }}]"#),
+        "debug.json": format!(
+            r#"[{{ "label": "{label} debug", "adapter": "Debugpy", "request": "launch" }}]"#
+        ),
+    })
+}
+
+#[gpui::test]
+async fn test_oneide_and_zed_project_folders(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    TaskStore::init(None);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            ".git": {},
+            ".gitignore": "only_new/.oneide\n",
+            "only_old": { ".zed": project_folder_files(2, "only old") },
+            "only_new": { ".oneide": project_folder_files(3, "only new") },
+            "both": {
+                ".zed": project_folder_files(4, "shadowed"),
+                ".oneide": project_folder_files(5, "preferred"),
+            },
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    cx.run_until_parked();
+
+    let strings = |strings: &[&str]| {
+        strings
+            .iter()
+            .map(|string| string.to_string())
+            .collect::<Vec<_>>()
+    };
+    let tab_sizes = |both: u32| {
+        vec![
+            ("both".to_string(), both),
+            ("only_new".to_string(), 3),
+            ("only_old".to_string(), 2),
+        ]
+    };
+
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            tab_sizes(5),
+            strings(&["only new task", "only old task", "preferred task"]),
+            strings(&["only new debug", "only old debug", "preferred debug"]),
+        )
+    );
+
+    // A change in a file that another one replaces has no effect.
+    fs.save(
+        path!("/dir/both/.zed/settings.json").as_ref(),
+        &r#"{ "tab_size": 6 }"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    fs.save(
+        path!("/dir/both/.zed/tasks.json").as_ref(),
+        &r#"[{ "label": "changed task", "command": "echo" }]"#.into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            tab_sizes(5),
+            strings(&["only new task", "only old task", "preferred task"]),
+            strings(&["only new debug", "only old debug", "preferred debug"]),
+        )
+    );
+
+    // Without the file in `.oneide`, the one of the same kind in `.zed` is read.
+    for file in ["settings.json", "tasks.json"] {
+        fs.remove_file(
+            &Path::new(path!("/dir/both/.oneide")).join(file),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            tab_sizes(6),
+            strings(&["changed task", "only new task", "only old task"]),
+            strings(&["only new debug", "only old debug", "preferred debug"]),
+        )
+    );
+
+    // A new file in `.oneide` takes over again.
+    fs.insert_file(
+        path!("/dir/both/.oneide/settings.json"),
+        br#"{ "tab_size": 7 }"#.to_vec(),
+    )
+    .await;
+    fs.create_dir(path!("/dir/only_old/.oneide").as_ref())
+        .await
+        .unwrap();
+    fs.insert_file(
+        path!("/dir/only_old/.oneide/tasks.json"),
+        br#"[{ "label": "moved task", "command": "echo" }]"#.to_vec(),
+    )
+    .await;
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            tab_sizes(7),
+            strings(&["changed task", "moved task", "only new task"]),
+            strings(&["only new debug", "only old debug", "preferred debug"]),
+        )
+    );
+
+    // Removing the whole `.oneide` folder brings back everything of `.zed`.
+    fs.remove_dir(
+        path!("/dir/both/.oneide").as_ref(),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            tab_sizes(6),
+            strings(&["changed task", "moved task", "only new task"]),
+            strings(&["only new debug", "only old debug", "shadowed debug"]),
+        )
+    );
+}
+
+#[gpui::test]
+async fn test_both_project_folders_require_trust(cx: &mut gpui::TestAppContext) {
+    use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};
+
+    init_test(cx);
+    TaskStore::init(None);
+    cx.update(|cx| trusted_worktrees::init(DbTrustedPaths::default(), cx));
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            ".zed": project_folder_files(4, "shadowed"),
+            ".oneide": project_folder_files(5, "preferred"),
+            "nested": { ".oneide": project_folder_files(3, "nested") },
+        }),
+    )
+    .await;
+
+    let project = Project::test_with_worktree_trust(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (Vec::new(), Vec::new(), Vec::new())
+    );
+
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_id = worktree_store.read_with(cx, |store, cx| {
+        store.worktrees().next().unwrap().read(cx).id()
+    });
+    let trusted_worktrees = cx.update(|cx| TrustedWorktrees::try_get_global(cx).unwrap());
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::Worktree(worktree_id)]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        project_folder_contents(&project, cx),
+        (
+            vec![(String::new(), 5), ("nested".to_string(), 3)],
+            vec!["nested task".to_string(), "preferred task".to_string()],
+            vec!["nested debug".to_string(), "preferred debug".to_string()],
+        )
+    );
+}
+
 #[gpui::test]
 async fn test_project_tasks_and_debug_scenarios_require_trust(cx: &mut gpui::TestAppContext) {
     use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};

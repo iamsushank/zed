@@ -436,7 +436,6 @@ mod tests {
                     diff: String::new(),
                     old_range: 5..8,
                     new_range: 5..8,
-                    in_open_source_repo: false,
                     predicted: false,
                 }),
                 old_snapshot,

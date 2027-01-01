@@ -12,7 +12,6 @@ use agent::{
 };
 use agent_skills::SkillIndex;
 use client::{Client, UserStore};
-use clock::FakeSystemClock;
 use collections::{HashMap, HashSet};
 use language_model::{LanguageModelRegistry, LanguageModelToolResultContent};
 use languages::rust_lang;
@@ -1517,6 +1516,90 @@ async fn test_remote_local_settings_survive_new_worktree(
         0
     );
     assert_eq!(buffer_settings(cx), (2, true, 42));
+}
+
+#[gpui::test]
+async fn test_remote_oneide_and_zed_project_folders(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(
+        path!("/code"),
+        json!({
+            "project1": {
+                ".oneide": {
+                    "settings.json": r#"{"preferred_line_length": 50}"#
+                },
+                ".zed": {
+                    "settings.json": r#"{"preferred_line_length": 42}"#,
+                    "tasks.json": r#"[{"label": "old task", "command": "echo"}]"#
+                },
+                "src": {
+                    "lib.rs": "fn one() {}"
+                }
+            },
+        }),
+    )
+    .await;
+
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("src/lib.rs")), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    let line_length_and_tasks = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let tasks = project
+                .read(cx)
+                .task_store()
+                .read(cx)
+                .task_inventory()
+                .unwrap()
+                .read(cx)
+                .file_based_templates(Some(worktree_id))
+                .into_iter()
+                .filter(|(kind, _)| matches!(kind, project::TaskSourceKind::Worktree { .. }))
+                .map(|(_, task)| task.label)
+                .collect::<Vec<_>>();
+            (
+                LanguageSettings::for_buffer(buffer.read(cx), cx).preferred_line_length,
+                tasks,
+            )
+        })
+    };
+    assert_eq!(
+        line_length_and_tasks(cx),
+        (50, vec!["old task".to_string()])
+    );
+
+    fs.insert_file(
+        path!("/code/project1/.oneide/tasks.json"),
+        br#"[{"label": "new task", "command": "echo"}]"#.to_vec(),
+    )
+    .await;
+    fs.remove_file(
+        path!("/code/project1/.oneide/settings.json").as_ref(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        line_length_and_tasks(cx),
+        (42, vec!["new task".to_string()])
+    );
 }
 
 #[gpui::test]
@@ -8314,13 +8397,7 @@ fn build_project(ssh: Entity<RemoteClient>, cx: &mut TestAppContext) -> Entity<P
         }
     });
 
-    let client = cx.update(|cx| {
-        Client::new(
-            Arc::new(FakeSystemClock::new()),
-            FakeHttpClient::with_404_response(),
-            cx,
-        )
-    });
+    let client = cx.update(|cx| Client::new(FakeHttpClient::with_404_response(), cx));
 
     let node = cx.new(|_| managed_resources::ManagedResourceStore::default());
     let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));

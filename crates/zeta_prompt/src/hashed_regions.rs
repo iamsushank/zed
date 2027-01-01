@@ -354,7 +354,6 @@ pub fn ensure_cursor_file_excerpt(input: &mut Zeta2PromptInput) -> bool {
     };
 
     let cursor_path = input.cursor_path.clone();
-    let in_open_source_repo = input.in_open_source_repo;
     let related_files = input.related_files.get_or_insert_with(Vec::new);
     if let Some(file) = related_files
         .iter_mut()
@@ -369,7 +368,6 @@ pub fn ensure_cursor_file_excerpt(input: &mut Zeta2PromptInput) -> bool {
                 path: cursor_path,
                 max_row: end_row,
                 excerpts: vec![synthesized],
-                in_open_source_repo,
             },
         );
     }
@@ -1002,7 +1000,6 @@ mod tests {
                                     excerpt
                                 })
                                 .collect(),
-                            in_open_source_repo: false,
                         }
                     })
                     .collect(),
@@ -1010,9 +1007,6 @@ mod tests {
             active_buffer_diagnostics: Vec::new(),
             excerpt_ranges: crate::ExcerptRanges::default(),
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         }
     }
 

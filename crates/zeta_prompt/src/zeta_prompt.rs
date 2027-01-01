@@ -70,12 +70,6 @@ pub struct Zeta2PromptInput {
     /// instead of `excerpt_ranges`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syntax_ranges: Option<Vec<Range<usize>>>,
-    #[serde(default)]
-    pub in_open_source_repo: bool,
-    #[serde(default)]
-    pub can_collect_data: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -94,12 +88,6 @@ pub struct Zeta3PromptInput {
     pub syntax_ranges: Vec<Range<usize>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_buffer_diagnostics: Vec<ActiveBufferDiagnostic>,
-    #[serde(default)]
-    pub in_open_source_repo: bool,
-    #[serde(default)]
-    pub can_collect_data: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo_url: Option<String>,
 }
 
 #[derive(
@@ -213,19 +201,7 @@ pub enum Event {
         #[serde(default = "empty_range")]
         new_range: Range<usize>,
         predicted: bool,
-        in_open_source_repo: bool,
     },
-}
-
-impl Event {
-    pub fn in_open_source_repo(&self) -> bool {
-        match self {
-            Event::BufferChange {
-                in_open_source_repo,
-                ..
-            } => *in_open_source_repo,
-        }
-    }
 }
 
 pub fn write_event(prompt: &mut String, event: &Event) {
@@ -270,8 +246,6 @@ pub struct RelatedFile {
     pub path: Arc<Path>,
     pub max_row: u32,
     pub excerpts: Vec<RelatedExcerpt>,
-    #[serde(default)]
-    pub in_open_source_repo: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
@@ -5550,9 +5524,6 @@ mod tests {
                 ..Default::default()
             },
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         }
     }
 
@@ -5580,9 +5551,6 @@ mod tests {
                 ..Default::default()
             },
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         }
     }
 
@@ -5594,7 +5562,6 @@ mod tests {
             old_range: 0..diff.len(),
             new_range: 0..diff.len(),
             predicted: false,
-            in_open_source_repo: false,
         }
     }
 
@@ -5608,7 +5575,6 @@ mod tests {
                 order: 0,
                 context_source: ContextSource::Lsp,
             }],
-            in_open_source_repo: false,
         }
     }
 
@@ -5720,7 +5686,6 @@ mod tests {
             vec![RelatedFile {
                 path: Path::new("big.rs").into(),
                 max_row: 30,
-                in_open_source_repo: false,
                 excerpts: vec![
                     RelatedExcerpt {
                         row_range: 0..10,
@@ -5793,7 +5758,6 @@ mod tests {
             vec![RelatedFile {
                 path: Path::new("big.rs").into(),
                 max_row: 30,
-                in_open_source_repo: false,
                 excerpts: vec![
                     RelatedExcerpt {
                         row_range: 0..10,
@@ -5842,7 +5806,6 @@ mod tests {
                 RelatedFile {
                     path: Path::new("file_a.rs").into(),
                     max_row: 10,
-                    in_open_source_repo: false,
                     excerpts: vec![RelatedExcerpt {
                         row_range: 0..10,
                         text: "low priority content\n".into(),
@@ -5853,7 +5816,6 @@ mod tests {
                 RelatedFile {
                     path: Path::new("file_b.rs").into(),
                     max_row: 10,
-                    in_open_source_repo: false,
                     excerpts: vec![RelatedExcerpt {
                         row_range: 0..10,
                         text: "high priority content\n".into(),
@@ -5917,7 +5879,6 @@ mod tests {
             vec![RelatedFile {
                 path: Path::new("mod.rs").into(),
                 max_row: 30,
-                in_open_source_repo: false,
                 excerpts: vec![
                     RelatedExcerpt {
                         row_range: 0..5,
@@ -6304,7 +6265,6 @@ mod tests {
                         order: 0,
                         context_source: ContextSource::CurrentFile,
                     }],
-                    in_open_source_repo: false,
                 },
                 RelatedFile {
                     path: Path::new("helper.rs").into(),
@@ -6315,7 +6275,6 @@ mod tests {
                         order: 1,
                         context_source: ContextSource::EditHistory,
                     }],
-                    in_open_source_repo: false,
                 },
                 RelatedFile {
                     path: Path::new("readonly.rs").into(),
@@ -6326,15 +6285,11 @@ mod tests {
                         order: 2,
                         context_source: ContextSource::Lsp,
                     }],
-                    in_open_source_repo: false,
                 },
             ]),
             active_buffer_diagnostics: vec![],
             excerpt_ranges: ExcerptRanges::default(),
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
 
         let prompt = format_zeta_prompt(&input, ZetaFormat::V0615HashRegions).unwrap();
@@ -6378,7 +6333,6 @@ mod tests {
                         order: 0,
                         context_source: ContextSource::CurrentFile,
                     }],
-                    in_open_source_repo: false,
                 },
                 RelatedFile {
                     path: Path::new("helper.rs").into(),
@@ -6389,15 +6343,11 @@ mod tests {
                         order: 1,
                         context_source: ContextSource::EditHistory,
                     }],
-                    in_open_source_repo: false,
                 },
             ]),
             active_buffer_diagnostics: vec![],
             excerpt_ranges: ExcerptRanges::default(),
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
         let marker_table = hashed_regions::build_marker_table(&input);
         let helper_markers = &marker_table[1].markers;
@@ -6438,7 +6388,6 @@ mod tests {
                         order: 0,
                         context_source: ContextSource::CurrentFile,
                     }],
-                    in_open_source_repo: false,
                 },
                 RelatedFile {
                     path: Path::new("helper.rs").into(),
@@ -6449,15 +6398,11 @@ mod tests {
                         order: 1,
                         context_source: ContextSource::EditHistory,
                     }],
-                    in_open_source_repo: false,
                 },
             ]),
             active_buffer_diagnostics: vec![],
             excerpt_ranges: ExcerptRanges::default(),
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
         let patch = indoc! {"
             --- a/helper.rs
@@ -6522,15 +6467,11 @@ mod tests {
                         order: 0,
                         context_source: ContextSource::CurrentFile,
                     }],
-                    in_open_source_repo: false,
                 },
                 related_file,
             ],
             syntax_ranges,
             active_buffer_diagnostics: vec![],
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
 
         assert_eq!(
@@ -6560,13 +6501,9 @@ mod tests {
                     order: 0,
                     context_source: ContextSource::CurrentFile,
                 }],
-                in_open_source_repo: false,
             }],
             syntax_ranges: vec![0..excerpt.len()],
             active_buffer_diagnostics: vec![],
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
         let output = multi_region::encode_from_old_and_new_v0318(
             excerpt,
@@ -6668,7 +6605,6 @@ mod tests {
                 RelatedFile {
                     path: Path::new("low_prio.rs").into(),
                     max_row: 5,
-                    in_open_source_repo: false,
                     excerpts: vec![RelatedExcerpt {
                         row_range: 0..5,
                         text: "low prio\n".into(),
@@ -6679,7 +6615,6 @@ mod tests {
                 RelatedFile {
                     path: Path::new("high_prio.rs").into(),
                     max_row: 5,
-                    in_open_source_repo: false,
                     excerpts: vec![RelatedExcerpt {
                         row_range: 0..5,
                         text: "high prio\n".into(),
@@ -6745,9 +6680,6 @@ mod tests {
                 ..Default::default()
             },
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
 
         let prompt = zeta1::format_zeta1_from_input(&input, 15..41, 0..excerpt.len());
@@ -6809,9 +6741,6 @@ mod tests {
                 ..Default::default()
             },
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
 
         let prompt = zeta1::format_zeta1_from_input(&input, 0..28, 0..28);
@@ -6868,9 +6797,6 @@ mod tests {
                 ..Default::default()
             },
             syntax_ranges: None,
-            in_open_source_repo: false,
-            can_collect_data: false,
-            repo_url: None,
         };
 
         let prompt = zeta1::format_zeta1_from_input(&input, editable_range, context_range);

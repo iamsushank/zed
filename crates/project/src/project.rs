@@ -2154,13 +2154,10 @@ impl Project {
         root_paths: impl IntoIterator<Item = &Path>,
         cx: &mut AsyncApp,
     ) -> Entity<Project> {
-        use clock::FakeSystemClock;
-
         let fs = RealFs::new(None, cx.background_executor().clone());
         let languages = LanguageRegistry::test(cx.background_executor().clone());
-        let clock = Arc::new(FakeSystemClock::new());
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let client = cx.update(|cx| client::Client::new(clock, http_client.clone(), cx));
+        let client = cx.update(|cx| client::Client::new(http_client.clone(), cx));
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let project = cx.update(|cx| {
             Project::local(
@@ -2215,12 +2212,9 @@ impl Project {
         init_worktree_trust: bool,
         cx: &mut gpui::TestAppContext,
     ) -> Entity<Project> {
-        use clock::FakeSystemClock;
-
         let languages = LanguageRegistry::test(cx.executor());
-        let clock = Arc::new(FakeSystemClock::new());
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let client = cx.update(|cx| client::Client::new(clock, http_client.clone(), cx));
+        let client = cx.update(|cx| client::Client::new(http_client.clone(), cx));
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
         let project = cx.update(|cx| {
             Project::local(
@@ -4029,13 +4023,13 @@ impl Project {
                 Err(InvalidSettingsError::LocalSettings { message, path }) => {
                     let message = format!("Failed to set local settings in {path:?}:\n{message}");
                     cx.emit(Event::Toast {
-                        notification_id: format!("local-settings-{path:?}").into(),
+                        notification_id: local_settings_notification_id(path.as_std_path()),
                         link: None,
                         message,
                     });
                 }
                 Ok(path) => cx.emit(Event::HideToast {
-                    notification_id: format!("local-settings-{path:?}").into(),
+                    notification_id: local_settings_notification_id(path),
                 }),
                 Err(_) => {}
             },
@@ -7383,6 +7377,12 @@ impl Completion {
         }
         None
     }
+}
+
+/// One notification for each directory, whether the settings in it come from `.oneide` or `.zed`.
+fn local_settings_notification_id(settings_file: &Path) -> SharedString {
+    let directory = settings_file.parent().and_then(Path::parent);
+    format!("local-settings-{directory:?}").into()
 }
 
 fn proto_to_prompt(level: proto::language_server_prompt_request::Level) -> gpui::PromptLevel {

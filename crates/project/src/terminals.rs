@@ -1045,8 +1045,8 @@ mod tests {
                 args: vec![String::from("-l")],
                 env: [
                     ("ZED_ENV_TEST", "zed-terminal-canary"),
-                    ("ZED_TERM", "true"),
-                    ("TERM_PROGRAM", "zed"),
+                    ("ONEIDE_TERM", "true"),
+                    ("TERM_PROGRAM", "OneIDE"),
                     ("TERM", "xterm-256color"),
                     ("COLORTERM", "truecolor"),
                     ("TERM_PROGRAM_VERSION", "0.0.0"),
@@ -1492,11 +1492,7 @@ mod tests {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
-            let client = client::Client::new(
-                Arc::new(clock::FakeSystemClock::new()),
-                http_client::FakeHttpClient::with_404_response(),
-                cx,
-            );
+            let client = client::Client::new(http_client::FakeHttpClient::with_404_response(), cx);
             let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
             Project::remote(
                 remote_client,

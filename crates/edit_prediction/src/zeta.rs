@@ -395,9 +395,6 @@ fn zeta2_prompt_input(
         active_buffer_diagnostics,
         excerpt_ranges,
         syntax_ranges: Some(syntax_ranges),
-        in_open_source_repo: false,
-        can_collect_data: false,
-        repo_url: None,
     };
     (excerpt_offset_range, prompt_input)
 }
