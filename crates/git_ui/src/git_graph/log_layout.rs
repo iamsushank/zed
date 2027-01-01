@@ -1778,6 +1778,49 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn an_unmerged_branch_is_deleted_only_when_forced(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            git(root, &["checkout", "-q", "-b", "unmerged-for-the-toolbar"]);
+            git(root, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+            git(root, &["checkout", "-q", "main"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        let delete = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let operations = graph.read(cx).operations(cx).expect("a repository");
+                operations.delete_local_branch("unmerged-for-the-toolbar".into(), window, cx);
+            });
+        };
+        let exists = || {
+            !git(
+                &fixture.root,
+                &["branch", "--list", "unmerged-for-the-toolbar"],
+            )
+            .is_empty()
+        };
+
+        delete(cx);
+        wait_until("the question", cx, |cx| cx.has_pending_prompt()).await;
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(exists());
+
+        delete(cx);
+        wait_until("the question", cx, |cx| cx.has_pending_prompt()).await;
+        cx.simulate_prompt_answer("Force Delete");
+        wait_until("the branch to be gone", cx, |_| !exists()).await;
+        assert!(
+            git::console::lines()
+                .iter()
+                .any(|line| line.text.ends_with("unmerged-for-the-toolbar")
+                    && line.text.starts_with("git branch "))
+        );
+    }
+
+    #[gpui::test]
     async fn the_log_shows_labels_beside_the_message(cx: &mut TestAppContext) {
         let prepare = |root: &std::path::Path| {
             let commit = |message| {
