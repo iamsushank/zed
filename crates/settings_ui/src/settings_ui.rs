@@ -58,10 +58,7 @@ use crate::components::{
     SettingsInputField, SettingsSectionHeader, font_picker, highlighted_text, icon_theme_picker,
     match_ranges, render_ollama_model_picker, settings_px, text_field_a11y_state, theme_picker,
 };
-use crate::pages::{
-    CustomAgentForm, LlmProviderForm, McpServerForm, render_input_audio_device_dropdown,
-    render_output_audio_device_dropdown,
-};
+use crate::pages::{CustomAgentForm, LlmProviderForm, McpServerForm};
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -680,8 +677,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::SemanticTokens>(render_dropdown)
         .add_basic_renderer::<settings::DocumentFoldingRanges>(render_dropdown)
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
-        .add_basic_renderer::<settings::AudioInputDeviceName>(render_input_audio_device_dropdown)
-        .add_basic_renderer::<settings::AudioOutputDeviceName>(render_output_audio_device_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
         // please semicolon stay on next line
         ;
@@ -1228,7 +1223,6 @@ const SETTINGS_TREE: &[NavNode] = &[
             nav_page("Developer", "Developer"),
         ],
     ),
-    NavNode::Page(nav_page("Collaboration", "Collaboration")),
 ];
 
 /// The top-level entry a page sits under, and the name it is listed by.
@@ -6458,7 +6452,6 @@ pub mod test {
                     "Languages & Frameworks",
                     "Agents",
                     "Tools",
-                    "Collaboration",
                 ]
             );
             // Names other code opens pages by keep working alongside the new labels.

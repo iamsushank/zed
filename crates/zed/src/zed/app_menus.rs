@@ -1,4 +1,3 @@
-use collab_ui::collab_panel;
 use gpui::{App, Menu, MenuItem, OsAction};
 use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
@@ -42,7 +41,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Project Panel", project_panel::ToggleFocus),
         MenuItem::action("Structure", outline_panel::ToggleFocus),
-        MenuItem::action("Collab Panel", collab_panel::ToggleFocus),
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
     ];
@@ -341,10 +339,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::submenu(Menu::new("HTTP Client").items([
                     MenuItem::action("New HTTP Request", http_requests_ui::NewRequest),
                     MenuItem::action("Run Request at Caret", http_requests_ui::RunRequest),
-                    MenuItem::action(
-                        "Run All Requests in File",
-                        http_requests_ui::RunAllRequests,
-                    ),
+                    MenuItem::action("Run All Requests in File", http_requests_ui::RunAllRequests),
                     MenuItem::action("Stop Request", http_requests_ui::StopRequest),
                     MenuItem::separator(),
                     MenuItem::action("Convert to cURL and Copy", http_requests_ui::CopyAsCurl),

@@ -3612,6 +3612,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_removed_settings_are_ignored_without_an_error(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<AutoUpdateSetting>();
+
+        for removed_setting in [
+            r#""calls": { "mute_on_join": true, "share_on_join": true }"#,
+            r#""audio": { "experimental.output_audio_device": "speakers" }"#,
+            r#""collaboration_panel": { "button": false, "default_width": 300 }"#,
+            r#""show_call_status_icon": false"#,
+            r#""file_finder": { "include_channels": true }"#,
+        ] {
+            let result = store.set_user_settings(
+                &format!(r#"{{ {removed_setting}, "auto_update": false }}"#),
+                cx,
+            );
+            assert_eq!(
+                result.parse_status,
+                ParseStatus::Success,
+                "{removed_setting}"
+            );
+            assert_eq!(
+                store.get::<AutoUpdateSetting>(None),
+                &AutoUpdateSetting { auto_update: false }
+            );
+        }
+    }
+
+    #[gpui::test]
     fn test_project_json_schema_differs_from_user_schema(cx: &mut App) {
         SettingsStore::test(cx);
 
