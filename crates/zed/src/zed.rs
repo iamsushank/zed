@@ -21,9 +21,9 @@ use agent_ui::AgentDiffToolbar;
 use anyhow::Context as _;
 pub use app_menus::*;
 use assets::Assets;
+use system_specs::{CopySystemSpecsIntoClipboard, SystemSpecs};
 
 use breadcrumbs::Breadcrumbs;
-use client::zed_urls;
 use collections::VecDeque;
 use coverage::CoveragePanel;
 use database_ui::DatabasePanel;
@@ -118,13 +118,8 @@ use workspace::{
 use workspace::{CloseProject, CloseWindow, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
 use zed_actions::{
-    About, GetMerch, OpenAccountSettings, OpenBrowser, OpenDocs, OpenProjectTasks,
-    OpenServerSettings, OpenSettingsFile, OpenStatusPage, Quit,
+    About, OpenBrowser, OpenProjectTasks, OpenServerSettings, OpenSettingsFile, Quit,
 };
-
-const DOCS_URL: &str = "https://zed.dev/docs/";
-const STATUS_URL: &str = "https://status.zed.dev";
-const MERCH_URL: &str = "https://merch.zed.dev/";
 
 pub struct CrashHandler(pub Arc<crashes::Client>);
 
@@ -139,6 +134,8 @@ actions!(
         HideOthers,
         /// Minimizes the current window.
         Minimize,
+        /// Copies installed extensions to the clipboard for bug reports.
+        CopyInstalledExtensionsIntoClipboard,
         /// Opens the default settings file.
         OpenDefaultSettings,
         /// Opens project-specific settings file.
@@ -300,11 +297,6 @@ pub fn init(cx: &mut App) {
                 window,
                 cx,
             );
-        });
-    })
-    .on_action(|_: &OpenAccountSettings, cx| {
-        with_active_or_new_workspace(cx, |_, _, cx| {
-            cx.open_url(&zed_urls::account_url(cx));
         });
     })
     .on_action(|_: &OpenTasks, cx| {
@@ -694,7 +686,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             inotify_init returned {}
 
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux
+            This may be due to system-wide limits on inotify instances.
             "#},
             e
         );
@@ -702,15 +694,12 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             PromptLevel::Critical,
             "Could not start inotify",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/linux#could-not-start-inotify");
-                    cx.quit();
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -725,7 +714,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             ReadDirectoryChangesW initialization failed: {}
 
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows
+            This may occur on network filesystems and WSL paths.
             "#},
             e
         );
@@ -733,15 +722,12 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             PromptLevel::Critical,
             "Could not start ReadDirectoryChangesW",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/windows");
-                    cx.quit()
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -754,44 +740,32 @@ fn show_software_emulation_warning_if_needed(
     cx: &mut Context<Workspace>,
 ) {
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
-        let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
-            (
-                "DirectX",
-                "https://zed.dev/docs/windows",
-                "https://zed.dev/docs/windows",
-            )
+        let graphics_api = if cfg!(target_os = "windows") {
+            "DirectX"
         } else {
-            (
-                "Vulkan",
-                "https://zed.dev/docs/linux",
-                "https://zed.dev/docs/linux#zed-fails-to-open-windows",
-            )
+            "Vulkan"
         };
         let message = format!(
             db::indoc! {r#"
-            Zed uses {} for rendering and requires a compatible GPU.
+            One IDE uses {} for rendering and requires a compatible GPU.
 
             Currently you are using a software emulated GPU ({}) which
             will result in awful performance.
 
-            For troubleshooting see: {}
             Set ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.
             "#},
-            graphics_api, specs.device_name, docs_url
+            graphics_api, specs.device_name
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
             "Unsupported GPU",
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &["Skip", "Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
-                cx.update(|cx| {
-                    cx.open_url(open_url);
-                    cx.quit();
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -951,6 +925,35 @@ async fn initialize_agent_panel(
     anyhow::Ok(())
 }
 
+fn format_installed_extensions_for_clipboard(cx: &mut App) -> String {
+    let store = ExtensionStore::global(cx);
+    let store = store.read(cx);
+    let mut lines = Vec::with_capacity(store.extension_index.extensions.len());
+
+    for (extension_id, entry) in store.extension_index.extensions.iter() {
+        let line = format!(
+            "- {} ({}) v{}{}",
+            entry.manifest.name,
+            extension_id,
+            entry.manifest.version,
+            if entry.dev { " (dev)" } else { "" }
+        );
+        lines.push(line);
+    }
+
+    lines.sort();
+
+    if lines.is_empty() {
+        return "No extensions installed.".to_string();
+    }
+
+    format!(
+        "Installed extensions ({}):\n{}",
+        lines.len(),
+        lines.join("\n")
+    )
+}
+
 fn register_actions(
     app_state: Arc<AppState>,
     workspace: &mut Workspace,
@@ -958,9 +961,39 @@ fn register_actions(
     cx: &mut Context<Workspace>,
 ) {
     workspace
-        .register_action(|_, _: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
-        .register_action(|_, _: &OpenStatusPage, _, cx| cx.open_url(STATUS_URL))
-        .register_action(|_, _: &GetMerch, _, cx| cx.open_url(MERCH_URL))
+        .register_action(|_, _: &CopySystemSpecsIntoClipboard, window, cx| {
+            let os_name = client::telemetry::os_name(cx);
+            let specs = SystemSpecs::new(window, cx, os_name, client::telemetry::os_version());
+
+            cx.spawn_in(window, async move |_, cx| {
+                let specs = specs.await.to_string();
+
+                cx.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(specs.clone()))
+                })
+                .log_err();
+
+                cx.prompt(
+                    PromptLevel::Info,
+                    "Copied into clipboard",
+                    Some(&specs),
+                    &["OK"],
+                )
+                .await
+            })
+            .detach();
+        })
+        .register_action(|_, _: &CopyInstalledExtensionsIntoClipboard, window, cx| {
+            let clipboard_text = format_installed_extensions_for_clipboard(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text.clone()));
+            drop(window.prompt(
+                PromptLevel::Info,
+                "Copied into clipboard",
+                Some(&clipboard_text),
+                &["OK"],
+                cx,
+            ));
+        })
         .register_action(
             |workspace: &mut Workspace,
              _: &input_latency_ui::DumpInputLatencyHistogram,
