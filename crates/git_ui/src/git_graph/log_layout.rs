@@ -17,10 +17,115 @@ pub(super) const LANE_COLOR_COUNT: usize = 255;
 
 // Sizes of the reference design, which is drawn with 13px text, scaled with the UI font.
 const ROW_HEIGHT: Rems = spec_rems(26.);
-const AUTHOR_WIDTH: Rems = spec_rems(130.);
-const DATE_WIDTH: Rems = spec_rems(140.);
-const HASH_WIDTH: Rems = spec_rems(72.);
 const SUBJECT_MIN_WIDTH: Rems = rems(5.);
+
+// The widths and the shrinking of the reference design's columns, in its pixels.
+const COLUMN_MIN_WIDTH: f32 = 40.;
+const COLUMN_MAX_WIDTH: f32 = 800.;
+const SUBJECT_BASIS_WIDTH: f32 = 220.;
+const ROW_SPACING: f32 = 8.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LogColumn {
+    Author,
+    Date,
+    Hash,
+}
+
+impl LogColumn {
+    const ALL: [Self; 3] = [Self::Author, Self::Date, Self::Hash];
+
+    fn default_width(self) -> u16 {
+        match self {
+            Self::Author => 130,
+            Self::Date => 140,
+            Self::Hash => 72,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Author => 0,
+            Self::Date => 1,
+            Self::Hash => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColumnLayout {
+    /// The padding of the row, which is also the gap between its cells.
+    spacing: f32,
+    subject: f32,
+    /// Zero for a hidden column.
+    columns: [f32; 3],
+}
+
+/// The message keeps half of the row, up to `SUBJECT_BASIS_WIDTH`, and takes what the other
+/// columns leave. Those shrink together, in proportion to their widths, when the row is too narrow.
+fn column_layout(row_width: f32, widths: [Option<f32>; 3]) -> ColumnLayout {
+    let spacing = (row_width * 0.02).clamp(0., ROW_SPACING);
+    let content = (row_width - spacing * 2.).max(0.);
+    let basis = SUBJECT_BASIS_WIDTH.min(content * 0.5);
+    let gaps = spacing * widths.iter().flatten().count() as f32;
+    let total: f32 = widths.iter().flatten().sum();
+    let available = (content - basis - gaps).max(0.);
+    let scale = if total > available {
+        available / total
+    } else {
+        1.
+    };
+    let columns = widths.map(|width| width.map_or(0., |width| width * scale));
+    ColumnLayout {
+        spacing,
+        subject: (content - gaps - columns.iter().sum::<f32>()).max(basis),
+        columns,
+    }
+}
+
+/// The widths after the divider on the left edge of `column` moved `distance` to the right.
+/// Only the columns on both sides of the divider change; the message takes up the rest.
+fn resized_columns(
+    widths: [u16; 3],
+    shown: [bool; 3],
+    column: LogColumn,
+    distance: f32,
+) -> [u16; 3] {
+    let clamp = |width: f32| width.clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH).round();
+    let mut resized = widths;
+    let index = column.index();
+    let Some(&width) = widths.get(index) else {
+        return widths;
+    };
+    let previous = shown
+        .iter()
+        .take(index)
+        .rposition(|shown| *shown)
+        .and_then(|previous| Some((previous, *widths.get(previous)?)));
+    let new_width = match previous {
+        Some((previous, previous_width)) => {
+            let left = clamp(previous_width as f32 + distance);
+            if let Some(slot) = resized.get_mut(previous) {
+                *slot = left as u16;
+            }
+            clamp(width as f32 + previous_width as f32 - left)
+        }
+        None => clamp(width as f32 - distance),
+    };
+    if let Some(slot) = resized.get_mut(index) {
+        *slot = new_width as u16;
+    }
+    resized
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ColumnDrag {
+    column: LogColumn,
+    start_x: Pixels,
+    widths: [u16; 3],
+}
+
+struct DraggedColumnDivider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +139,8 @@ pub(super) struct LogViewOptions {
     highlight_my_commits: bool,
     highlight_merge_commits: bool,
     highlight_current_branch: bool,
+    /// Widths that the user chose, in the order of `LogColumn`.
+    column_widths: [Option<u16>; 3],
 }
 
 impl Default for LogViewOptions {
@@ -48,6 +155,7 @@ impl Default for LogViewOptions {
             highlight_my_commits: true,
             highlight_merge_commits: true,
             highlight_current_branch: true,
+            column_widths: [None; 3],
         }
     }
 }
@@ -79,6 +187,18 @@ const HIGHLIGHT_OPTIONS: [ViewOption; 3] = [
 ];
 
 impl LogViewOptions {
+    fn column_width(&self, column: LogColumn) -> u16 {
+        self.column_widths
+            .get(column.index())
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| column.default_width())
+    }
+
+    fn shown_columns(&self) -> [bool; 3] {
+        [self.show_author, self.show_date, self.show_hash]
+    }
+
     pub(super) fn load(cx: &App) -> Self {
         KeyValueStore::global(cx)
             .read_kvp(VIEW_OPTIONS_KEY)
@@ -568,6 +688,19 @@ impl GitGraph {
             .tab_index(2)
             .tab_group()
             .tab_stop(false)
+            .on_drag_move::<DraggedColumnDivider>(cx.listener(
+                |this, event: &DragMoveEvent<DraggedColumnDivider>, window, cx| {
+                    this.drag_column(event.event.position.x, window, cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
             .child(
                 Table::new(1)
                     .interactable(&self.table_interaction_state)
@@ -631,6 +764,27 @@ impl GitGraph {
             .unwrap_or_default();
         let marks_current_branch = self.marks_current_branch(cx);
         let is_focused = self.is_list_focused(window, cx);
+        // The list knows its width before it asks for the rows.
+        let row_width = self
+            .table_interaction_state
+            .read(cx)
+            .scroll_handle
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(window.viewport_size().width, |size| size.item.width);
+        let pixel = spec_rems(1.).to_pixels(window.rem_size());
+        let shown = options.shown_columns();
+        let layout = column_layout(
+            row_width / pixel,
+            LogColumn::ALL.map(|column| {
+                shown
+                    .get(column.index())
+                    .is_some_and(|shown| *shown)
+                    .then(|| options.column_width(column) as f32)
+            }),
+        );
+        let spacing = pixel * layout.spacing;
 
         commits
             .into_iter()
@@ -710,52 +864,62 @@ impl GitGraph {
                         });
                     render_row_graph(graph, commit.lane, commit.color_idx, is_head, background)
                 });
-                let column = |width: Rems, text: SharedString, weight: Option<FontWeight>| {
-                    div().flex_none().w(width).pl_2().overflow_hidden().child(
-                        Label::new(text)
-                            .color(color)
-                            .when_some(weight, |label, weight| label.weight(weight))
-                            .truncate(),
-                    )
+                let column = |column: LogColumn, text: SharedString, weight: Option<FontWeight>| {
+                    let width = layout.columns.get(column.index()).copied();
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .w(pixel * width.unwrap_or_default())
+                        .child(
+                            h_flex().size_full().pl(spacing).overflow_hidden().child(
+                                Label::new(text)
+                                    .color(color)
+                                    .when_some(weight, |label, weight| label.weight(weight))
+                                    .truncate(),
+                            ),
+                        )
+                        .child(self.render_column_divider(index, column, cx))
                 };
+
+                let message = h_flex()
+                    .flex_none()
+                    .w(pixel * layout.subject)
+                    .h_full()
+                    .overflow_hidden()
+                    .gap_1p5()
+                    .children(graph)
+                    .children(references_before)
+                    .child(
+                        div()
+                            .id(("log-subject", index))
+                            .flex_1()
+                            .min_w(SUBJECT_MIN_WIDTH)
+                            .overflow_hidden()
+                            .child(subject),
+                    )
+                    .children(references_after);
 
                 vec![
                     h_flex()
                         .h(row_height)
                         .w_full()
-                        .px_2()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .gap_1p5()
-                                .children(graph)
-                                .children(references_before)
-                                .child(
-                                    div()
-                                        .id(("log-subject", index))
-                                        .flex_1()
-                                        .min_w(SUBJECT_MIN_WIDTH)
-                                        .overflow_hidden()
-                                        .child(subject),
-                                )
-                                .children(references_after),
-                        )
+                        .px(spacing)
+                        .gap(spacing)
+                        .child(message)
                         .when(options.show_author, |row| {
                             row.child(column(
-                                AUTHOR_WIDTH,
+                                LogColumn::Author,
                                 author,
                                 is_mine.then_some(FontWeight::SEMIBOLD),
                             ))
                         })
                         .when(options.show_date, |row| {
-                            row.child(column(DATE_WIDTH, time.into(), None))
+                            row.child(column(LogColumn::Date, time.into(), None))
                         })
                         .when(options.show_hash, |row| {
                             row.child(column(
-                                HASH_WIDTH,
+                                LogColumn::Hash,
                                 commit.data.sha.display_short().into(),
                                 None,
                             ))
@@ -764,6 +928,83 @@ impl GitGraph {
                 ]
             })
             .collect()
+    }
+
+    /// The invisible strip on the left edge of a column, which resizes it.
+    fn render_column_divider(
+        &self,
+        commit_index: usize,
+        column: LogColumn,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id(("git-log-column-divider", commit_index * 3 + column.index()))
+            .debug_selector(|| format!("git-log-column-divider-{commit_index}-{column:?}"))
+            .absolute()
+            .top_0()
+            .left(spec_rems(-4.))
+            .w(spec_rems(8.))
+            .h_full()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        this.reset_column_width(column, cx);
+                        return;
+                    }
+                    let widths =
+                        LogColumn::ALL.map(|column| this.view_options.column_width(column));
+                    this.column_drag = Some(ColumnDrag {
+                        column,
+                        start_x: event.position.x,
+                        widths,
+                    });
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_drag(DraggedColumnDivider, |_, _, _, cx| cx.new(|_| gpui::Empty))
+    }
+
+    fn drag_column(&mut self, pointer_x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.column_drag else {
+            return;
+        };
+        let distance = (pointer_x - drag.start_x) / spec_rems(1.).to_pixels(window.rem_size());
+        let resized = resized_columns(
+            drag.widths,
+            self.view_options.shown_columns(),
+            drag.column,
+            distance,
+        );
+        let mut stored = self.view_options.column_widths;
+        for ((slot, width), start) in stored.iter_mut().zip(resized).zip(drag.widths) {
+            if width != start {
+                *slot = Some(width);
+            }
+        }
+        if stored != self.view_options.column_widths {
+            self.view_options.column_widths = stored;
+            cx.notify();
+        }
+    }
+
+    fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
+        if self.column_drag.take().is_some() {
+            self.view_options.save(cx);
+        }
+    }
+
+    fn reset_column_width(&mut self, column: LogColumn, cx: &mut Context<Self>) {
+        self.update_view_options(
+            |options| {
+                if let Some(width) = options.column_widths.get_mut(column.index()) {
+                    *width = None;
+                }
+            },
+            cx,
+        );
     }
 
     fn render_ref_labels(
@@ -1014,6 +1255,79 @@ mod tests {
         assert_eq!(
             labels(&["HEAD"], LogViewOptions::default()),
             [(RefLabelKind::Head, "HEAD".to_string())]
+        );
+    }
+
+    #[test]
+    fn columns_shrink_together_and_leave_the_message_its_room() {
+        let widths = [Some(130.), Some(140.), None];
+        let wide = column_layout(1000., widths);
+        assert_eq!(wide.columns, [130., 140., 0.]);
+        assert_eq!(wide.spacing, 8.);
+        assert_eq!(wide.subject, 1000. - 16. - 16. - 270.);
+
+        let narrow = column_layout(355., widths);
+        let [author, date, hash] = narrow.columns;
+        assert!((narrow.subject - (355. - narrow.spacing * 2.) / 2.).abs() < 0.01);
+        assert!(author < 130. && date < 140. && hash == 0.);
+        assert!((author / date - 130. / 140.).abs() < 0.001);
+        let used = narrow.subject + author + date + narrow.spacing * 4.;
+        assert!((used - 355.).abs() < 0.01, "{used}");
+
+        for row_width in [60., 10., 0.] {
+            let tiny = column_layout(row_width, [Some(130.), Some(140.), Some(72.)]);
+            assert!(tiny.columns.iter().all(|width| *width >= 0.), "{tiny:?}");
+            assert!(tiny.subject >= 0. && tiny.subject <= row_width, "{tiny:?}");
+        }
+    }
+
+    #[test]
+    fn a_divider_moves_width_between_its_neighbours() {
+        let widths = [130, 140, 72];
+        let all = [true; 3];
+        // The message gives the first column its room, and takes it back.
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, -20.),
+            [150, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Date, 20.),
+            [150, 120, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Date, -200.),
+            [40, 230, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, [false, true, true], LogColumn::Date, 10.),
+            [130, 130, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, [true, false, true], LogColumn::Hash, 10.),
+            [140, 140, 62]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, -5000.),
+            [800, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, 5000.),
+            [40, 140, 72]
+        );
+    }
+
+    #[test]
+    fn stored_options_keep_their_column_widths() {
+        let options: LogViewOptions =
+            serde_json::from_str(r#"{"show_hash":true}"#).expect("options of an older build");
+        assert_eq!(options.column_width(LogColumn::Date), 140);
+        assert!(options.show_hash);
+        let mut options = options;
+        options.column_widths = [Some(90), None, None];
+        let stored = serde_json::to_string(&options).expect("serializable");
+        assert_eq!(
+            serde_json::from_str::<LogViewOptions>(&stored).expect("readable"),
+            options
         );
     }
 

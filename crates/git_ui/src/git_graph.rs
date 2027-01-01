@@ -1712,6 +1712,7 @@ pub struct GitGraph {
     branch_sidebar_collapsed: HashSet<SharedString>,
     embedded_mode: bool,
     view_options: LogViewOptions,
+    column_drag: Option<log_layout::ColumnDrag>,
     git_identity: Option<GitIdentity>,
     _git_identity_task: Task<()>,
     is_comparison: bool,
@@ -2371,6 +2372,7 @@ impl GitGraph {
             } else {
                 LogViewOptions::default()
             },
+            column_drag: None,
             git_identity: None,
             _git_identity_task: Task::ready(()),
             is_comparison: false,
