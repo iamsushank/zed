@@ -404,9 +404,15 @@ pub fn remote_servers_dir() -> &'static PathBuf {
     REMOTE_SERVERS_DIR.get_or_init(|| data_dir().join("remote_servers"))
 }
 
-/// Returns the relative path to a `.zed` folder within a project.
+/// Returns the relative path to a `.oneide` folder within a project.
 pub fn local_settings_folder_name() -> &'static str {
-    ".zed"
+    ".oneide"
+}
+
+/// Returns the names of all folders that can hold the files of a project, the one that wins first.
+/// A file in `.zed` is used only while `.oneide` has no file of that kind.
+pub fn local_settings_folder_names() -> [&'static str; 2] {
+    [local_settings_folder_name(), ".zed"]
 }
 
 /// Returns the relative path to a `.vscode` folder within a project.
@@ -416,15 +422,33 @@ pub fn local_vscode_folder_name() -> &'static str {
 
 /// Returns the relative path to a `settings.json` file within a project.
 pub fn local_settings_file_relative_path() -> &'static RelPath {
-    static CACHED: LazyLock<&'static RelPath> =
-        LazyLock::new(|| RelPath::from_unix_str(".zed/settings.json").unwrap());
+    local_settings_file_relative_paths()[0]
+}
+
+/// Returns where a project's `settings.json` can be, in the order of [`local_settings_folder_names`].
+pub fn local_settings_file_relative_paths() -> [&'static RelPath; 2] {
+    static CACHED: LazyLock<[&'static RelPath; 2]> = LazyLock::new(|| {
+        [
+            RelPath::from_unix_str(".oneide/settings.json").unwrap(),
+            RelPath::from_unix_str(".zed/settings.json").unwrap(),
+        ]
+    });
     *CACHED
 }
 
 /// Returns the relative path to a `tasks.json` file within a project.
 pub fn local_tasks_file_relative_path() -> &'static RelPath {
-    static CACHED: LazyLock<&'static RelPath> =
-        LazyLock::new(|| RelPath::from_unix_str(".zed/tasks.json").unwrap());
+    local_tasks_file_relative_paths()[0]
+}
+
+/// Returns where a project's `tasks.json` can be, in the order of [`local_settings_folder_names`].
+pub fn local_tasks_file_relative_paths() -> [&'static RelPath; 2] {
+    static CACHED: LazyLock<[&'static RelPath; 2]> = LazyLock::new(|| {
+        [
+            RelPath::from_unix_str(".oneide/tasks.json").unwrap(),
+            RelPath::from_unix_str(".zed/tasks.json").unwrap(),
+        ]
+    });
     *CACHED
 }
 
@@ -444,10 +468,18 @@ pub fn task_file_name() -> &'static str {
 }
 
 /// Returns the relative path to a `debug.json` file within a project.
-/// .zed/debug.json
 pub fn local_debug_file_relative_path() -> &'static RelPath {
-    static CACHED: LazyLock<&'static RelPath> =
-        LazyLock::new(|| RelPath::from_unix_str(".zed/debug.json").unwrap());
+    local_debug_file_relative_paths()[0]
+}
+
+/// Returns where a project's `debug.json` can be, in the order of [`local_settings_folder_names`].
+pub fn local_debug_file_relative_paths() -> [&'static RelPath; 2] {
+    static CACHED: LazyLock<[&'static RelPath; 2]> = LazyLock::new(|| {
+        [
+            RelPath::from_unix_str(".oneide/debug.json").unwrap(),
+            RelPath::from_unix_str(".zed/debug.json").unwrap(),
+        ]
+    });
     *CACHED
 }
 

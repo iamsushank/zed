@@ -207,9 +207,7 @@ impl DatabaseStore {
 
     fn sources_path(&self, folder: Option<&Path>) -> PathBuf {
         match folder {
-            Some(folder) => folder
-                .join(paths::local_settings_folder_name())
-                .join(SOURCES_FILE),
+            Some(folder) => project_sources_path(folder),
             None => self.data_directory.join(SOURCES_FILE),
         }
     }
@@ -921,6 +919,18 @@ impl DatabaseStore {
     }
 }
 
+/// The file of the project in `folder` that holds its data sources: the one in `.oneide`, else
+/// the one in `.zed`, else the `.oneide` one where a new file belongs.
+fn project_sources_path(folder: &Path) -> PathBuf {
+    let [preferred, fallback] = paths::local_settings_folder_names()
+        .map(|settings_folder| folder.join(settings_folder).join(SOURCES_FILE));
+    if !preferred.is_file() && fallback.is_file() {
+        fallback
+    } else {
+        preferred
+    }
+}
+
 pub fn can_rename(driver: DbDriver, object: &DbObject) -> bool {
     matches!(object, DbObject::Table { kind, .. }
         if driver != DbDriver::Sqlite || *kind == DbTableKind::Table)
@@ -936,4 +946,27 @@ fn close_entry(entry: &mut SourceEntry, cx: &mut Context<DatabaseStore>) {
         .connection
         .update(cx, |connection, cx| connection.close(cx));
     cx.emit(DatabaseStoreEvent::Closed(entry.key.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_data_sources_file_of_a_project() -> std::io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let new_file = folder.path().join(".oneide").join(SOURCES_FILE);
+        let old_file = folder.path().join(".zed").join(SOURCES_FILE);
+        assert_eq!(project_sources_path(folder.path()), new_file);
+
+        std::fs::create_dir(folder.path().join(".zed"))?;
+        std::fs::write(&old_file, "{}")?;
+        assert_eq!(project_sources_path(folder.path()), old_file);
+
+        std::fs::create_dir(folder.path().join(".oneide"))?;
+        assert_eq!(project_sources_path(folder.path()), old_file);
+        std::fs::write(&new_file, "{}")?;
+        assert_eq!(project_sources_path(folder.path()), new_file);
+        Ok(())
+    }
 }

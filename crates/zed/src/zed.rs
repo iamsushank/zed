@@ -65,8 +65,8 @@ use notifications::NotificationsPanel;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::{
-    local_debug_file_relative_path, local_settings_file_relative_path,
-    local_tasks_file_relative_path,
+    local_debug_file_relative_paths, local_settings_file_relative_paths,
+    local_tasks_file_relative_paths,
 };
 use profiler::ProfilerPanel;
 use project::{
@@ -2635,7 +2635,7 @@ fn open_project_settings_file(
 ) {
     if let Some(task) = open_local_file(
         workspace,
-        local_settings_file_relative_path(),
+        local_settings_file_relative_paths(),
         initial_project_settings_content(),
         window,
         cx,
@@ -2652,7 +2652,7 @@ fn open_project_tasks_file(
 ) {
     if let Some(task) = open_local_file(
         workspace,
-        local_tasks_file_relative_path(),
+        local_tasks_file_relative_paths(),
         initial_tasks_content(),
         window,
         cx,
@@ -2681,7 +2681,7 @@ fn open_worktree_setup_tasks_file(
 
     let Some(open_task) = open_local_file(
         workspace,
-        local_tasks_file_relative_path(),
+        local_tasks_file_relative_paths(),
         settings::initial_worktree_setup_tasks_content(),
         window,
         cx,
@@ -2718,7 +2718,7 @@ fn open_project_debug_tasks_file(
 ) {
     if let Some(task) = open_local_file(
         workspace,
-        local_debug_file_relative_path(),
+        local_debug_file_relative_paths(),
         initial_local_debug_tasks_content(),
         window,
         cx,
@@ -2729,7 +2729,7 @@ fn open_project_debug_tasks_file(
 
 fn open_local_file(
     workspace: &mut Workspace,
-    settings_relative_path: &'static RelPath,
+    candidates: [&'static RelPath; 2],
     initial_contents: Cow<'static, str>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -2742,22 +2742,33 @@ fn open_local_file(
     if let Some(worktree) = worktree {
         let tree_id = worktree.read(cx).id();
         Some(cx.spawn_in(window, async move |workspace, cx| {
-            // Check if the file actually exists on disk (even if it's excluded from worktree)
-            let file_exists = {
-                let full_path = worktree.read_with(cx, |tree, _| {
-                    tree.abs_path().join(settings_relative_path.as_std_path())
+            // Check if a file actually exists on disk (even if it's excluded from worktree)
+            let fs = project.read_with(cx, |project, _| project.fs().clone());
+            let mut existing_file = None;
+            for candidate in candidates {
+                let (full_path, is_in_worktree) = worktree.read_with(cx, |tree, _| {
+                    (
+                        tree.abs_path().join(candidate.as_std_path()),
+                        tree.entry_for_path(candidate)
+                            .is_some_and(|entry| entry.is_file()),
+                    )
                 });
+                let is_file = is_in_worktree
+                    || fs
+                        .metadata(&full_path)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|metadata| !metadata.is_dir && !metadata.is_fifo);
+                if is_file {
+                    existing_file = Some(candidate);
+                    break;
+                }
+            }
+            let [new_file, _] = candidates;
+            let settings_relative_path = existing_file.unwrap_or(new_file);
 
-                let fs = project.read_with(cx, |project, _| project.fs().clone());
-
-                fs.metadata(&full_path)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|metadata| !metadata.is_dir && !metadata.is_fifo)
-            };
-
-            if !file_exists {
+            if existing_file.is_none() {
                 if let Some(dir_path) = settings_relative_path.parent()
                     && worktree.read_with(cx, |tree, _| tree.entry_for_path(dir_path).is_none())
                 {
@@ -6952,6 +6963,40 @@ mod tests {
                 key
             );
         }
+    }
+
+    #[gpui::test]
+    async fn test_opening_project_files_in_their_folder(cx: &mut gpui::TestAppContext) {
+        let app_state = init_keymap_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                Path::new("/root"),
+                json!({ ".zed": { "tasks.json": "[]" } }),
+            )
+            .await;
+
+        let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    open_project_tasks_file(workspace, &OpenProjectTasks, window, cx);
+                    open_project_settings_file(workspace, &OpenProjectSettingsFile, window, cx);
+                });
+            })
+            .unwrap();
+        cx.background_executor.run_until_parked();
+
+        let fs = &app_state.fs;
+        assert!(fs.is_file(Path::new("/root/.oneide/settings.json")).await);
+        assert!(!fs.is_file(Path::new("/root/.zed/settings.json")).await);
+        assert!(!fs.is_file(Path::new("/root/.oneide/tasks.json")).await);
     }
 
     #[gpui::test]

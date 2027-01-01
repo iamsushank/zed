@@ -8,9 +8,10 @@ use git::repository::DEFAULT_WORKTREE_DIRECTORY;
 use gpui::{AsyncApp, BorrowAppContext, Context, Entity, EventEmitter, Subscription, Task};
 use lsp::{DEFAULT_LSP_REQUEST_TIMEOUT_SECS, LanguageServerName};
 use paths::{
-    EDITORCONFIG_NAME, debug_task_file_name, local_debug_file_relative_path,
-    local_settings_file_relative_path, local_tasks_file_relative_path,
-    local_vscode_launch_file_relative_path, local_vscode_tasks_file_relative_path, task_file_name,
+    EDITORCONFIG_NAME, debug_task_file_name, local_debug_file_relative_paths,
+    local_settings_file_relative_path, local_settings_file_relative_paths,
+    local_tasks_file_relative_paths, local_vscode_launch_file_relative_path,
+    local_vscode_tasks_file_relative_path, task_file_name,
 };
 use rpc::{
     AnyProtoClient, TypedEnvelope,
@@ -26,7 +27,13 @@ use settings::{
     LocalSettingsPath, ProjectSettingsContent, RegisterSetting, SemanticTokenRules, Settings,
     SettingsLocation, SettingsStore, parse_json_with_comments, watch_config_file,
 };
-use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use task::{DebugTaskFile, TaskTemplates, VsCodeDebugTaskFile, VsCodeTaskFile};
 use util::{ResultExt, rel_path::RelPath, serde::default_true};
 use worktree::{PathChange, UpdatedEntriesSet, Worktree, WorktreeId};
@@ -930,7 +937,7 @@ pub struct SettingsObserver {
     _global_debug_config_watcher: Task<()>,
 }
 
-/// SettingsObserver observers changes to .zed/{settings, task}.json files in local worktrees
+/// SettingsObserver observers changes to .oneide/{settings, task}.json files in local worktrees
 /// (or the equivalent protobuf messages from upstream) and updates local settings
 /// and sends notifications downstream.
 /// In ssh mode it also monitors ~/.config/zed/{settings, task}.json and sends the content
@@ -1261,63 +1268,33 @@ impl SettingsObserver {
             return;
         };
 
-        let mut settings_contents = Vec::new();
+        let mut sources = Vec::new();
+        let mut project_files = HashMap::default();
+        let vscode_files = [
+            (
+                local_vscode_tasks_file_relative_path(),
+                LocalSettingsKind::Tasks,
+            ),
+            (
+                local_vscode_launch_file_relative_path(),
+                LocalSettingsKind::Debug,
+            ),
+        ];
         for (path, _, change) in changes.iter() {
-            let (settings_dir, kind) = if path.ends_with(local_settings_file_relative_path()) {
-                let settings_dir = path
+            let changed_file = (change != &PathChange::Removed).then(|| path.clone());
+            if let Some((project_directory, kind, candidates)) = project_file(path) {
+                project_files.insert((project_directory, kind), candidates);
+            } else if let Some((vscode_path, kind)) = vscode_files
+                .iter()
+                .find(|(vscode_path, _)| path.ends_with(vscode_path))
+            {
+                let Some(settings_dir) = path
                     .ancestors()
-                    .nth(local_settings_file_relative_path().components().count())
-                    .unwrap()
-                    .into();
-                (settings_dir, LocalSettingsKind::Settings)
-            } else if path.ends_with(local_tasks_file_relative_path()) {
-                let settings_dir = path
-                    .ancestors()
-                    .nth(
-                        local_tasks_file_relative_path()
-                            .components()
-                            .count()
-                            .saturating_sub(1),
-                    )
-                    .unwrap()
-                    .into();
-                (settings_dir, LocalSettingsKind::Tasks)
-            } else if path.ends_with(local_vscode_tasks_file_relative_path()) {
-                let settings_dir = path
-                    .ancestors()
-                    .nth(
-                        local_vscode_tasks_file_relative_path()
-                            .components()
-                            .count()
-                            .saturating_sub(1),
-                    )
-                    .unwrap()
-                    .into();
-                (settings_dir, LocalSettingsKind::Tasks)
-            } else if path.ends_with(local_debug_file_relative_path()) {
-                let settings_dir = path
-                    .ancestors()
-                    .nth(
-                        local_debug_file_relative_path()
-                            .components()
-                            .count()
-                            .saturating_sub(1),
-                    )
-                    .unwrap()
-                    .into();
-                (settings_dir, LocalSettingsKind::Debug)
-            } else if path.ends_with(local_vscode_launch_file_relative_path()) {
-                let settings_dir = path
-                    .ancestors()
-                    .nth(
-                        local_vscode_tasks_file_relative_path()
-                            .components()
-                            .count()
-                            .saturating_sub(1),
-                    )
-                    .unwrap()
-                    .into();
-                (settings_dir, LocalSettingsKind::Debug)
+                    .nth(vscode_path.components().count().saturating_sub(1))
+                else {
+                    continue;
+                };
+                sources.push((Arc::from(settings_dir), *kind, changed_file, None));
             } else if path.ends_with(RelPath::from_unix_str(EDITORCONFIG_NAME).unwrap()) {
                 let Some(settings_dir) = path.parent().map(Arc::from) else {
                     continue;
@@ -1339,95 +1316,76 @@ impl SettingsObserver {
                             });
                     });
                 }
-                (settings_dir, LocalSettingsKind::Editorconfig)
-            } else {
-                continue;
-            };
-
-            let removed = change == &PathChange::Removed;
-            let fs = fs.clone();
-            let abs_path = worktree.read(cx).absolutize(path);
-            settings_contents.push(async move {
-                (
+                sources.push((
                     settings_dir,
-                    kind,
-                    if removed {
-                        None
-                    } else {
-                        Some(
-                            async move {
-                                anyhow::ensure!(
-                                    fs.is_file(&abs_path).await,
-                                    "{abs_path:?} is not a file"
-                                );
-                                let content = fs.load(&abs_path).await?;
-                                if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
-                                    let vscode_tasks =
-                                        parse_json_with_comments::<VsCodeTaskFile>(&content)
-                                            .with_context(|| {
-                                                format!("parsing VSCode tasks, file {abs_path:?}")
-                                            })?;
-                                    let zed_tasks = TaskTemplates::try_from(vscode_tasks)
-                                        .with_context(|| {
-                                            format!(
-                                        "converting VSCode tasks into Zed ones, file {abs_path:?}"
-                                    )
-                                        })?;
-                                    serde_json::to_string(&zed_tasks).with_context(|| {
-                                        format!(
-                                            "serializing Zed tasks into JSON, file {abs_path:?}"
-                                        )
-                                    })
-                                } else if abs_path.ends_with(local_vscode_launch_file_relative_path().as_std_path()) {
-                                    let vscode_tasks =
-                                        parse_json_with_comments::<VsCodeDebugTaskFile>(&content)
-                                            .with_context(|| {
-                                                format!("parsing VSCode debug tasks, file {abs_path:?}")
-                                            })?;
-                                    let zed_tasks = DebugTaskFile::try_from(vscode_tasks)
-                                        .with_context(|| {
-                                            format!(
-                                        "converting VSCode debug tasks into Zed ones, file {abs_path:?}"
-                                    )
-                                        })?;
-                                    serde_json::to_string(&zed_tasks).with_context(|| {
-                                        format!(
-                                            "serializing Zed tasks into JSON, file {abs_path:?}"
-                                        )
-                                    })
-                                } else {
-                                    Ok(content)
-                                }
-                            }
-                            .await,
-                        )
-                    },
-                )
-            });
+                    LocalSettingsKind::Editorconfig,
+                    changed_file,
+                    None,
+                ));
+            }
         }
 
-        if settings_contents.is_empty() {
+        for ((project_directory, kind), candidates) in project_files {
+            let snapshot = worktree.read(cx);
+            let in_use = existing_project_file(snapshot, &project_directory, candidates);
+            if kind == LocalSettingsKind::Settings {
+                sources.push((project_directory, kind, in_use, Some(candidates)));
+                continue;
+            }
+            // Tasks and debug scenarios are stored by the folder that holds their file, so a
+            // file that another one replaces, or that is gone, has to be cleared.
+            for candidate in candidates {
+                let file: Arc<RelPath> = project_directory.join(candidate).into();
+                let Some(folder) = file.parent() else {
+                    continue;
+                };
+                let is_in_use = in_use.as_ref() == Some(&file);
+                let changed = changes.iter().any(|(path, _, _)| *path == file);
+                if is_in_use || changed || snapshot.entry_for_path(&file).is_some() {
+                    let folder = Arc::from(folder);
+                    sources.push((folder, kind, is_in_use.then_some(file), None));
+                }
+            }
+        }
+
+        if sources.is_empty() {
             return;
         }
 
+        let loads = sources
+            .into_iter()
+            .map(|(settings_dir, kind, file, candidates)| {
+                let fs = fs.clone();
+                let abs_path = file.as_ref().map(|file| worktree.read(cx).absolutize(file));
+                async move {
+                    let content = match abs_path {
+                        Some(abs_path) => load_local_file(fs.as_ref(), &abs_path).await.log_err(),
+                        None => None,
+                    };
+                    (settings_dir, kind, file, candidates, content)
+                }
+            })
+            .collect::<Vec<_>>();
+
         let worktree = worktree.clone();
         cx.spawn(async move |this, cx| {
-            let settings_contents: Vec<(Arc<RelPath>, _, _)> =
-                futures::future::join_all(settings_contents).await;
+            let loaded = futures::future::join_all(loads).await;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
-                    this.update_settings(
-                        worktree,
-                        settings_contents.into_iter().map(|(path, kind, content)| {
-                            (
-                                LocalSettingsPath::InWorktree(path),
-                                kind,
-                                content.and_then(|c| c.log_err()),
-                            )
-                        }),
-                        false,
-                        cx,
-                    )
+                    let settings_contents = loaded
+                        .into_iter()
+                        .filter(|(settings_dir, _, file, candidates, _)| {
+                            // Another file may have taken over while this one was read.
+                            candidates.is_none_or(|candidates| {
+                                existing_project_file(worktree.read(cx), settings_dir, candidates)
+                                    == *file
+                            })
+                        })
+                        .map(|(settings_dir, kind, _, _, content)| {
+                            (LocalSettingsPath::InWorktree(settings_dir), kind, content)
+                        })
+                        .collect::<Vec<_>>();
+                    this.update_settings(worktree, settings_contents, false, cx)
                 })
             })
         })
@@ -1476,9 +1434,15 @@ impl SettingsObserver {
 
             match (&directory_path, kind) {
                 (LocalSettingsPath::InWorktree(directory), LocalSettingsKind::Settings) => {
+                    let settings_file = project_file_in_use(
+                        worktree.read(cx),
+                        directory,
+                        local_settings_file_relative_paths(),
+                    );
                     apply_local_settings(
                         worktree_id,
                         LocalSettingsPath::InWorktree(directory.clone()),
+                        Some(settings_file),
                         kind,
                         &file_content,
                         is_via_collab,
@@ -1549,6 +1513,7 @@ impl SettingsObserver {
                     apply_local_settings(
                         worktree_id,
                         directory.clone(),
+                        None,
                         kind,
                         &file_content,
                         is_via_collab,
@@ -1666,6 +1631,7 @@ impl SettingsObserver {
 fn apply_local_settings(
     worktree_id: WorktreeId,
     path: LocalSettingsPath,
+    settings_file: Option<Arc<RelPath>>,
     kind: LocalSettingsKind,
     file_content: &Option<String>,
     is_via_collab: bool,
@@ -1693,6 +1659,7 @@ fn apply_local_settings(
 
         match result {
             Err(InvalidSettingsError::LocalSettings { path, message }) => {
+                let path = settings_file.unwrap_or(path);
                 log::error!("Failed to set local settings in {path:?}: {message}");
                 cx.emit(SettingsObserverEvent::LocalSettingsUpdated(Err(
                     InvalidSettingsError::LocalSettings { path, message },
@@ -1701,9 +1668,14 @@ fn apply_local_settings(
             Err(e) => log::error!("Failed to set local settings: {e}"),
             Ok(()) => {
                 let settings_path = match &path {
-                    LocalSettingsPath::InWorktree(rel_path) => rel_path
-                        .as_std_path()
-                        .join(local_settings_file_relative_path().as_std_path()),
+                    LocalSettingsPath::InWorktree(rel_path) => settings_file.map_or_else(
+                        || {
+                            rel_path
+                                .as_std_path()
+                                .join(local_settings_file_relative_path().as_std_path())
+                        },
+                        |settings_file| settings_file.as_std_path().to_path_buf(),
+                    ),
                     LocalSettingsPath::OutsideWorktree(abs_path) => abs_path.to_path_buf(),
                 };
                 cx.emit(SettingsObserverEvent::LocalSettingsUpdated(Ok(
@@ -1712,6 +1684,79 @@ fn apply_local_settings(
             }
         }
     })
+}
+
+/// For a file in `.oneide` or `.zed`: the directory that it belongs to, its kind, and all the
+/// places where a file of that kind can be.
+fn project_file(
+    path: &RelPath,
+) -> Option<(Arc<RelPath>, LocalSettingsKind, [&'static RelPath; 2])> {
+    [
+        (
+            LocalSettingsKind::Settings,
+            local_settings_file_relative_paths(),
+        ),
+        (LocalSettingsKind::Tasks, local_tasks_file_relative_paths()),
+        (LocalSettingsKind::Debug, local_debug_file_relative_paths()),
+    ]
+    .into_iter()
+    .find_map(|(kind, candidates)| {
+        let candidate = candidates
+            .into_iter()
+            .find(|candidate| path.ends_with(candidate))?;
+        let directory = path.ancestors().nth(candidate.components().count())?;
+        Some((directory.into(), kind, candidates))
+    })
+}
+
+/// The file of one kind that is in use in `directory`, if there is one: the first of `candidates`
+/// (see [`paths::local_settings_folder_names`]) that exists.
+fn existing_project_file(
+    worktree: &worktree::Snapshot,
+    directory: &RelPath,
+    candidates: [&RelPath; 2],
+) -> Option<Arc<RelPath>> {
+    candidates.into_iter().find_map(|candidate| {
+        let path: Arc<RelPath> = directory.join(candidate).into();
+        worktree
+            .entry_for_path(&path)
+            .is_some_and(|entry| entry.is_file())
+            .then_some(path)
+    })
+}
+
+/// The file of one kind that a change in `directory` is written to: the one in use, or the
+/// `.oneide` one where a new file belongs.
+pub fn project_file_in_use(
+    worktree: &worktree::Snapshot,
+    directory: &RelPath,
+    candidates: [&RelPath; 2],
+) -> Arc<RelPath> {
+    let [preferred, _] = candidates;
+    existing_project_file(worktree, directory, candidates)
+        .unwrap_or_else(|| directory.join(preferred).into())
+}
+
+async fn load_local_file(fs: &dyn Fs, abs_path: &Path) -> anyhow::Result<String> {
+    anyhow::ensure!(fs.is_file(abs_path).await, "{abs_path:?} is not a file");
+    let content = fs.load(abs_path).await?;
+    if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
+        let vscode_tasks = parse_json_with_comments::<VsCodeTaskFile>(&content)
+            .with_context(|| format!("parsing VSCode tasks, file {abs_path:?}"))?;
+        let tasks = TaskTemplates::try_from(vscode_tasks)
+            .with_context(|| format!("converting VSCode tasks, file {abs_path:?}"))?;
+        serde_json::to_string(&tasks)
+            .with_context(|| format!("serializing tasks into JSON, file {abs_path:?}"))
+    } else if abs_path.ends_with(local_vscode_launch_file_relative_path().as_std_path()) {
+        let vscode_tasks = parse_json_with_comments::<VsCodeDebugTaskFile>(&content)
+            .with_context(|| format!("parsing VSCode debug tasks, file {abs_path:?}"))?;
+        let tasks = DebugTaskFile::try_from(vscode_tasks)
+            .with_context(|| format!("converting VSCode debug tasks, file {abs_path:?}"))?;
+        serde_json::to_string(&tasks)
+            .with_context(|| format!("serializing debug tasks into JSON, file {abs_path:?}"))
+    } else {
+        Ok(content)
+    }
 }
 
 pub fn local_settings_kind_from_proto(kind: proto::LocalSettingsKind) -> LocalSettingsKind {

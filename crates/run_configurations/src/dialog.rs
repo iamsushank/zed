@@ -4643,7 +4643,7 @@ mod tests {
     ) {
         let app_state = init_test(cx);
         app_state.fs.as_fake().insert_tree("/root", json!({})).await;
-        let tasks_path = std::path::Path::new("/root/.zed/tasks.json");
+        let tasks_path = std::path::Path::new("/root/.oneide/tasks.json");
 
         let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
         let detected = DetectedConfiguration {
@@ -4768,7 +4768,7 @@ mod tests {
 
         let saved = app_state
             .fs
-            .load(std::path::Path::new("/root/.zed/tasks.json"))
+            .load(std::path::Path::new("/root/.oneide/tasks.json"))
             .await
             .expect("tasks.json created");
         assert!(saved.contains("\"command\": \"go\""));

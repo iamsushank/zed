@@ -434,8 +434,7 @@ pub fn all_schema_file_associations(
             "url": format!("{SCHEMA_URI_PREFIX}settings"),
         },
         {
-            "fileMatch": [
-            paths::local_settings_file_relative_path()],
+            "fileMatch": paths::local_settings_file_relative_paths(),
             "url": format!("{SCHEMA_URI_PREFIX}project_settings"),
         },
         {
@@ -445,14 +444,16 @@ pub fn all_schema_file_associations(
         {
             "fileMatch": [
                 schema_file_match(paths::tasks_file()),
-                paths::local_tasks_file_relative_path()
+                paths::local_tasks_file_relative_paths()[0],
+                paths::local_tasks_file_relative_paths()[1]
             ],
             "url": format!("{SCHEMA_URI_PREFIX}tasks"),
         },
         {
             "fileMatch": [
                 schema_file_match(paths::debug_scenarios_file()),
-                paths::local_debug_file_relative_path()
+                paths::local_debug_file_relative_paths()[0],
+                paths::local_debug_file_relative_paths()[1]
             ],
             "url": format!("{SCHEMA_URI_PREFIX}debug_tasks"),
         },

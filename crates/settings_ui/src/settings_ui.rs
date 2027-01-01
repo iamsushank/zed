@@ -18,7 +18,10 @@ use gpui::{
 
 use language::Buffer;
 use platform_title_bar::PlatformTitleBar;
-use project::{DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId};
+use project::{
+    DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId,
+    project_settings::project_file_in_use,
+};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -4910,7 +4913,7 @@ impl SettingsWindow {
                 window.remove_window();
             }
             SettingsUiFile::Project((worktree_id, path)) => {
-                let settings_path = path.join(paths::local_settings_file_relative_path());
+                let directory = path.clone();
                 let app_state = workspace::AppState::global(cx);
 
                 let Some((workspace_window, worktree, corresponding_workspace)) = app_state
@@ -4939,6 +4942,11 @@ impl SettingsWindow {
                     return;
                 };
 
+                let settings_path = project_file_in_use(
+                    worktree.read(cx),
+                    &directory,
+                    paths::local_settings_file_relative_paths(),
+                );
                 let create_task = if worktree.read(cx).entry_for_path(&settings_path).is_some() {
                     None
                 } else {
@@ -5561,13 +5569,12 @@ fn update_settings_file_inner(
     telemetry::event!("Settings Change", setting = file_name, type = file.setting_type());
 
     match file {
-        SettingsUiFile::Project((worktree_id, rel_path)) => {
-            let rel_path = rel_path.join(paths::local_settings_file_relative_path());
+        SettingsUiFile::Project((worktree_id, directory)) => {
             let Some(settings_window) = window.root::<SettingsWindow>().flatten() else {
                 anyhow::bail!("No settings window found");
             };
 
-            update_project_setting_file(worktree_id, rel_path.into(), update, settings_window, cx)
+            update_project_setting_file(worktree_id, directory, update, settings_window, cx)
         }
         SettingsUiFile::User => {
             // todo(settings_ui) error?
@@ -5580,7 +5587,7 @@ fn update_settings_file_inner(
 
 struct ProjectSettingsUpdateEntry {
     worktree_id: WorktreeId,
-    rel_path: Arc<RelPath>,
+    directory: Arc<RelPath>,
     settings_window: WeakEntity<SettingsWindow>,
     project: WeakEntity<Project>,
     worktree: WeakEntity<Worktree>,
@@ -5618,12 +5625,20 @@ impl ProjectSettingsUpdateQueue {
     async fn process_entry(entry: ProjectSettingsUpdateEntry, cx: &mut AsyncApp) -> Result<()> {
         let ProjectSettingsUpdateEntry {
             worktree_id,
-            rel_path,
+            directory,
             settings_window,
             project,
             worktree,
             update,
         } = entry;
+
+        let rel_path = worktree.read_with(cx, |worktree, _| {
+            project_file_in_use(
+                worktree,
+                &directory,
+                paths::local_settings_file_relative_paths(),
+            )
+        })?;
 
         let project_path = ProjectPath {
             worktree_id,
@@ -5699,7 +5714,7 @@ impl ProjectSettingsUpdateQueue {
 #[inline(never)]
 fn update_project_setting_file(
     worktree_id: WorktreeId,
-    rel_path: Arc<RelPath>,
+    directory: Arc<RelPath>,
     update: &mut dyn FnMut() -> Box<dyn Send + FnOnce(&mut SettingsContent, &App)>,
     settings_window: Entity<SettingsWindow>,
     cx: &mut App,
@@ -5717,7 +5732,7 @@ fn update_project_setting_file(
 
     let entry = ProjectSettingsUpdateEntry {
         worktree_id,
-        rel_path,
+        directory,
         settings_window: settings_window.downgrade(),
         project: project.downgrade(),
         worktree: worktree.downgrade(),
@@ -8963,7 +8978,6 @@ mod project_settings_update_tests {
         project: Entity<Project>,
         worktree_id: WorktreeId,
         worktree: WeakEntity<Worktree>,
-        rel_path: Arc<RelPath>,
         project_path: ProjectPath,
     }
 
@@ -8978,6 +8992,11 @@ mod project_settings_update_tests {
             cx.set_global(queue);
         });
 
+        let settings_file = if initial_settings.is_some() {
+            ".zed/settings.json"
+        } else {
+            ".oneide/settings.json"
+        };
         let fs = FakeFs::new(cx.executor());
         let tree = if let Some(settings_content) = initial_settings {
             json!({
@@ -8998,12 +9017,11 @@ mod project_settings_update_tests {
             (worktree.read(cx).id(), worktree.downgrade())
         });
 
-        let rel_path: Arc<RelPath> = RelPath::from_unix_str(".zed/settings.json")
-            .expect("valid path")
-            .into_arc();
         let project_path = ProjectPath {
             worktree_id,
-            path: rel_path.clone(),
+            path: RelPath::from_unix_str(settings_file)
+                .expect("valid path")
+                .into_arc(),
         };
 
         TestSetup {
@@ -9011,7 +9029,6 @@ mod project_settings_update_tests {
             project,
             worktree_id,
             worktree,
-            rel_path,
             project_path,
         }
     }
@@ -9022,7 +9039,7 @@ mod project_settings_update_tests {
 
         let entry = ProjectSettingsUpdateEntry {
             worktree_id: setup.worktree_id,
-            rel_path: setup.rel_path.clone(),
+            directory: RelPath::empty_arc(),
             settings_window: WeakEntity::new_invalid(),
             project: setup.project.downgrade(),
             worktree: setup.worktree,
@@ -9056,7 +9073,7 @@ mod project_settings_update_tests {
 
         let entry = ProjectSettingsUpdateEntry {
             worktree_id: setup.worktree_id,
-            rel_path: setup.rel_path.clone(),
+            directory: RelPath::empty_arc(),
             settings_window: WeakEntity::new_invalid(),
             project: setup.project.downgrade(),
             worktree: setup.worktree,
@@ -9094,7 +9111,7 @@ mod project_settings_update_tests {
             let update_order = update_order.clone();
             let entry = ProjectSettingsUpdateEntry {
                 worktree_id: setup.worktree_id,
-                rel_path: setup.rel_path.clone(),
+                directory: RelPath::empty_arc(),
                 settings_window: WeakEntity::new_invalid(),
                 project: setup.project.downgrade(),
                 worktree: setup.worktree.clone(),
@@ -9138,7 +9155,7 @@ mod project_settings_update_tests {
             let successful_updates = successful_updates.clone();
             let entry = ProjectSettingsUpdateEntry {
                 worktree_id: setup.worktree_id,
-                rel_path: setup.rel_path.clone(),
+                directory: RelPath::empty_arc(),
                 settings_window: WeakEntity::new_invalid(),
                 project: setup.project.downgrade(),
                 worktree: setup.worktree.clone(),
@@ -9154,7 +9171,7 @@ mod project_settings_update_tests {
         {
             let entry = ProjectSettingsUpdateEntry {
                 worktree_id: setup.worktree_id,
-                rel_path: setup.rel_path.clone(),
+                directory: RelPath::empty_arc(),
                 settings_window: WeakEntity::new_invalid(),
                 project: WeakEntity::new_invalid(),
                 worktree: setup.worktree.clone(),
@@ -9170,7 +9187,7 @@ mod project_settings_update_tests {
             let successful_updates = successful_updates.clone();
             let entry = ProjectSettingsUpdateEntry {
                 worktree_id: setup.worktree_id,
-                rel_path: setup.rel_path.clone(),
+                directory: RelPath::empty_arc(),
                 settings_window: WeakEntity::new_invalid(),
                 project: setup.project.downgrade(),
                 worktree: setup.worktree.clone(),
@@ -9208,12 +9225,53 @@ mod project_settings_update_tests {
     }
 
     #[gpui::test]
+    async fn test_writes_to_oneide_when_both_folders_have_settings(cx: &mut TestAppContext) {
+        let setup = init_test(cx, Some(r#"{ "tab_size": 2 }"#)).await;
+        setup
+            .fs
+            .create_dir("/project/.oneide".as_ref())
+            .await
+            .expect("folder created");
+        setup
+            .fs
+            .insert_file("/project/.oneide/settings.json", b"{}".to_vec())
+            .await;
+        cx.executor().run_until_parked();
+
+        let entry = ProjectSettingsUpdateEntry {
+            worktree_id: setup.worktree_id,
+            directory: RelPath::empty_arc(),
+            settings_window: WeakEntity::new_invalid(),
+            project: setup.project.downgrade(),
+            worktree: setup.worktree,
+            update: Box::new(|content, _cx| {
+                content.project.all_languages.defaults.tab_size = Some(NonZeroU32::new(4).unwrap());
+            }),
+        };
+        cx.update(|cx| ProjectSettingsUpdateQueue::enqueue(cx, entry));
+        cx.executor().run_until_parked();
+
+        let preferred = setup
+            .fs
+            .load("/project/.oneide/settings.json".as_ref())
+            .await
+            .expect("settings in use");
+        assert!(preferred.contains("\"tab_size\": 4"), "{preferred}");
+        let shadowed = setup
+            .fs
+            .load("/project/.zed/settings.json".as_ref())
+            .await
+            .expect("settings that are not in use");
+        assert_eq!(shadowed, r#"{ "tab_size": 2 }"#);
+    }
+
+    #[gpui::test]
     async fn test_handles_dropped_worktree(cx: &mut TestAppContext) {
         let setup = init_test(cx, Some("{}")).await;
 
         let entry = ProjectSettingsUpdateEntry {
             worktree_id: setup.worktree_id,
-            rel_path: setup.rel_path.clone(),
+            directory: RelPath::empty_arc(),
             settings_window: WeakEntity::new_invalid(),
             project: setup.project.downgrade(),
             worktree: WeakEntity::new_invalid(),
@@ -9285,7 +9343,7 @@ mod project_settings_update_tests {
 
         let entry = ProjectSettingsUpdateEntry {
             worktree_id: setup.worktree_id,
-            rel_path: setup.rel_path.clone(),
+            directory: RelPath::empty_arc(),
             settings_window: settings_window.downgrade(),
             project: setup.project.downgrade(),
             worktree: setup.worktree.clone(),

@@ -479,7 +479,7 @@ async fn test_a_password_in_a_url_goes_to_the_keychain(cx: &mut TestAppContext) 
     cx.dispatch_action(menu::Confirm);
     fixture.wait_until("the dialog is closed", cx, |this, cx| !this.has_dialog(cx));
 
-    let file = std::fs::read_to_string(fixture.folder.join(".zed/data-sources.json")).unwrap();
+    let file = std::fs::read_to_string(fixture.folder.join(".oneide/data-sources.json")).unwrap();
     assert!(file.contains("\"Library\""), "{file}");
     assert!(!file.contains("s3cret"), "{file}");
     let (key, source) = fixture.store.read_with(cx, |store, _| {

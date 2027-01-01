@@ -18,7 +18,10 @@ use gpui::{
 };
 use language::{Buffer, BufferSnapshot, File};
 use lsp::LanguageServerId;
-use project::{CodeAction, LspAction, Project, ProjectPath, ProjectTransaction, WorktreeId};
+use project::{
+    CodeAction, LspAction, Project, ProjectPath, ProjectTransaction, WorktreeId,
+    project_settings::project_file_in_use,
+};
 use serde::{Deserialize, Serialize};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsLocation, SettingsStore};
 use spell_checker::{SpellScope, Speller, TypoContext};
@@ -1010,17 +1013,22 @@ async fn save_to_project(
     word: String,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let path: Arc<RelPath> = paths::local_settings_file_relative_path().into();
-    let creation = project.update(cx, |project, cx| {
+    let (path, creation) = project.update(cx, |project, cx| {
         let worktree = project
             .worktree_for_id(worktree_id, cx)
             .context("the project folder is closed")?;
-        anyhow::Ok(worktree.update(cx, |worktree, cx| {
+        let path = project_file_in_use(
+            worktree.read(cx),
+            RelPath::empty(),
+            paths::local_settings_file_relative_paths(),
+        );
+        let creation = worktree.update(cx, |worktree, cx| {
             worktree
                 .entry_for_path(&path)
                 .is_none()
                 .then(|| worktree.create_entry(path.clone(), false, None, cx))
-        }))
+        });
+        anyhow::Ok((path, creation))
     })?;
     if let Some(creation) = creation {
         creation
@@ -1359,7 +1367,7 @@ mod tests {
         assert_eq!(test.typos(), ["Xyzzyx"]);
         let project_settings = test
             .fs
-            .load(path!("/project/.zed/settings.json").as_ref())
+            .load(path!("/project/.oneide/settings.json").as_ref())
             .await
             .unwrap();
         assert!(project_settings.contains("frobnitz"), "{project_settings}");

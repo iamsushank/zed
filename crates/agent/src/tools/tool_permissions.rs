@@ -80,13 +80,22 @@ pub fn global_skill_settings_kind(
     global_skill_path.map(|_| SensitiveSettingsKind::AgentSkills)
 }
 
+/// Whether a part of the path is a folder of project settings, in any case of its letters.
+fn is_local_settings_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        paths::local_settings_folder_names()
+            .into_iter()
+            .any(|folder| component_matches_ignore_ascii_case(component.as_os_str(), folder))
+    })
+}
+
 /// Returns the kind of sensitive settings or agent skills location this path targets, if any:
-/// either inside a `.zed/` local-settings directory, inside `.agents/skills/`, or inside
+/// either inside a `.oneide/` or `.zed/` local-settings directory, inside `.agents/skills/`, or inside
 /// the global config dir.
 ///
 /// `canonical_worktree_roots` should be the result of
 /// [`canonicalize_worktree_roots`]; it's used to re-check the local
-/// `.zed/` and `.agents/skills/` protections against the canonical form
+/// `.oneide/`, `.zed/` and `.agents/skills/` protections against the canonical form
 /// of `path`, which catches two classes of bypass that the raw-component
 /// scan misses:
 ///
@@ -102,21 +111,17 @@ pub fn global_skill_settings_kind(
 /// After canonicalizing we strip the matching worktree root before
 /// re-scanning components, so that a worktree literally rooted at a path
 /// like `~/projects/.zed/foo` doesn't classify every file inside it as
-/// `.zed/` local-settings — only files that have `.zed` (or
+/// local-settings — only files that have `.oneide`, `.zed` (or
 /// `.agents/skills`) inside the worktree are flagged.
 pub async fn sensitive_settings_kind(
     path: &Path,
     canonical_worktree_roots: &[PathBuf],
     fs: &dyn Fs,
 ) -> Option<SensitiveSettingsKind> {
-    let local_settings_folder = paths::local_settings_folder_name();
-
     // Fast path: scan the raw path components before any I/O. Covers the
     // common case where the agent passes a path that literally contains
-    // `.zed/` or `.agents/skills/`.
-    if path.components().any(|component| {
-        component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
-    }) {
+    // `.oneide/`, `.zed/` or `.agents/skills/`.
+    if is_local_settings_path(path) {
         return Some(SensitiveSettingsKind::Local);
     }
 
@@ -133,9 +138,7 @@ pub async fn sensitive_settings_kind(
                 continue;
             };
 
-            if relative.components().any(|component| {
-                component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
-            }) {
+            if is_local_settings_path(relative) {
                 return Some(SensitiveSettingsKind::Local);
             }
             if is_agents_skills_path(relative) {
@@ -442,10 +445,7 @@ pub fn authorize_file_edit(
     // worktree, but we can short-circuit straight to the appropriate
     // SensitiveSettingsKind on these fast paths and skip the async
     // `sensitive_settings_kind` canonicalization step below.
-    let local_settings_folder = paths::local_settings_folder_name();
-    let is_local_settings = path.components().any(|component| {
-        component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
-    });
+    let is_local_settings = is_local_settings_path(path);
     let is_agents_skills = is_agents_skills_path(path);
 
     cx.spawn(async move |cx| {
@@ -1016,5 +1016,75 @@ mod tests {
                 resolved
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_both_project_folders_are_sensitive(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/root/project"),
+            json!({
+                ".oneide": { "nested": {}, "settings.json": "{}" },
+                ".zed": { "settings.json": "{}" },
+                "sub": { ".oneide": {}, ".zed": {} },
+                "src": {}
+            }),
+        )
+        .await;
+        fs.create_symlink(
+            path!("/root/project/new_link").as_ref(),
+            PathBuf::from(".oneide"),
+        )
+        .await
+        .expect("should create symlink");
+        fs.create_symlink(
+            path!("/root/project/old_link").as_ref(),
+            PathBuf::from(".zed"),
+        )
+        .await
+        .expect("should create symlink");
+
+        let project = Project::test(fs.clone(), [path!("/root/project").as_ref()], cx).await;
+        cx.run_until_parked();
+        let fs: Arc<dyn Fs> = fs;
+        let roots = worktree_roots(&project, &fs, cx).await;
+
+        for path in [
+            "project/.oneide/settings.json",
+            "project/.ONEIDE/settings.json",
+            "project/.OneIDE/new.json",
+            "project/.oneide",
+            "project/sub/.oneide/tasks.json",
+            "project/.zed/settings.json",
+            "project/.ZED/debug.json",
+            "project/sub/.zed/tasks.json",
+            path!("/root/project/src/../.oneide/settings.json"),
+            path!("/root/project/new_link/settings.json"),
+            path!("/root/project/new_link/nested/file"),
+            path!("/root/project/old_link/settings.json"),
+        ] {
+            assert!(
+                matches!(
+                    sensitive_settings_kind(Path::new(path), &roots, fs.as_ref()).await,
+                    Some(SensitiveSettingsKind::Local)
+                ),
+                "{path} should be protected"
+            );
+        }
+
+        for path in [
+            "project/src/settings.json",
+            "project/oneide/settings.json",
+            "project/.oneide-backup/settings.json",
+        ] {
+            assert!(
+                sensitive_settings_kind(Path::new(path), &roots, fs.as_ref())
+                    .await
+                    .is_none(),
+                "{path} should not be protected"
+            );
+        }
     }
 }

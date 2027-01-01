@@ -4029,13 +4029,13 @@ impl Project {
                 Err(InvalidSettingsError::LocalSettings { message, path }) => {
                     let message = format!("Failed to set local settings in {path:?}:\n{message}");
                     cx.emit(Event::Toast {
-                        notification_id: format!("local-settings-{path:?}").into(),
+                        notification_id: local_settings_notification_id(path.as_std_path()),
                         link: None,
                         message,
                     });
                 }
                 Ok(path) => cx.emit(Event::HideToast {
-                    notification_id: format!("local-settings-{path:?}").into(),
+                    notification_id: local_settings_notification_id(path),
                 }),
                 Err(_) => {}
             },
@@ -7386,6 +7386,12 @@ impl Completion {
         }
         None
     }
+}
+
+/// One notification for each directory, whether the settings in it come from `.oneide` or `.zed`.
+fn local_settings_notification_id(settings_file: &Path) -> SharedString {
+    let directory = settings_file.parent().and_then(Path::parent);
+    format!("local-settings-{directory:?}").into()
 }
 
 fn proto_to_prompt(level: proto::language_server_prompt_request::Level) -> gpui::PromptLevel {

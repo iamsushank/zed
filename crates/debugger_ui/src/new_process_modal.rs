@@ -1065,7 +1065,7 @@ impl DebugDelegate {
                     };
 
                     match path.components().next_back() {
-                        Some(".zed") => {
+                        Some(name) if paths::local_settings_folder_names().contains(&name) => {
                             path.push(RelPath::from_unix_str("debug.json").unwrap());
                         }
                         Some(".vscode") => {
@@ -1162,7 +1162,9 @@ impl DebugDelegate {
                         id: _,
                         directory_in_worktree: dir,
                         id_base: _,
-                    } => dir.ends_with(RelPath::from_unix_str(".zed").unwrap()),
+                    } => dir
+                        .file_name()
+                        .is_some_and(|name| paths::local_settings_folder_names().contains(&name)),
                     _ => false,
                 });
 

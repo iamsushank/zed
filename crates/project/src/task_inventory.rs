@@ -77,6 +77,13 @@ impl InventoryContents for DebugScenario {
     const LABEL: &'static str = "debug scenarios";
 }
 
+/// Whether the directory is a `.oneide` or `.zed` folder, whose files hide those of `.vscode`.
+fn is_project_folder(directory: &RelPath) -> bool {
+    directory
+        .file_name()
+        .is_some_and(|name| paths::local_settings_folder_names().contains(&name))
+}
+
 #[derive(Debug)]
 struct InventoryFor<T> {
     global: HashMap<PathBuf, Vec<T>>,
@@ -89,18 +96,15 @@ impl<T: InventoryContents> InventoryFor<T> {
         worktree: WorktreeId,
     ) -> impl '_ + Iterator<Item = (TaskSourceKind, T)> {
         let worktree_dirs = self.worktree.get(&worktree);
-        let has_zed_dir = worktree_dirs
-            .map(|dirs| {
-                dirs.keys()
-                    .any(|dir| dir.file_name().is_some_and(|name| name == ".zed"))
-            })
+        let has_project_folder = worktree_dirs
+            .map(|dirs| dirs.keys().any(|dir| is_project_folder(dir)))
             .unwrap_or(false);
 
         worktree_dirs
             .into_iter()
             .flatten()
             .filter(move |(directory, _)| {
-                !(has_zed_dir && directory.file_name().is_some_and(|name| name == ".vscode"))
+                !(has_project_folder && directory.file_name().is_some_and(|name| name == ".vscode"))
             })
             .flat_map(|(directory, templates)| {
                 templates.iter().map(move |template| (directory, template))
@@ -149,7 +153,7 @@ impl<T> Default for InventoryFor<T> {
 pub enum TaskSourceKind {
     /// bash-like commands spawned by users, not associated with any path
     UserInput,
-    /// Tasks from the worktree's .zed/task.json
+    /// Tasks from the worktree's .oneide/tasks.json or .zed/tasks.json
     Worktree {
         id: WorktreeId,
         directory_in_worktree: Arc<RelPath>,
@@ -511,14 +515,11 @@ impl Inventory {
         });
         let buffer = location.map(|location| location.buffer.clone());
 
-        let worktrees_with_zed_tasks: HashSet<WorktreeId> = self
+        let worktrees_with_project_tasks: HashSet<WorktreeId> = self
             .templates_from_settings
             .worktree
             .iter()
-            .filter(|(_, dirs)| {
-                dirs.keys()
-                    .any(|dir| dir.file_name().is_some_and(|name| name == ".zed"))
-            })
+            .filter(|(_, dirs)| dirs.keys().any(|dir| is_project_folder(dir)))
             .map(|(id, _)| *id)
             .collect();
 
@@ -537,7 +538,7 @@ impl Inventory {
                     ..
                 } = task_kind
                 {
-                    !(worktrees_with_zed_tasks.contains(id)
+                    !(worktrees_with_project_tasks.contains(id)
                         && dir.file_name().is_some_and(|name| name == ".vscode"))
                 } else {
                     true
@@ -719,7 +720,7 @@ impl Inventory {
             .collect()
     }
 
-    /// Returns all task templates loaded from worktree `.zed/tasks.json` and global `tasks.json`,
+    /// Returns all task templates loaded from worktree `.oneide/tasks.json` (or `.zed/tasks.json`) and global `tasks.json`,
     /// preserving file order within each source.
     pub fn file_based_templates(
         &self,
@@ -733,7 +734,7 @@ impl Inventory {
         templates
     }
 
-    /// Returns all debug scenarios loaded from worktree `.zed/debug.json` and global `debug.json`,
+    /// Returns all debug scenarios loaded from worktree `.oneide/debug.json` (or `.zed/debug.json`) and global `debug.json`,
     /// preserving file order within each source.
     pub fn file_based_debug_scenarios(
         &self,
