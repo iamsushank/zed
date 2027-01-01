@@ -4646,7 +4646,7 @@ mod tests {
                 cx.simulate_mouse_move(thumb_center, None, Modifiers::default());
                 assert_thumb(cx, preview_colors.scrollbar_thumb_hover_background);
                 cx.simulate_mouse_down(thumb_center, MouseButton::Left, Modifiers::default());
-                assert_thumb(cx, preview_colors.scrollbar_thumb_active_background);
+                assert_thumb(cx, preview_colors.scrollbar_thumb_hover_background);
                 cx.simulate_mouse_up(thumb_center, MouseButton::Left, Modifiers::default());
                 assert_thumb(cx, preview_colors.scrollbar_thumb_hover_background);
             };

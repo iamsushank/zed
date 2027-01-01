@@ -3827,7 +3827,7 @@ pub mod tests {
                         .colors()
                         .editor_document_highlight_bracket_background;
 
-                    let highlights: Vec<_> = expected_highlights
+                    let mut highlights: Vec<_> = expected_highlights
                         .into_iter()
                         .map(|(range, color_type)| {
                             let color = match color_type {
@@ -3839,6 +3839,8 @@ pub mod tests {
                             (range, color)
                         })
                         .collect();
+                    // The editor orders highlights of one range by color, which the theme decides.
+                    highlights.sort_by_key(|(range, color)| (range.start, range.end, *color));
 
                     assert_eq!(
                         search_view.results_editor.update(cx, |editor, cx| editor
