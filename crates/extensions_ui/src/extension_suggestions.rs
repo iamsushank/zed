@@ -589,16 +589,15 @@ mod tests {
                 .join(EMMET_EXTENSION_ID),
             "simulated install failure".into(),
         );
-        cx.update(|cx| {
-            ExtensionStore::global(cx).update(cx, |store, cx| {
-                store.install_latest_extension(Arc::from(EMMET_EXTENSION_ID), cx);
-            });
+        // The download is unpacked on a real thread, which the test executor does not wait for.
+        cx.executor().allow_parking();
+        let store = cx.update(|cx| ExtensionStore::global(cx));
+        store.update(cx, |store, cx| {
+            store.install_latest_extension(Arc::from(EMMET_EXTENSION_ID), cx);
         });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            let store = ExtensionStore::global(cx);
-            let store = store.read(cx);
-            assert_eq!(store.outstanding_operations().len(), 0);
+        cx.condition(&store, |store, _| store.outstanding_operations().is_empty())
+            .await;
+        store.read_with(cx, |store, _| {
             assert_eq!(store.installed_extensions().len(), 0);
         });
         let (workspace, cx) = open_test_workspace(&app_state, cx).await;
