@@ -1,10 +1,7 @@
 use super::*;
 
 impl GutterDimensions {
-    /// The width of the space reserved for the fold indicators,
-    /// use alongside 'justify_end' and `gutter_width` to
-    /// right align content with the line numbers
-    /// The column of the fold arrows, which ends at the border of the gutter.
+    /// The width of the column of the fold arrows, which ends at the border of the gutter.
     pub fn fold_area_width(&self) -> Pixels {
         px(16.)
     }
@@ -63,7 +60,6 @@ impl EditorSnapshot {
         if folded || is_foldable {
             Some(
                 Disclosure::new(("gutter_crease", buffer_row.0), !folded)
-                    .toggle_state(folded)
                     .on_click(window.listener_for(&editor, move |this, _e, window, cx| {
                         if folded {
                             this.unfold_at(buffer_row, window, cx);
