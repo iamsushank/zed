@@ -1045,8 +1045,8 @@ mod tests {
                 args: vec![String::from("-l")],
                 env: [
                     ("ZED_ENV_TEST", "zed-terminal-canary"),
-                    ("ZED_TERM", "true"),
-                    ("TERM_PROGRAM", "zed"),
+                    ("ONEIDE_TERM", "true"),
+                    ("TERM_PROGRAM", "OneIDE"),
                     ("TERM", "xterm-256color"),
                     ("COLORTERM", "truecolor"),
                     ("TERM_PROGRAM_VERSION", "0.0.0"),
