@@ -161,6 +161,7 @@
   {
     "context": "Workspace",
     "bindings": {
+      "cmd-s": "workspace::SaveAll",
       "cmd-shift-f12": "workspace::ToggleAllDocks",
       "cmd-shift-f": "text_finder::Toggle",
       "cmd-shift-r": ["pane::DeploySearch", { "replace_enabled": true }],

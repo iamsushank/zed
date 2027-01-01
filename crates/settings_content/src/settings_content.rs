@@ -790,7 +790,6 @@ pub struct ExtensionsSettingsContent {
     strum::VariantArray,
 )]
 pub enum BaseKeymapContent {
-    VSCode,
     // Settings may still name a key map that no longer exists; they get the default one.
     #[default]
     #[serde(
@@ -803,17 +802,28 @@ pub enum BaseKeymapContent {
         alias = "TextMate"
     )]
     JetBrains,
+    IntelliJClassic,
+    VSCode,
+    Eclipse,
+    NetBeans,
+    VisualStudio,
+    ReSharper,
     None,
 }
 
 impl strum::VariantNames for BaseKeymapContent {
     const VARIANTS: &'static [&'static str] = &[
-        "VS Code",
         if cfg!(target_os = "macos") {
             "macOS"
         } else {
             "Windows"
         },
+        "IntelliJ IDEA Classic",
+        "VS Code",
+        "Eclipse",
+        "NetBeans",
+        "Visual Studio",
+        "ReSharper",
         "None",
     ];
 }

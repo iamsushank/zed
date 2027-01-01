@@ -149,6 +149,7 @@
   {
     "context": "Workspace",
     "bindings": {
+      "ctrl-s": "workspace::SaveAll",
       "ctrl-shift-f12": "workspace::ToggleAllDocks",
       "ctrl-shift-r": ["pane::DeploySearch", { "replace_enabled": true }],
       "alt-shift-f10": "task::Spawn",

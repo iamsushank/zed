@@ -27,8 +27,13 @@
   // This setting can take the following values:
   //
   // 1. "JetBrains"
-  // 2. "VSCode"
-  // 3. "None"
+  // 2. "IntelliJClassic"
+  // 3. "VSCode"
+  // 4. "Eclipse"
+  // 5. "NetBeans"
+  // 6. "VisualStudio"
+  // 7. "ReSharper"
+  // 8. "None"
   "base_keymap": "JetBrains",
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to JetBrains Mono
