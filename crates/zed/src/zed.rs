@@ -121,6 +121,7 @@ use workspace::{CloseProject, CloseWindow, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
 use zed_actions::{
     About, OpenBrowser, OpenProjectTasks, OpenServerSettings, OpenSettingsFile, Quit,
+    ToggleFullScreen,
 };
 
 pub struct CrashHandler(pub Arc<crashes::Client>);
@@ -152,8 +153,6 @@ actions!(
         ShowDefaultSemanticTokenRules,
         /// Shows all hidden windows.
         ShowAll,
-        /// Toggles fullscreen mode.
-        ToggleFullScreen,
         /// Zooms the window.
         Zoom,
         /// Triggers a test panic for debugging.
@@ -6484,6 +6483,34 @@ mod tests {
         cx.update(|cx| {
             // Make sure it doesn't panic.
             KeymapFile::generate_json_schema_for_registered_actions(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_every_action_in_the_table_is_registered(cx: &mut gpui::TestAppContext) {
+        use zed_actions::action_table::ACTIONS;
+
+        init_keymap_test(cx);
+        cx.update(|cx| {
+            let mut ids = collections::HashSet::default();
+            let failures = ACTIONS
+                .iter()
+                .filter_map(|entry| {
+                    assert!(ids.insert(entry.id), "{} is listed twice", entry.id);
+                    let arguments = entry
+                        .arguments
+                        .map(|arguments| serde_json::from_str(arguments))
+                        .transpose();
+                    match arguments {
+                        Ok(arguments) => cx
+                            .build_action(entry.action, arguments)
+                            .err()
+                            .map(|error| format!("{}: {error}", entry.id)),
+                        Err(error) => Some(format!("{}: {error}", entry.id)),
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert!(failures.is_empty(), "{failures:#?}");
         });
     }
 

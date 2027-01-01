@@ -12,6 +12,8 @@ use std::{path::PathBuf, sync::Arc};
 // https://github.com/mmastrac/rust-ctor/issues/280
 pub fn init() {}
 
+pub mod action_table;
+
 /// Opens a URL in the system's default web browser.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = one_ide)]
@@ -59,6 +61,10 @@ actions!(
         About,
         /// Views open source licenses.
         OpenLicenses,
+        /// Reveals the log file in the system file manager.
+        RevealLogInFileManager,
+        /// Toggles fullscreen mode.
+        ToggleFullScreen,
         /// Opens the performance profiler.
         OpenPerformanceProfiler,
     ]

@@ -10361,11 +10361,11 @@ actions!(
     one_ide,
     [
         /// Opens the Zed log file.
-        OpenLog,
-        /// Reveals the Zed log file in the system file manager.
-        RevealLogInFileManager
+        OpenLog
     ]
 );
+
+pub use zed_actions::RevealLogInFileManager;
 
 fn serialize_pane_handle(
     pane_handle: &Entity<Pane>,
