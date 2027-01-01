@@ -20,23 +20,23 @@ pub enum OpenBehavior {
     #[default]
     Default,
     /// Always create a new window. No matching against existing worktrees.
-    /// Corresponds to `zed -n`.
+    /// Corresponds to `oneide -n`.
     AlwaysNew,
     /// Create a new window unless opening a subpath of an existing project.
     PreferNewWindow,
     /// Match broadly including subdirectories, and fall back to any existing
-    /// window if no worktree matched. Corresponds to `zed -a`.
+    /// window if no worktree matched. Corresponds to `oneide -a`.
     Add,
     /// Open directories as a new workspace in the current Zed window's sidebar.
     /// Reuse existing windows for files in open worktrees.
-    /// Corresponds to `zed -e`.
+    /// Corresponds to `oneide -e`.
     ExistingWindow,
     /// New window for directories, reuse existing window for files in open
     /// worktrees. The classic pre-sidebar behavior.
-    /// Corresponds to `zed --classic`.
+    /// Corresponds to `oneide --classic`.
     Classic,
     /// Replace the content of an existing window with a new workspace.
-    /// Corresponds to `zed -r`.
+    /// Corresponds to `oneide -r`.
     Reuse,
 }
 

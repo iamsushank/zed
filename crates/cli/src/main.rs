@@ -55,21 +55,21 @@ trait InstalledApp {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "zed",
+    name = "oneide",
     disable_version_flag = true,
     before_help = "The One IDE CLI binary.
 This CLI is a separate binary that invokes One IDE.
 
 Examples:
-    `zed`
+    `oneide`
           Simply opens One IDE
-    `zed --foreground`
+    `oneide --foreground`
           Runs in foreground (shows all logs)
-    `zed path-to-your-project`
+    `oneide path-to-your-project`
           Open your project in One IDE
-    `zed -n path-to-file `
+    `oneide -n path-to-file `
           Open file/folder in a new window",
-    after_help = "To read from stdin, append '-', e.g. 'ps axf | zed -'"
+    after_help = "To read from stdin, append '-', e.g. 'ps axf | oneide -'"
 )]
 struct Args {
     /// Wait for all of the given paths to be opened/closed before exiting.
@@ -98,7 +98,7 @@ struct Args {
     #[cfg_attr(target_os = "windows", doc = "`%LOCALAPPDATA%\\OneIDE`.")]
     #[cfg_attr(
         not(any(target_os = "windows", target_os = "macos")),
-        doc = "`$XDG_DATA_HOME/zed`."
+        doc = "`$XDG_DATA_HOME/oneide`."
     )]
     #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
     user_data_dir: Option<String>,
@@ -110,13 +110,13 @@ struct Args {
     /// Print One IDE's version and the app path.
     #[arg(short, long)]
     version: bool,
-    /// Run zed in the foreground (useful for debugging)
+    /// Run One IDE in the foreground (useful for debugging)
     #[arg(long)]
     foreground: bool,
-    /// Custom path to One IDE.app or the zed binary
-    #[arg(long)]
+    /// Custom path to One IDE.app or its binary
+    #[arg(long = "oneide", alias = "zed", value_name = "PATH")]
     zed: Option<PathBuf>,
-    /// Run zed in dev-server mode
+    /// Run One IDE in dev-server mode
     #[arg(long)]
     dev_server_token: Option<String>,
     /// The username and WSL distribution to use when opening paths. If not specified,
@@ -131,7 +131,7 @@ struct Args {
     #[cfg(target_os = "windows")]
     #[arg(long, value_name = "USER@DISTRO")]
     wsl: Option<String>,
-    /// Not supported in Zed CLI, only supported on One IDE binary
+    /// Not supported by this command, only by the One IDE binary
     /// Will attempt to give the correct command to run
     #[arg(long)]
     system_specs: bool,
@@ -168,7 +168,7 @@ struct Args {
 
 /// Returns whether a `--diff` argument refers to an existing path, allowing a
 /// trailing `:line:column` suffix (parsed later by the One IDE side, matching how
-/// regular `zed path:line:column` arguments are handled).
+/// regular `oneide path:line:column` arguments are handled).
 fn diff_path_exists(diff_path: &str) -> bool {
     Path::new(diff_path).exists() || PathWithPosition::parse_str(diff_path).path.exists()
 }
@@ -812,7 +812,7 @@ fn anonymous_fd(path: &str) -> Option<fs::File> {
 }
 
 /// Shows an interactive prompt asking the user to choose the default open
-/// behavior for `zed <path>`. Returns `None` if the prompt cannot be shown
+/// behavior for `oneide <path>`. Returns `None` if the prompt cannot be shown
 /// (e.g. stdin is not a terminal) or the user cancels.
 fn prompt_open_behavior() -> Option<cli::CliBehaviorSetting> {
     if !std::io::stdin().is_terminal() {
@@ -823,14 +823,14 @@ fn prompt_open_behavior() -> Option<cli::CliBehaviorSetting> {
     let items = [
         format!(
             "Add to existing One IDE window ({})",
-            blue.apply_to("zed --existing")
+            blue.apply_to("oneide --existing")
         ),
-        format!("Open a new window ({})", blue.apply_to("zed --classic")),
+        format!("Open a new window ({})", blue.apply_to("oneide --classic")),
     ];
 
     let prompt = format!(
         "Configure default behavior for {}\n{}",
-        blue.apply_to("zed <path>"),
+        blue.apply_to("oneide <path>"),
         console::style("You can change this later in One IDE settings"),
     );
 

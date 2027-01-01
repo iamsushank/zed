@@ -379,11 +379,9 @@ pub struct SettingsContent {
     pub agent: Option<AgentSettingsContent>,
     pub agent_servers: Option<AllAgentServersSettings>,
 
-    /// This base keymap settings adjusts the default keybindings in Zed to be similar
-    /// to other common code editors. By default, Zed uses its own keymap, which
-    /// corresponds to the "Zed" setting.
+    /// The key bindings to start from. Each choice follows another common code editor.
     ///
-    /// Default: Zed
+    /// Default: JetBrains
     pub base_keymap: Option<BaseKeymapContent>,
 
     pub debugger: Option<DebuggerSettingsContent>,
