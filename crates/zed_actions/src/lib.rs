@@ -55,7 +55,7 @@ actions!(
         OpenServerSettings,
         /// Quits the application.
         Quit,
-        /// Shows information about Zed.
+        /// Shows information about One IDE.
         About,
         /// Views open source licenses.
         OpenLicenses,

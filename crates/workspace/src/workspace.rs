@@ -10358,9 +10358,9 @@ pub fn restore_native_window_state(
 actions!(
     zed,
     [
-        /// Opens the Zed log file.
+        /// Opens the One IDE log file.
         OpenLog,
-        /// Reveals the Zed log file in the system file manager.
+        /// Reveals the One IDE log file in the system file manager.
         RevealLogInFileManager
     ]
 );

@@ -779,9 +779,16 @@ impl DebugPanel {
                             window.dispatch_action(crate::Start.boxed_clone(), cx);
                         },
                     )
-                    .entry("Open Documentation", None, |_, cx| {
-                        cx.open_url("https://zed.dev/docs/debugger");
-                    })
+                    .entry(
+                        "Edit debug.json",
+                        Some(zed_actions::OpenProjectDebugTasks.boxed_clone()),
+                        |window, cx| {
+                            window.dispatch_action(
+                                zed_actions::OpenProjectDebugTasks.boxed_clone(),
+                                cx,
+                            );
+                        },
+                    )
                     .entry(
                         "Copy Debug Adapter Arguments",
                         Some(CopyDebugAdapterArguments.boxed_clone()),
