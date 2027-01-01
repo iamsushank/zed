@@ -2,7 +2,6 @@ Browse Extensions
 Edit Keybindings
 Edit Project Tasks
 Run a Task
-Test Audio
 accessible_mode
 active_pane_modifiers.border_size
 active_pane_modifiers.inactive_opacity
@@ -42,10 +41,7 @@ agent_buffer_font_size
 agent_servers
 agent_ui_font_family
 agent_ui_font_size
-audio.experimental.input_audio_device
-audio.experimental.output_audio_device
 auto_signature_help
-auto_update
 autosave$
 autosave.after_delay.milliseconds
 autoscroll_on_clicks
@@ -58,8 +54,6 @@ buffer_font_size
 buffer_font_weight
 buffer_line_height
 buffer_line_height$
-calls.mute_on_join
-calls.share_on_join
 centered_layout.left_padding
 centered_layout.right_padding
 cli_default_open_behavior
@@ -367,7 +361,6 @@ search.whole_word
 search_wrap
 seed_search_query_from_cursor
 selection_highlight
-server_url
 session.restore_unsaved_buffers
 session.trust_all_projects
 settings_profiles
@@ -392,8 +385,6 @@ tabs.file_icons
 tabs.git_status
 tabs.show_close_button
 tabs.show_diagnostics
-telemetry.diagnostics
-telemetry.metrics
 terminal.alternate_scroll
 terminal.bell
 terminal.blinking
@@ -443,11 +434,7 @@ title_bar.show
 title_bar.show_branch_name
 title_bar.show_branch_status_icon
 title_bar.show_menus
-title_bar.show_onboarding_banner
 title_bar.show_project_items
-title_bar.show_sign_in
-title_bar.show_user_menu
-title_bar.show_user_picture
 title_bar.show_worktree_name
 toolbar.agent_review
 toolbar.breadcrumbs

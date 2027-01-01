@@ -145,7 +145,7 @@ fn stripe_badge(count: usize, cx: &App) -> impl IntoElement {
     h_flex()
         .absolute()
         .top_0()
-        .left(rems(15. / 15.))
+        .left(rems(1.))
         .min_w(rems(13. / 15.))
         .h(rems(13. / 15.))
         .px(rems(3. / 15.))

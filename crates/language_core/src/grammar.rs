@@ -427,7 +427,7 @@ impl Grammar {
     ) -> Result<Self> {
         let name = &config.name;
         match query_file {
-            QueryFile::Highlights => self.with_highlights_query(query),
+            QueryFile::Highlights => self.with_highlights_query(query, name),
             QueryFile::Brackets => self.with_brackets_query(query, name),
             QueryFile::Indents => self.with_indents_query(query, name),
             QueryFile::Outline => self.with_outline_query(query, name),
@@ -446,22 +446,34 @@ impl Grammar {
         }
     }
 
-    fn with_highlights_query(mut self, query: Query) -> Result<Self> {
-        let mut identifier_capture_indices = Vec::new();
-        for name in [
-            "variable",
-            "constant",
-            "constructor",
-            "function",
-            "function.method",
-            "function.method.call",
-            "function.special",
-            "property",
-            "type",
-            "type.interface",
-        ] {
-            identifier_capture_indices.extend(query.capture_index_for_name(name));
-        }
+    fn with_highlights_query(mut self, query: Query, language_name: &LanguageName) -> Result<Self> {
+        let language_suffix = format!(".{}", language_name.as_ref().to_lowercase());
+        let is_identifier = |name: &str| {
+            matches!(
+                name,
+                "variable"
+                    | "constant"
+                    | "constructor"
+                    | "function"
+                    | "function.method"
+                    | "function.method.call"
+                    | "function.special"
+                    | "property"
+                    | "type"
+                    | "type.interface"
+            )
+        };
+        let identifier_capture_indices = query
+            .capture_names()
+            .iter()
+            .zip(0..)
+            .filter(|(name, _)| match name.strip_suffix(&language_suffix) {
+                // A language that has its own colors splits types further, as in `type.trait.rust`.
+                Some(name) => is_identifier(name) || name.starts_with("type."),
+                None => is_identifier(name),
+            })
+            .map(|(_, index)| index)
+            .collect();
 
         self.highlights_config = Some(HighlightsConfig {
             query,
