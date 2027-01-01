@@ -217,7 +217,7 @@ mod tests {
             assert_eq!(icon_only.chevron, None);
             assert_eq!(
                 icon_only.icon,
-                Some("icons/file_icons/folder.svg".into()),
+                Some("icon_themes/islands/folder_dark.svg".into()),
                 "`icon` should draw the folder icon and no chevron"
             );
 
@@ -237,7 +237,10 @@ mod tests {
                 both.chevron,
                 Some("icons/file_icons/chevron_right.svg".into())
             );
-            assert_eq!(both.icon, Some("icons/file_icons/folder.svg".into()));
+            assert_eq!(
+                both.icon,
+                Some("icon_themes/islands/folder_dark.svg".into())
+            );
         });
     }
 
@@ -256,7 +259,10 @@ mod tests {
                 collapsed.chevron,
                 Some("icons/file_icons/chevron_right.svg".into())
             );
-            assert_eq!(collapsed.icon, Some("icons/file_icons/folder.svg".into()));
+            assert_eq!(
+                collapsed.icon,
+                Some("icon_themes/islands/folder_dark.svg".into())
+            );
 
             let expanded = FileIcons::get_folder_indicators(FolderIndicator::Both, true, &path, cx);
             assert_eq!(
@@ -265,7 +271,7 @@ mod tests {
             );
             assert_eq!(
                 expanded.icon,
-                Some("icons/file_icons/folder_open.svg".into())
+                Some("icon_themes/islands/folder_dark.svg".into())
             );
         });
     }

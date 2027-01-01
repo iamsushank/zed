@@ -16,9 +16,9 @@ use gpui::{App, Font, HighlightStyle, Pixels, Refineable, ScrollDelta, px};
 use gpui_util::ResultExt;
 use theme::{
     AccentColors, Appearance, AppearanceContent, DEFAULT_DARK_THEME, DEFAULT_ICON_THEME_NAME,
-    GlobalTheme, LoadThemes, PlayerColor, PlayerColors, StatusColors, SyntaxTheme,
-    SystemAppearance, SystemColors, Theme, ThemeColors, ThemeFamily, ThemeRegistry,
-    ThemeSettingsProvider, ThemeStyles, default_color_scales, try_parse_color,
+    GlobalTheme, ISLANDS_LIGHT_ICON_THEME_NAME, LoadThemes, PlayerColor, PlayerColors,
+    StatusColors, SyntaxTheme, SystemAppearance, SystemColors, Theme, ThemeColors, ThemeFamily,
+    ThemeRegistry, ThemeSettingsProvider, ThemeStyles, default_color_scales, try_parse_color,
 };
 
 pub use crate::schema::{
@@ -161,6 +161,22 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     .detach();
 }
 
+/// Names that were built in before: a settings file that still has one counts as not set.
+const REMOVED_THEMES: &[&str] = &[
+    "One Dark",
+    "One Light",
+    "Ayu Dark",
+    "Ayu Light",
+    "Ayu Mirage",
+    "Gruvbox Dark",
+    "Gruvbox Dark Hard",
+    "Gruvbox Dark Soft",
+    "Gruvbox Light",
+    "Gruvbox Light Hard",
+    "Gruvbox Light Soft",
+];
+const REMOVED_ICON_THEME: &str = "Zed (Default)";
+
 fn configured_theme(cx: &mut App) -> Arc<Theme> {
     let themes = ThemeRegistry::default_global(cx);
     let theme_settings = ThemeSettings::get_global(cx);
@@ -171,7 +187,7 @@ fn configured_theme(cx: &mut App) -> Arc<Theme> {
     let theme = match themes.get(&theme_name.0) {
         Ok(theme) => theme,
         Err(err) => {
-            if themes.extensions_loaded() {
+            if themes.extensions_loaded() && !REMOVED_THEMES.contains(&theme_name.0.as_ref()) {
                 log::error!("{err}");
             }
             themes
@@ -192,10 +208,16 @@ fn configured_icon_theme(cx: &mut App) -> Arc<theme::IconTheme> {
     match themes.get_icon_theme(&icon_theme_name.0) {
         Ok(theme) => theme,
         Err(err) => {
-            if themes.extensions_loaded() {
+            if themes.extensions_loaded() && icon_theme_name.0.as_ref() != REMOVED_ICON_THEME {
                 log::error!("{err}");
             }
-            themes.get_icon_theme(DEFAULT_ICON_THEME_NAME).unwrap()
+            let default_name = match *system_appearance {
+                Appearance::Light => ISLANDS_LIGHT_ICON_THEME_NAME,
+                Appearance::Dark => DEFAULT_ICON_THEME_NAME,
+            };
+            themes
+                .get_icon_theme(default_name)
+                .unwrap_or_else(|_| themes.get_icon_theme(DEFAULT_ICON_THEME_NAME).unwrap())
         }
     }
 }
@@ -214,7 +236,7 @@ pub fn reload_icon_theme(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Loads the themes bundled with the Zed binary into the registry.
+/// Loads the bundled themes into the registry.
 pub fn load_bundled_themes(registry: &ThemeRegistry) {
     let theme_paths = registry
         .assets()
@@ -480,5 +502,60 @@ mod bundled_theme_tests {
 
         let refined = refine_theme_family(family);
         assert_eq!(refined.themes.len(), 2);
+    }
+
+    #[test]
+    fn test_bundled_themes_define_the_same_keys() {
+        let families = [
+            include_str!("../../../assets/themes/islands/islands.json"),
+            include_str!("../../../assets/themes/high_contrast/high_contrast.json"),
+            include_str!("../../../assets/themes/solarized/solarized.json"),
+        ];
+        let mut themes = Vec::new();
+        for family in families {
+            let family: serde_json::Value =
+                serde_json::from_str(family).expect("bundled theme should be JSON");
+            themes.extend(
+                family["themes"]
+                    .as_array()
+                    .expect("theme family should list themes")
+                    .clone(),
+            );
+        }
+
+        let names = themes
+            .iter()
+            .filter_map(|theme| theme["name"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Islands Light",
+                "Islands Dark",
+                "High Contrast",
+                "Solarized Light",
+                "Solarized Dark"
+            ]
+        );
+
+        let keys = |value: &serde_json::Value| {
+            value
+                .as_object()
+                .expect("should be an object")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for theme in &themes {
+            assert_eq!(keys(&theme["style"]), keys(&themes[0]["style"]));
+            assert_eq!(
+                keys(&theme["style"]["syntax"]),
+                keys(&themes[0]["style"]["syntax"])
+            );
+        }
+        for family in families {
+            serde_json::from_str::<ThemeFamilyContent>(family)
+                .expect("bundled theme should deserialize");
+        }
     }
 }

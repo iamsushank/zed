@@ -564,11 +564,11 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         assert_eq!(
             theme_registry.list_names(),
             [
+                "Islands Dark",
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
     });
@@ -659,11 +659,11 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             theme_registry.list_names(),
             [
                 "Gruvbox",
+                "Islands Dark",
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
     });
@@ -723,11 +723,11 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             theme_registry.list_names(),
             [
                 "Gruvbox",
+                "Islands Dark",
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
 
