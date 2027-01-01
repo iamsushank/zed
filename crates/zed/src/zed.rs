@@ -6639,14 +6639,11 @@ mod tests {
 
     #[gpui::test]
     fn test_bundled_settings_and_themes(cx: &mut App) {
+        Assets.load_test_fonts(cx);
         cx.text_system()
             .add_fonts(vec![
                 Assets
-                    .load("fonts/lilex/Lilex-Regular.ttf")
-                    .unwrap()
-                    .unwrap(),
-                Assets
-                    .load("fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
+                    .load("fonts/inter/Inter-Regular.otf")
                     .unwrap()
                     .unwrap(),
             ])

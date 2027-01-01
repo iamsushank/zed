@@ -95,8 +95,10 @@ impl IntoGpui for FontFamilyName {
 
     fn into_gpui(self) -> Self::Output {
         match &*self.0 {
-            ".ZedSans" | "Zed Plex Sans" => SharedString::new_static("Inter"),
-            ".ZedMono" | "Zed Plex Mono" => SharedString::new_static("JetBrains Mono"),
+            // The IBM Plex Sans and Lilex names stay as aliases: those fonts are no longer
+            // bundled, and settings files written earlier still name them.
+            ".ZedSans" | "Zed Plex Sans" | "IBM Plex Sans" => SharedString::new_static("Inter"),
+            ".ZedMono" | "Zed Plex Mono" | "Lilex" => SharedString::new_static("JetBrains Mono"),
             _ => SharedString::from(self.0),
         }
     }

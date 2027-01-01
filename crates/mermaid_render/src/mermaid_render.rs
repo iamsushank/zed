@@ -96,7 +96,7 @@ impl Default for MermaidTheme {
         use gpui::rgb;
         Self {
             dark_mode: false,
-            font_family: "IBM Plex Sans".to_string(),
+            font_family: "Inter".to_string(),
             background: rgb(0xffffff).into(),
             surface: rgb(0xf8fafc).into(),
             container: rgb(0xf1f5f9).into(),
@@ -122,10 +122,13 @@ pub fn test_svg_renderer(
     let text_system = Arc::new(gpui::TextSystem::new(platform));
     text_system
         .add_fonts(vec![
-            include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
+            include_bytes!("../../../assets/fonts/inter/Inter-Regular.otf")
                 .as_slice()
                 .into(),
-            include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf")
+            include_bytes!("../../../assets/fonts/inter/Inter-SemiBold.otf")
+                .as_slice()
+                .into(),
+            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf")
                 .as_slice()
                 .into(),
         ])
@@ -146,13 +149,11 @@ mod tests {
         // usvg drops text nodes when it cannot resolve a font. CI need not have
         // the font requested by the test theme installed system-wide.
         let mut db = usvg::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../../assets/fonts/inter/Inter-Regular.otf").to_vec());
         db.load_font_data(
-            include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf").to_vec(),
+            include_bytes!("../../../assets/fonts/inter/Inter-SemiBold.otf").to_vec(),
         );
-        db.load_font_data(
-            include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf").to_vec(),
-        );
-        db.set_sans_serif_family("IBM Plex Sans");
+        db.set_sans_serif_family("Inter");
         let font_resolver = usvg::FontdbResolver::new(move || db);
         let resolvers = usvg::Resolvers {
             font: &font_resolver,

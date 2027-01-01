@@ -290,40 +290,40 @@ mod tests {
         let wide_members = "class User {\n    +String WWWWWWWWWWWWWWWWWWWW\n}";
         let diagrams = [
             (
-                "IBM Plex Sans",
+                "Inter",
                 "classDiagram\nclass A {\n    +MMMMMMMMMMMMMMMM()\n}".to_string(),
             ),
             (
-                "Lilex",
+                "JetBrains Mono",
                 "classDiagram\nclass iiiiiiiiii {\n    +WWWWWWWW()\n}".to_string(),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 format!(
                     "classDiagram\n%%{{init: {{\"themeVariables\": {{\"fontSize\": \"1.5em\"}}}}}}%%\n{wide_members}"
                 ),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 format!(
                     "classDiagram\n%%{{init: {{\"themeVariables\": {{\"fontSize\": \"64px\"}}}}}}%%\n{wide_members}"
                 ),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 "stateDiagram-v2\n    [*] --> Teardown\n    Teardown : members kicked\n    Teardown : group deleted"
                     .to_string(),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 "erDiagram\n    ORDER {\n        string shipping_address_line_one\n    }".to_string(),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 "mindmap\n    root((Root))\n        First\n        second[A<br/>B]".to_string(),
             ),
             (
-                "IBM Plex Sans",
+                "Inter",
                 "classDiagram\nclass 顧客 {\n    +文字列 名前😀\n}".to_string(),
             ),
         ];
@@ -354,11 +354,11 @@ mod tests {
     fn identical_labels_with_different_fonts_get_their_own_widths() {
         let renderer = svg_renderer();
         let theme = MermaidTheme {
-            font_family: "IBM Plex Sans".into(),
+            font_family: "Inter".into(),
             ..MermaidTheme::default()
         };
         let svg = render_mermaid(
-            "flowchart LR\nA[iiiiiiiiiiiiii] --> B[iiiiiiiiiiiiii]\nstyle B font-family:Lilex",
+            "flowchart LR\nA[iiiiiiiiiiiiii] --> B[iiiiiiiiiiiiii]\nstyle B font-family:JetBrains Mono",
             &theme,
             &renderer,
         )
@@ -368,12 +368,12 @@ mod tests {
         assert!(
             labels
                 .iter()
-                .any(|label| label.font_family.contains("IBM Plex Sans"))
+                .any(|label| label.font_family.contains("Inter"))
         );
         assert!(
             labels
                 .iter()
-                .any(|label| label.font_family.contains("Lilex"))
+                .any(|label| label.font_family.contains("JetBrains Mono"))
         );
         for label in labels {
             let width = label.measured_width(&renderer);
@@ -515,7 +515,7 @@ mod tests {
         let control = merman::OperationControl::new();
         let label_measurer = LabelMeasurer {
             svg_renderer: svg_renderer(),
-            font_family: "IBM Plex Sans".to_string(),
+            font_family: "Inter".to_string(),
             measurements: Mutex::new(Measurements {
                 widths: HashMap::new(),
                 remaining_budget: 0,

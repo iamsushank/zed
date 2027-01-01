@@ -45,12 +45,14 @@ use settings_json::{infer_json_indent_size, update_value_in_json_text};
 
 pub const LSP_SETTINGS_SCHEMA_URL_PREFIX: &str = "zed://schemas/settings/lsp/";
 
-const VIRTUAL_FONT_NAMES: [&str; 5] = [
+const VIRTUAL_FONT_NAMES: [&str; 7] = [
     ".SystemUIFont",
     ".ZedMono",
     ".ZedSans",
     "Zed Plex Mono",
     "Zed Plex Sans",
+    "IBM Plex Sans",
+    "Lilex",
 ];
 
 /// A value that can be defined as a user setting.
@@ -3374,6 +3376,8 @@ mod tests {
             (".ZedSans", "Inter"),
             ("Zed Plex Mono", "JetBrains Mono"),
             ("Zed Plex Sans", "Inter"),
+            ("IBM Plex Sans", "Inter"),
+            ("Lilex", "JetBrains Mono"),
         ];
         assert_eq!(resolutions.map(|(name, _)| name), VIRTUAL_FONT_NAMES);
         for (name, expected) in resolutions {
@@ -3390,7 +3394,7 @@ mod tests {
     fn test_font_family_schema_accepts_virtual_aliases() -> Result<()> {
         let schema = SettingsStore::json_schema(&SettingsJsonSchemaParams {
             language_names: &[],
-            font_names: &["IBM Plex Sans".to_string(), "Lilex".to_string()],
+            font_names: &["Helvetica".to_string(), "Menlo".to_string()],
             theme_names: &[],
             icon_theme_names: &[],
             lsp_adapter_names: &[],
@@ -3405,10 +3409,7 @@ mod tests {
             .and_then(Value::as_array)
             .context("FontFamilyName schema should contain allowed font names")?;
 
-        for font_name in ["IBM Plex Sans", "Lilex"]
-            .into_iter()
-            .chain(VIRTUAL_FONT_NAMES)
-        {
+        for font_name in ["Helvetica", "Menlo"].into_iter().chain(VIRTUAL_FONT_NAMES) {
             assert!(
                 font_names
                     .iter()

@@ -61,11 +61,14 @@ impl Assets {
         cx.text_system().add_fonts(embedded_fonts)
     }
 
+    // Lilex lives outside `fonts/`, which releases embed; tests keep it because their
+    // expected positions depend on its metrics.
+    #[cfg(feature = "test-support")]
     pub fn load_test_fonts(&self, cx: &App) {
         cx.text_system()
-            .add_fonts(vec![
-                self.load("fonts/lilex/Lilex-Regular.ttf").unwrap().unwrap(),
-            ])
+            .add_fonts(vec![std::borrow::Cow::Borrowed(
+                include_bytes!("../../../assets/test_fonts/lilex/Lilex-Regular.ttf").as_slice(),
+            )])
             .unwrap()
     }
 }

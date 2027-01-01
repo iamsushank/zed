@@ -30,6 +30,7 @@ test-support = [
     "unindent",
     "dep:pretty_assertions",
     "dep:assets",
+    "assets/test-support",
     "dep:indoc",
 ]
 
@@ -112,7 +113,7 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
-assets.workspace = true
+assets = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 indoc.workspace = true
