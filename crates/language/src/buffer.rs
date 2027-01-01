@@ -1157,7 +1157,9 @@ impl Buffer {
             reparse: None,
             non_text_state_update_count: 0,
             sync_parse_timeout: if cfg!(any(test, feature = "test-support")) {
-                Some(Duration::from_millis(10))
+                // Many tests read the syntax right after creating a buffer. On a busy machine,
+                // a short limit would move that parse to the background, which they do not await.
+                Some(Duration::from_secs(1))
             } else {
                 Some(Duration::from_millis(1))
             },
