@@ -827,7 +827,7 @@ impl KeymapFile {
         });
         let legacy_name_with_input = json_schema!({
             "type": "array",
-            "items": [legacy_name.clone(), true],
+            "items": [legacy_name, true],
             "minItems": 2,
             "maxItems": 2
         });

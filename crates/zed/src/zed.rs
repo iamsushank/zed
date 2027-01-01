@@ -6220,6 +6220,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_base_keymaps_for_other_editors_bind_a_key_once_per_context(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+        cx.update(|cx| {
+            for (name, base_keymap) in BaseKeymap::OPTIONS {
+                if matches!(base_keymap, BaseKeymap::JetBrains | BaseKeymap::VSCode) {
+                    continue;
+                }
+                let asset_path = base_keymap.asset_path().expect("a bundled key map");
+                let mut bound = std::collections::HashSet::new();
+                for binding in KeymapFile::load_asset(asset_path, Some(KeybindSource::Base), cx)
+                    .expect("bundled key map should load")
+                {
+                    let keystrokes = binding
+                        .keystrokes()
+                        .iter()
+                        .map(|keystroke| keystroke.unparse(cx.platform_info().os))
+                        .collect::<Vec<_>>();
+                    let context = binding.predicate().map(|predicate| predicate.to_string());
+                    assert!(
+                        bound.insert((context.clone(), keystrokes.clone())),
+                        "{name} binds {keystrokes:?} twice in {context:?}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
     fn test_removed_base_keymaps_load_as_the_default(cx: &mut TestAppContext) {
         init_keymap_test(cx);
         for name in [
@@ -6232,7 +6260,8 @@ mod tests {
             "TextMate",
         ] {
             cx.update_global::<SettingsStore, _>(|store, cx| {
-                let result = store.set_user_settings(&format!(r#"{{"base_keymap": "{name}"}}"#), cx);
+                let result =
+                    store.set_user_settings(&format!(r#"{{"base_keymap": "{name}"}}"#), cx);
                 assert!(
                     matches!(result.parse_status, settings::ParseStatus::Success),
                     "{name}: {:?}",
@@ -6240,6 +6269,37 @@ mod tests {
                 );
             });
             cx.update(|cx| assert_eq!(*BaseKeymap::get_global(cx), BaseKeymap::JetBrains));
+        }
+    }
+
+    #[gpui::test]
+    fn test_jetbrains_save_shortcut_saves_all(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+
+        for (default_keymap, jetbrains_keymap, keystroke) in [
+            (
+                "keymaps/default-linux.json",
+                "keymaps/linux/jetbrains.json",
+                "ctrl-s",
+            ),
+            (
+                "keymaps/default-macos.json",
+                "keymaps/macos/jetbrains.json",
+                "cmd-s",
+            ),
+        ] {
+            let bindings = base_keymap_bindings_for(
+                default_keymap,
+                jetbrains_keymap,
+                keystroke,
+                "Workspace > Pane > Editor",
+                cx,
+            );
+            assert_eq!(
+                bindings.first().map(String::as_str),
+                Some("workspace::SaveAll"),
+                "{jetbrains_keymap}"
+            );
         }
     }
 
@@ -6393,6 +6453,7 @@ mod tests {
                 workspace.update(cx, |workspace, cx| {
                     workspace.register_action(|_, _: &ActionA, _window, _cx| {});
                     workspace.register_action(|_, _: &ActionB, _window, _cx| {});
+                    workspace.register_action(|_, _: &Start, _window, _cx| {});
                     workspace.register_action(|_, _: &ToggleFocus, _window, _cx| {});
                     cx.notify();
                 });
@@ -6452,12 +6513,7 @@ mod tests {
 
         cx.background_executor.run_until_parked();
 
-        assert_key_bindings_for(
-            window.into(),
-            cx,
-            vec![("f5", &Start)],
-            line!(),
-        );
+        assert_key_bindings_for(window.into(), cx, vec![("f5", &Start)], line!());
 
         // Test modifying the base, while retaining the users keymap
         app_state
