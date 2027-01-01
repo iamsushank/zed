@@ -6566,6 +6566,21 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(failures.is_empty(), "{failures:#?}");
         });
+        fn assert_listed(entries: &[zed_actions::action_table::MenuEntry]) {
+            use zed_actions::action_table::{MenuEntry, entry_for_id};
+
+            for entry in entries {
+                match entry {
+                    MenuEntry::Item(id, _) => assert!(entry_for_id(id).is_some(), "no {id}"),
+                    MenuEntry::Native(item) => assert!(entry_for_id(item.id()).is_some()),
+                    MenuEntry::Submenu(_, entries) => assert_listed(entries),
+                    MenuEntry::Separator => {}
+                }
+            }
+        }
+        for &(_, entries) in zed_actions::action_table::MENUS {
+            assert_listed(entries);
+        }
     }
 
     /// Checks that action namespaces are the expected set. The purpose of this is to prevent typos
@@ -8905,12 +8920,12 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
-                "expected Agent Panel in the View menu when AI is enabled"
+                has_menu_item(cx, "Tools", "Agent Panel"),
+                "expected Agent Panel in the Tools menu when AI is enabled"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to be in View menu"
+                has_menu_item(cx, "View", "Notifications"),
+                "expected Notifications to be in View menu"
             );
         });
 
@@ -8926,12 +8941,12 @@ mod tests {
         });
         cx.update(|cx| {
             assert!(
-                !has_view_item(cx, "Agent Panel"),
-                "expected Agent Panel to be removed from the View menu after disabling AI"
+                !has_menu_item(cx, "Tools", "Agent Panel"),
+                "expected Agent Panel to be removed from the Tools menu after disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_menu_item(cx, "View", "Notifications"),
+                "expected Notifications to remain in the View menu"
             );
         });
 
@@ -8945,12 +8960,12 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
-                "expected Agent Panel back in the View menu after re-enabling AI"
+                has_menu_item(cx, "Tools", "Agent Panel"),
+                "expected Agent Panel back in the Tools menu after re-enabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_menu_item(cx, "View", "Notifications"),
+                "expected Notifications to remain in the View menu"
             );
         });
     }
@@ -8962,11 +8977,11 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_menu_item(cx, "Tools", "Agent Panel"),
                 "expected Agent Panel before disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_menu_item(cx, "View", "Notifications"),
                 "expected Diagnostics in the View menu"
             );
         });
@@ -9007,12 +9022,12 @@ mod tests {
 
         cx.update(|cx| {
             assert!(
-                !has_view_item(cx, "Agent Panel"),
+                !has_menu_item(cx, "Tools", "Agent Panel"),
                 "expected Agent Panel removed even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_menu_item(cx, "View", "Notifications"),
+                "expected Notifications to remain in the View menu"
             );
         });
 
@@ -9029,12 +9044,12 @@ mod tests {
 
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_menu_item(cx, "Tools", "Agent Panel"),
                 "expected Agent Panel added back even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_menu_item(cx, "View", "Notifications"),
+                "expected Notifications to remain in the View menu"
             );
         });
     }
@@ -11063,12 +11078,12 @@ mod tests {
         }
     }
 
-    fn has_view_item(cx: &mut App, item_name: &str) -> bool {
+    fn has_menu_item(cx: &mut App, menu_name: &str, item_name: &str) -> bool {
         cx.get_menus()
             .expect("reload_keymaps should populate the menu bar")
             .iter()
-            .find(|menu| menu.name == "View")
-            .expect("expected a View menu")
+            .find(|menu| menu.name == menu_name)
+            .expect("expected the menu")
             .items
             .iter()
             .any(|item| matches!(item, MenuItem::Action { name, .. } if name == item_name))
