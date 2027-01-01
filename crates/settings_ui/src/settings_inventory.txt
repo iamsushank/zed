@@ -66,8 +66,6 @@ cli_default_open_behavior
 close_on_file_delete
 close_panel_on_toggle
 code_lens
-collaboration_panel.button
-collaboration_panel.dock
 command_palette.use_command_history
 context_servers
 current_line_highlight

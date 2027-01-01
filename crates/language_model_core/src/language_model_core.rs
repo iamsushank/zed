@@ -191,9 +191,6 @@ impl ProviderErrorCategory {
 
 #[derive(Error, Debug)]
 pub enum LanguageModelCompletionError {
-    /// The model requires the user to consent to the upstream provider
-    /// retaining inference logs (see `LanguageModel::requires_data_retention`)
-    /// and that consent has not been given.
     #[error("missing {provider} API key")]
     NoApiKey { provider: LanguageModelProviderName },
     /// A rejection reported by the language model provider itself, as

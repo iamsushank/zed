@@ -93,6 +93,8 @@ const REMOVED_ACTIONS: &[&str] = &[
     "onboarding::ResetHints",
     "onboarding::SignIn",
     "workspace::FollowNextCollaborator",
+    "workspace::UseAgenticLayout",
+    "workspace::UseClassicLayout",
     "zed::GetMerch",
     "zed::ImportCursorSettings",
     "zed::ImportVsCodeSettings",

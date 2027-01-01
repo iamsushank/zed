@@ -145,9 +145,6 @@ impl Settings for ProxySettings {
     }
 }
 
-// Kept because the edit prediction registry still calls it; the client registers no actions.
-pub fn init(_client: &Arc<Client>, _cx: &mut App) {}
-
 pub type MessageToClientHandler = Box<dyn Fn(&MessageToClient, &mut App) + Send + Sync + 'static>;
 
 struct GlobalClient(Arc<Client>);
@@ -479,19 +476,6 @@ impl<T: 'static> Drop for PendingEntitySubscription<T> {
                     log::info!("unhandled message {}", message.payload_type_name());
                 }
             }
-        }
-    }
-}
-
-pub struct TelemetrySettings {
-    pub anthropic_retention: bool,
-}
-
-impl settings::Settings for TelemetrySettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        let telemetry = content.telemetry.as_ref().unwrap();
-        Self {
-            anthropic_retention: telemetry.anthropic_retention.unwrap(),
         }
     }
 }
