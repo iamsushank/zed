@@ -19,11 +19,11 @@ use collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use futures::{StreamExt, stream::FuturesUnordered};
 use git::{CopyFilePermalink, OpenFilePermalink};
 use gpui::{
-    Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context,
+    Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context, Div,
     DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, FocusOutEvent,
     Focusable, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel, Render,
-    ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window, actions,
-    prelude::*,
+    ScrollHandle, Stateful, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window,
+    actions, prelude::*,
 };
 use itertools::Itertools;
 use language::{Capability, DiagnosticSeverity};
@@ -421,6 +421,7 @@ pub struct Pane {
     can_toggle_zoom: bool,
     should_display_tab_bar: Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>,
     should_display_welcome_page: bool,
+    in_tool_window: bool,
     render_tab_bar_buttons: Rc<
         dyn Fn(
             &mut Pane,
@@ -591,12 +592,17 @@ impl Pane {
             .collect();
 
         Some(
-            v_flex().gap_1p5().items_start().children(rows).child(
-                div()
-                    .px_1()
-                    .py_0p5()
-                    .child(Label::new("Drop files here to open them").color(Color::Muted)),
-            ),
+            v_flex()
+                .debug_selector(|| "empty-pane-hints".into())
+                .gap_1p5()
+                .items_start()
+                .children(rows)
+                .child(
+                    div()
+                        .px_1()
+                        .py_0p5()
+                        .child(Label::new("Drop files here to open them").color(Color::Muted)),
+                ),
         )
     }
 
@@ -663,6 +669,7 @@ impl Pane {
             can_toggle_zoom: true,
             should_display_tab_bar: Rc::new(|_, cx| TabBarSettings::get_global(cx).show),
             should_display_welcome_page: false,
+            in_tool_window: false,
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
@@ -888,6 +895,12 @@ impl Pane {
         F: 'static + Fn(&Window, &mut Context<Pane>) -> bool,
     {
         self.should_display_tab_bar = Rc::new(should_display_tab_bar);
+    }
+
+    /// A pane of a tool window keeps its header while it has no item, never offers the hints of
+    /// the editor, and draws its tabs with the spacing of tool window tabs.
+    pub fn set_in_tool_window(&mut self) {
+        self.in_tool_window = true;
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -1567,7 +1580,11 @@ impl Pane {
     }
 
     fn update_active_tab(&mut self, index: usize) {
-        if !self.is_tab_pinned(index) {
+        if self.in_tool_window {
+            // The header of a tool window scrolls the pinned tabs along with the others.
+            self.suppress_scroll = false;
+            self.tab_bar_scroll_handle.scroll_to_item(index);
+        } else if !self.is_tab_pinned(index) {
             self.suppress_scroll = false;
             self.tab_bar_scroll_handle
                 .scroll_to_item(index - self.pinned_tab_count);
@@ -2987,6 +3004,7 @@ impl Pane {
             })
             .toggle_state(is_active)
             .focused(self.has_focus(window, cx))
+            .when(self.in_tool_window, Tab::in_tool_window)
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -3780,24 +3798,49 @@ impl Pane {
         tab_count: usize,
         cx: &mut Context<Pane>,
     ) -> impl IntoElement {
-        h_flex()
-            .id("unpinned tabs")
-            .overflow_x_scroll()
+        self.render_tab_strip("unpinned tabs", unpinned_tabs, cx)
             .w_full()
             .gap(spec_rems(4.))
+            .child(self.render_tab_bar_drop_target(tab_count, cx))
+    }
+
+    /// Every tab of this pane with all that a tab does (activating, closing, renaming, dragging,
+    /// dropping and its context menu), for a header that a tool window draws itself.
+    pub fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> Vec<AnyElement> {
+        let focus_handle = self.focus_handle.clone();
+        self.items
+            .iter()
+            .enumerate()
+            .zip(tab_details(&self.items, window, cx))
+            .map(|((ix, item), detail)| {
+                self.render_tab(ix, &**item, detail, &focus_handle, window, cx)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// A row of tabs that scrolls sideways and follows the activated tab.
+    pub fn render_tab_strip(
+        &mut self,
+        id: &'static str,
+        tabs: Vec<AnyElement>,
+        cx: &mut Context<Pane>,
+    ) -> Stateful<Div> {
+        h_flex()
+            .id(id)
+            .overflow_x_scroll()
             .track_scroll(&self.tab_bar_scroll_handle)
             .on_scroll(cx.listener(|this, _, _, _| {
                 this.suppress_scroll = true;
             }))
-            .children(unpinned_tabs)
-            .child(self.render_tab_bar_drop_target(tab_count, cx))
+            .children(tabs)
     }
 
-    fn render_tab_bar_drop_target(
+    pub fn render_tab_bar_drop_target(
         &self,
         tab_count: usize,
         cx: &mut Context<Pane>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         div()
             .id("tab_bar_drop_target")
             .min_w_6()
@@ -4677,9 +4720,10 @@ impl Render for Pane {
                     cx.propagate();
                 }
             }))
-            .when(self.active_item().is_some() && display_tab_bar, |pane| {
-                pane.child((self.render_tab_bar.clone())(self, window, cx))
-            })
+            .when(
+                (self.active_item().is_some() || self.in_tool_window) && display_tab_bar,
+                |pane| pane.child((self.render_tab_bar.clone())(self, window, cx)),
+            )
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content
@@ -4718,7 +4762,7 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                if has_worktrees {
+                                if has_worktrees && !self.in_tool_window {
                                     placeholder.children(self.render_empty_pane_hints(window, cx))
                                 } else {
                                     placeholder

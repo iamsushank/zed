@@ -3006,6 +3006,16 @@ impl Terminal {
         }
     }
 
+    /// The title that the shell settings give this terminal, which wins over every other one.
+    pub fn title_override(&self) -> Option<&str> {
+        self.title_override.as_deref()
+    }
+
+    /// Whether the shell of this terminal runs on the host of a remote project.
+    pub fn is_remote_terminal(&self) -> bool {
+        self.is_remote_terminal
+    }
+
     /// Normalizes the command name of the foreground process, if one is known.
     pub fn foreground_process_command_name(&self) -> Option<String> {
         match &self.terminal_type {

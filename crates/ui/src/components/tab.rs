@@ -14,6 +14,7 @@ pub struct Tab {
     div: Stateful<Div>,
     selected: bool,
     focused: bool,
+    tool_window: bool,
     close_side: TabCloseSide,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
@@ -29,6 +30,7 @@ impl Tab {
                 .debug_selector(|| format!("TAB-{}", id)),
             selected: false,
             focused: true,
+            tool_window: false,
             close_side: TabCloseSide::End,
             start_slot: None,
             end_slot: None,
@@ -40,6 +42,12 @@ impl Tab {
     /// selected tab drawn in the accent colours.
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// The wider spacing of a tab in the header of a tool window.
+    pub fn in_tool_window(mut self) -> Self {
+        self.tool_window = true;
         self
     }
 
@@ -111,8 +119,11 @@ impl RenderOnce for Tab {
         let selected = self.selected;
 
         // The 1px border takes part of each padding. A slot sits closer to its edge than text does.
-        let text_padding = spec_rems(7.);
-        let slot_padding = spec_rems(1.);
+        let (text_padding, slot_padding, slot_gap) = if self.tool_window {
+            (spec_rems(9.), spec_rems(5.), spec_rems(3.))
+        } else {
+            (spec_rems(7.), spec_rems(1.), spec_rems(0.))
+        };
         let slot = |element: AnyElement| {
             h_flex()
                 .flex_none()
@@ -154,6 +165,7 @@ impl RenderOnce for Tab {
             })
             .text_color(text_color)
             .cursor_pointer()
+            .gap(slot_gap)
             .children(leading_slot)
             .child(h_flex().gap(spec_rems(6.)).children(self.children))
             .children(trailing_slot)
