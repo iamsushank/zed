@@ -25,7 +25,7 @@ use project::git_store::{
 };
 use project_diff::ProjectDiff;
 use time::OffsetDateTime;
-use ui::{ButtonLike, ContextMenu, ElevationIndex, PopoverMenuHandle, TintColor, prelude::*};
+use ui::{ButtonLike, ContextMenu, PopoverMenuHandle, TintColor, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     ModalView, Workspace,
@@ -1059,8 +1059,8 @@ mod remote_button {
     use crate::git_panel::RemoteOperationKind;
     use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle, KeyContext};
     use ui::{
-        ButtonLike, CommonAnimationExt, ContextMenu, ElevationIndex, PopoverMenu,
-        PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
+        ButtonLike, CommonAnimationExt, ContextMenu, PopoverMenu, PopoverMenuHandle, SplitButton,
+        Tooltip, prelude::*,
     };
 
     pub fn render_fetch_button(
@@ -1280,7 +1280,6 @@ mod remote_button {
         let is_in_progress = in_progress_operation.is_some();
 
         let left = ButtonLike::new_rounded_left(format!("split-button-left-{}", id))
-            .layer(ElevationIndex::ModalSurface)
             .size(ButtonSize::Compact)
             .disabled(is_in_progress)
             .when(should_render_counts, |this| {
@@ -1342,7 +1341,6 @@ pub(crate) fn render_split_button_chevron_trigger(
     };
 
     ButtonLike::new_rounded_right(id)
-        .layer(ElevationIndex::ModalSurface)
         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
         .width(chevron_button_size)
         .height(chevron_button_size.into())

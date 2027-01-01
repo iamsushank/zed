@@ -9078,7 +9078,6 @@ impl GitPanel {
             .child(
                 Button::new("cancel", "Cancel")
                     .label_size(LabelSize::Small)
-                    .layer(ElevationIndex::ModalSurface)
                     .on_click(cx.listener(|this, _, _, cx| this.set_amend_pending(false, cx))),
             )
     }
@@ -10044,7 +10043,6 @@ impl GitPanel {
                         .child(
                             Button::new("trust_directory", "Trust Directory")
                             .label_size(LabelSize::Small)
-                            .layer(ElevationIndex::ModalSurface)
                             .style(ButtonStyle::Filled)
                             .tooltip(Tooltip::text(
                                 format!("git config --global --add safe.directory {}", directory.display())
@@ -11530,7 +11528,6 @@ impl Render for GenerateCommitMessageConfigurationTooltip {
                     .child(
                         Button::new("configure-commit-message-provider", "Configure Provider")
                             .style(ButtonStyle::Filled)
-                            .layer(ElevationIndex::ModalSurface)
                             .label_size(LabelSize::Small)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(

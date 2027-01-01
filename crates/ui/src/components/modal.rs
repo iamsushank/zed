@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::utils::WithRemSize;
+use crate::{TintColor, utils::WithRemSize};
 
 use gpui::{prelude::FluentBuilder, *};
 use smallvec::SmallVec;
@@ -172,43 +172,37 @@ pub fn dialog_field(cx: &App) -> Div {
         .border_color(colors.border)
 }
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
+/// A button at the foot of a dialog.
 #[derive(IntoElement)]
 pub struct DialogButton {
     id: SharedString,
-    label: SharedString,
-    is_default: bool,
-    is_disabled: bool,
-    on_click: Option<ClickHandler>,
-    tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
+    button: Button,
 }
 
 impl DialogButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        let id = id.into();
         Self {
-            id: id.into(),
-            label: label.into(),
-            is_default: false,
-            is_disabled: false,
-            on_click: None,
-            tooltip: None,
+            button: Button::new(id.clone(), label)
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Outlined),
+            id,
         }
     }
 
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
-        self.tooltip = Some(Box::new(tooltip));
+        self.button = self.button.tooltip(tooltip);
         self
     }
 
     /// Draws the button as the one that Enter runs.
     pub fn primary(mut self) -> Self {
-        self.is_default = true;
+        self.button = self.button.style(ButtonStyle::Tinted(TintColor::Accent));
         self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.is_disabled = disabled;
+        self.button = self.button.disabled(disabled);
         self
     }
 
@@ -216,53 +210,18 @@ impl DialogButton {
         mut self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(on_click));
+        self.button = self.button.on_click(on_click);
         self
     }
 }
 
 impl RenderOnce for DialogButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let accent = colors.border_focused;
-        let border = colors.border;
-        let text = colors.text;
-        let disabled_text = colors.text_disabled;
-        let hover = colors.ghost_element_hover;
-        let debug_id = self.id.clone();
-        h_flex()
-            .id(ElementId::Name(self.id))
-            .debug_selector(move || format!("dialog-button-{debug_id}"))
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        div()
             .flex_none()
-            .justify_center()
-            .h(spec_rems(28.))
-            .min_w(spec_rems(72.))
-            .px(spec_rems(16.))
-            .rounded(px(4.))
-            .border_1()
-            .text_size(spec_rems(13.))
-            .whitespace_nowrap()
-            .map(|this| {
-                if self.is_disabled {
-                    this.border_color(border.opacity(0.6))
-                        .text_color(disabled_text)
-                } else if self.is_default {
-                    this.bg(accent)
-                        .border_color(accent)
-                        .text_color(white())
-                        .hover(|style| style.bg(accent.opacity(0.9)))
-                } else {
-                    this.border_color(border)
-                        .text_color(text)
-                        .hover(|style| style.bg(hover))
-                }
-            })
-            .when_some(
-                self.on_click.filter(|_| !self.is_disabled),
-                |this, on_click| this.cursor_pointer().on_click(on_click),
-            )
-            .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
-            .child(self.label)
+            .debug_selector(move || format!("dialog-button-{id}"))
+            .child(self.button)
     }
 }
 

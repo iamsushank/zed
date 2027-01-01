@@ -8,8 +8,8 @@ use project::DisableAiSettings;
 use settings::Settings;
 use ui::FloatingSurface as _;
 use ui::{
-    ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, ElevationIndex, KeybindingHint,
-    PopoverMenu, PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, KeybindingHint, PopoverMenu,
+    PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
@@ -452,7 +452,6 @@ impl CommitModal {
                     .child(close_kb_hint)
                     .child(SplitButton::new(
                         ButtonLike::new_rounded_left(format!("split-button-left-{}", commit_label))
-                            .layer(ElevationIndex::ModalSurface)
                             .size(ButtonSize::Compact)
                             .disabled(!can_commit)
                             .child(Label::new(commit_label).size(LabelSize::Small).mr_0p5())

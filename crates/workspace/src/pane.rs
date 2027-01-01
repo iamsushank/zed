@@ -2885,7 +2885,7 @@ impl Pane {
         };
 
         let knockout_item_color = match (is_active, self.has_focus(window, cx)) {
-            (true, true) => cx.theme().colors().editor_highlighted_line_background,
+            (true, true) => cx.theme().colors().tab_active_background,
             (true, false) => cx.theme().colors().background,
             (false, _) => cx.theme().colors().editor_background,
         };

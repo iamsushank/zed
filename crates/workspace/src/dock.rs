@@ -108,6 +108,7 @@ pub(crate) fn stripe_button(
     let hover = colors.ghost_element_hover;
     h_flex()
         .id(id)
+        .debug_selector(move || format!("ICON-{icon:?}"))
         .flex_none()
         .size(rems(30. / 15.))
         .justify_center()

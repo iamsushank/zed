@@ -430,7 +430,9 @@ impl ButtonStyle {
 /// Can also be used to size non-button elements to align with [`Button`]s.
 #[derive(Default, PartialEq, Clone, Copy)]
 pub enum ButtonSize {
+    /// The buttons of the main toolbar.
     Large,
+    /// The buttons of dialogs.
     Medium,
     #[default]
     Default,
@@ -441,7 +443,8 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub fn rems(self) -> Rems {
         match self {
-            ButtonSize::Large | ButtonSize::Medium => rems(28. / 15.),
+            ButtonSize::Large => rems(30. / 15.),
+            ButtonSize::Medium => rems(28. / 15.),
             ButtonSize::Default => rems(24. / 15.),
             ButtonSize::Compact => rems(20. / 15.),
             ButtonSize::None => rems(16. / 15.),

@@ -5463,7 +5463,7 @@ impl Render for SettingsWindow {
                         .child(
                             Button::new("settings-close", "Close")
                                 .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                                .size(ButtonSize::Large)
+                                .size(ButtonSize::Medium)
                                 .on_click(|_, window, _| window.remove_window()),
                         ),
                 ),

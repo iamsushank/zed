@@ -343,7 +343,6 @@ impl Console {
         PopoverMenu::new(id.into())
             .trigger(
                 ui::ButtonLike::new_rounded_right("console-confirm-split-button-right")
-                    .layer(ui::ElevationIndex::ModalSurface)
                     .size(ui::ButtonSize::None)
                     .child(
                         div()
@@ -474,7 +473,6 @@ impl Render for Console {
                             .on_click(move |_, window, cx| {
                                 window.dispatch_action(Box::new(Confirm), cx)
                             })
-                            .layer(ui::ElevationIndex::ModalSurface)
                             .size(ui::ButtonSize::Compact)
                             .child(Label::new("Evaluate"))
                             .tooltip({

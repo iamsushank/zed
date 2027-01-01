@@ -102,10 +102,7 @@ impl RenderOnce for Tab {
     fn render(self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
         let colors = cx.theme().colors();
         let (background, border) = match (self.selected, self.focused) {
-            (true, true) => (
-                colors.editor_highlighted_line_background,
-                colors.border_selected,
-            ),
+            (true, true) => (colors.tab_active_background, colors.border_selected),
             (true, false) => (colors.background, colors.border),
             (false, _) => (gpui::transparent_black(), gpui::transparent_black()),
         };

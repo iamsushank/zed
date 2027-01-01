@@ -7,7 +7,7 @@ use credentials_provider::CredentialsProvider;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, TaskExt, Window};
 use language_model::{ApiKeyState, AuthenticateError, EnvVar};
 use settings::SettingsStore;
-use ui::{ElevationIndex, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use ui_input::InputField;
 
 pub trait ApiCompatibleProviderSettings: Clone + Default + PartialEq + 'static {
@@ -256,7 +256,6 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                         Button::new("reset-api-key", "Reset API Key")
                             .label_size(LabelSize::Small)
                             .start_icon(Icon::new(IconName::Undo).size(IconSize::Small))
-                            .layer(ElevationIndex::ModalSurface)
                             .when(env_var_set, |this| {
                                 this.tooltip(Tooltip::text(format!(
                                     "To reset your API key, unset the {env_var_name} environment variable.",

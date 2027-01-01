@@ -34,8 +34,8 @@ use std::sync::Arc;
 use task::{DebugScenario, SharedTaskContext};
 
 use ui::{
-    ButtonLike, ContextMenu, ContextMenuEntry, Divider, ElevationIndex, PopoverMenu,
-    PopoverMenuHandle, SplitButton, Tab, TintColor, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, ContextMenuEntry, Divider, PopoverMenu, PopoverMenuHandle,
+    SplitButton, Tab, TintColor, Tooltip, prelude::*,
 };
 use util::redact::redact_command;
 use util::rel_path::RelPath;
@@ -1718,7 +1718,6 @@ impl DebugPanel {
         window: &mut Window,
     ) -> ButtonLike {
         ButtonLike::new_rounded_left("debug-back-in-history")
-            .layer(ElevationIndex::ModalSurface)
             .child(Icon::new(IconName::HistoryRerun).size(IconSize::Small))
             .disabled(
                 thread_status == ThreadStatus::Running || thread_status == ThreadStatus::Stepping,
@@ -1744,7 +1743,6 @@ impl DebugPanel {
         PopoverMenu::new("debug-back-in-history-menu")
             .trigger(
                 ButtonLike::new_rounded_right("debug-back-in-history-menu-trigger")
-                    .layer(ElevationIndex::ModalSurface)
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                     .disabled(
                         thread_status == ThreadStatus::Running

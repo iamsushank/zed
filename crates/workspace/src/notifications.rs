@@ -998,7 +998,7 @@ impl Render for LanguageServerPrompt {
                     .children(request.actions.iter().enumerate().map(|(ix, action)| {
                         let this_handle = cx.entity();
                         Button::new(ix, action.title.clone())
-                            .size(ButtonSize::Large)
+                            .size(ButtonSize::Medium)
                             .color(Color::Accent)
                             .on_click(move |_, window, cx| {
                                 let this_handle = this_handle.clone();

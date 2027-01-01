@@ -5,7 +5,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use project::{Project, ProjectItem as _};
-use ui::{ButtonLike, ElevationIndex, KeyBinding, prelude::*};
+use ui::{ButtonLike, KeyBinding, prelude::*};
 use util::ResultExt as _;
 use workspace::item::ItemEvent;
 use workspace::{Workspace, item::Item};
@@ -250,8 +250,7 @@ impl Render for ReplSessionsPage {
                     h_flex().w_full().p_4().justify_center().gap_2().child(
                         ButtonLike::new("install-kernels")
                             .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Large)
-                            .layer(ElevationIndex::ModalSurface)
+                            .size(ButtonSize::Medium)
                             .child(Label::new("Install Kernels"))
                             .on_click(move |_, _, cx| {
                                 cx.open_url(

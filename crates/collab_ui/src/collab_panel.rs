@@ -3530,7 +3530,6 @@ impl CollabPanel {
                     .child({
                         let focus_handle = self.focus_handle.clone();
                         IconButton::new("channel_favorite", favorite_icon)
-                            .layer(ui::ElevationIndex::ModalSurface)
                             .icon_size(IconSize::Small)
                             .icon_color(favorite_color)
                             .on_click(cx.listener(move |this, _, _window, cx| {
@@ -3548,7 +3547,6 @@ impl CollabPanel {
                     .child({
                         let focus_handle = self.focus_handle.clone();
                         IconButton::new("channel_notes", IconName::Reader)
-                            .layer(ui::ElevationIndex::ModalSurface)
                             .icon_size(IconSize::Small)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_channel_notes(channel_id, window, cx)

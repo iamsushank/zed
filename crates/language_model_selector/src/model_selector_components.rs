@@ -1,6 +1,6 @@
 use gpui::{Action, ClickEvent, FocusHandle, prelude::*};
 use language_model::DisabledReason;
-use ui::{Chip, ElevationIndex, KeyBinding, ListItem, ListItemSpacing, Tooltip, prelude::*};
+use ui::{Chip, KeyBinding, ListItem, ListItemSpacing, Tooltip, prelude::*};
 use zed_actions::agent::{CycleFavoriteModels, ToggleModelSelector};
 
 enum ModelIcon {
@@ -196,7 +196,6 @@ impl RenderOnce for ModelSelectorListItem {
                         };
                         this.child(
                             IconButton::new(("toggle-favorite", self.index), icon)
-                                .layer(ElevationIndex::ElevatedSurface)
                                 .icon_color(color)
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text(tooltip))

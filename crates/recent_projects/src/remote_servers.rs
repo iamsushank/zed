@@ -1334,7 +1334,6 @@ impl PickerDelegate for RemoteServerPickerDelegate {
                                 IconButton::new("remove-remote-project", IconName::Trash)
                                     .icon_size(IconSize::Small)
                                     .shape(IconButtonShape::Square)
-                                    .size(ButtonSize::Large)
                                     .tooltip(Tooltip::text("Delete Remote Project"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let remote_project = remote_project.clone();
