@@ -1,7 +1,10 @@
 //! What the menu of the Log does with one or several commits of the history.
 
 use super::BranchOperations;
-use crate::shelf_ui::{confirm_button, copy_patch, dialog_frame, save_patch};
+use crate::{
+    revision_browser::RevisionBrowser,
+    shelf_ui::{confirm_button, copy_patch, dialog_frame, save_patch},
+};
 use git::Oid;
 use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, SharedString, Window,
@@ -11,6 +14,25 @@ use util::ResultExt as _;
 use workspace::ModalView;
 
 impl BranchOperations {
+    pub fn show_repository_at(&self, commit: Oid, window: &mut Window, cx: &mut App) {
+        let operations = self.clone();
+        self.update_workspace(
+            move |_, workspace, window, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    RevisionBrowser::new(
+                        operations.workspace,
+                        operations.repository,
+                        commit,
+                        window,
+                        cx,
+                    )
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Asks where the patch of `commits`, newest first, is to go.
     pub fn show_create_patch_dialog(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
         let operations = self.clone();

@@ -1278,6 +1278,11 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    /// The files of the repository as `commit` has them.
+    fn revision_files(&self, _commit: String) -> BoxFuture<'_, Result<Vec<RepoPath>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The branches of remotes, such as `origin/main`, that contain `commit`.
     fn remote_branches_containing(
         &self,
@@ -1657,6 +1662,16 @@ impl GitRepository for RealGitRepository {
                     ensure_revision_is_not_an_option(commit)?;
                 }
                 operation::commits_patch(&git_binary?, &commits, reverse).await
+            })
+            .boxed()
+    }
+
+    fn revision_files(&self, commit: String) -> BoxFuture<'_, Result<Vec<RepoPath>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                ensure_revision_is_not_an_option(&commit)?;
+                operation::revision_files(&git_binary?, &commit).await
             })
             .boxed()
     }

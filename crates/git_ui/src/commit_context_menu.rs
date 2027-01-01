@@ -352,6 +352,15 @@ pub(crate) fn commit_context_menu(
                             menu.item(checkout_revision(format!("Revision '{revision}'")))
                         })
                     })
+                    .when(is_local, |menu| {
+                        menu.item(operation_entry(
+                            "Show Repository at Revision",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.show_repository_at(sha, window, cx)
+                            },
+                        ))
+                    })
                     .item(operation_entry(
                         "Compare with Local",
                         &operations,

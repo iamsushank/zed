@@ -1,4 +1,4 @@
-use crate::repository::{GitBinary, LITERAL_PATHSPECS};
+use crate::repository::{GitBinary, LITERAL_PATHSPECS, RepoPath};
 use crate::{REBASE_APPLY_DIR, REBASE_MERGE_DIR, REFTABLE_DIR, SEQUENCER_DIR};
 use anyhow::{Context as _, Result, bail};
 use collections::{HashMap, HashSet};
@@ -652,6 +652,17 @@ pub(crate) async fn commits_patch(
         bail!(Refusal("No changes to create a patch from".into()));
     }
     Ok(patch)
+}
+
+pub(crate) async fn revision_files(git: &GitBinary, commit: &str) -> Result<Vec<RepoPath>> {
+    let files = git
+        .run_raw(&["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit])
+        .await?;
+    files
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(RepoPath::new)
+        .collect()
 }
 
 /// The branches of remotes, such as `origin/main`, that contain `commit`.
