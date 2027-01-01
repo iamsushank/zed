@@ -1288,8 +1288,8 @@
     // the default model of the first configured provider is used.
     //
     // "default_model": {
-    //   "provider": "openai",
-    //   "model": "gpt-5",
+    //   "provider": "<provider>",
+    //   "model": "<model>",
     //   "enable_thinking": false,
     // },
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
@@ -1319,7 +1319,7 @@
     // The "default" setting applies when no tool-specific rules match.
     // For external agents that define their own permission modes,
     // "deny" and "confirm" still take precedence — the external agent's
-    // permission system is only used when Zed would allow the action.
+    // permission system is only used when One IDE would allow the action.
     //
     // Per-tool regex patterns ("tools" below) match against tool input text
     // (commands, paths, URLs, etc.). For `copy_path` and `move_path`,
@@ -1459,7 +1459,7 @@
     //
     // Default: true
     "expand_terminal_card": true,
-    // Command to automatically run when Zed creates a Terminal Thread shell in the agent panel.
+    // Command to automatically run when One IDE creates a Terminal Thread shell in the agent panel.
     // The command is sent to the shell as if typed, so it is interpreted by your
     // configured shell (including on Windows and remote/WSL projects).
     // Set to "" to disable.
@@ -1500,7 +1500,7 @@
     //
     // Default: true
     "show_merge_conflict_indicator": true,
-    // Whether to automatically generate a title for Zed Agent threads using the
+    // Whether to automatically generate a title for One IDE Agent threads using the
     // summary model. When disabled, titles are only created when manually
     // requested (e.g. via the thread's "Regenerate Thread Title" action).
     //
@@ -1811,7 +1811,7 @@
     // Zero Data Retention
     "anthropic_retention": false,
   },
-  // Whether to disable all AI features in Zed.
+  // Whether to disable all AI features in One IDE.
   //
   // Default: false
   "disable_ai": false,

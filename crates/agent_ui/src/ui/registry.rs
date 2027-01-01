@@ -53,7 +53,6 @@ impl RegistryFilter {
 #[derive(IntoElement)]
 pub(crate) struct RegistryPage {
     pub title: &'static str,
-    pub learn_more_url: fn(&App) -> String,
     pub query_editor: Entity<Editor>,
     pub filters: Div,
     pub content: AnyElement,
@@ -61,16 +60,6 @@ pub(crate) struct RegistryPage {
 
 impl RenderOnce for RegistryPage {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let learn_more_url = self.learn_more_url;
-        let learn_more = Button::new("learn-more", "Learn More")
-            .style(ButtonStyle::Outlined)
-            .size(ButtonSize::Medium)
-            .end_icon(
-                Icon::new(IconName::ArrowUpRight)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
-            .on_click(move |_, _, cx| cx.open_url(&learn_more_url(cx)));
         let header = v_flex()
             .p_4()
             .gap_4()
@@ -81,8 +70,7 @@ impl RenderOnce for RegistryPage {
                     .w_full()
                     .gap_1p5()
                     .justify_between()
-                    .child(Headline::new(self.title).size(HeadlineSize::Large))
-                    .child(learn_more),
+                    .child(Headline::new(self.title).size(HeadlineSize::Large)),
             )
             .child(
                 h_flex()

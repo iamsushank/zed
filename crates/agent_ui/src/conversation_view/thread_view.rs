@@ -7141,15 +7141,21 @@ impl ThreadView {
 
         let tooltip_label = if following {
             if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Stop Following the {}", self.agent_id)
+                format!(
+                    "Stop Following the {}",
+                    agent::agent_display_name(&self.agent_id)
+                )
             } else {
-                format!("Stop Following {}", self.agent_id)
+                format!(
+                    "Stop Following {}",
+                    agent::agent_display_name(&self.agent_id)
+                )
             }
         } else {
             if self.agent_id.as_ref() == agent::ZED_AGENT_ID.as_ref() {
-                format!("Follow the {}", self.agent_id)
+                format!("Follow the {}", agent::agent_display_name(&self.agent_id))
             } else {
-                format!("Follow {}", self.agent_id)
+                format!("Follow {}", agent::agent_display_name(&self.agent_id))
             }
         };
 
@@ -9624,38 +9630,31 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> TerminalSandboxWarning {
         // (title, detail line, docs section slug)
-        let (title, detail, docs_section): (SharedString, SharedString, Option<&'static str>) =
-            match reason {
-                SandboxNotAppliedReason::CreationFailed(error) => (
-                    "Couldn't create a sandbox".into(),
-                    error.user_facing_message().into(),
-                    Some(error.docs_section()),
-                ),
-                SandboxNotAppliedReason::DisabledForThisThread => {
-                    // The grant only exists because an earlier command failed to
-                    // create a sandbox; surface that same explanation here.
-                    let thread_error = self.find_thread_sandbox_error(cx);
-                    let detail = thread_error
-                        .as_ref()
-                        .map(|error| {
-                            SharedString::from(format!(
-                                "Allowed for this thread after the sandbox failed: {}",
-                                error.user_facing_message()
-                            ))
-                        })
-                        .unwrap_or_else(|| {
-                            "Unsandboxed execution is allowed for the rest of this thread.".into()
-                        });
-                    let docs_section = thread_error.as_ref().map(|error| error.docs_section());
-                    ("Ran without sandbox".into(), detail, docs_section)
-                }
-            };
+        let (title, detail): (SharedString, SharedString) = match reason {
+            SandboxNotAppliedReason::CreationFailed(error) => (
+                "Couldn't create a sandbox".into(),
+                error.user_facing_message().into(),
+            ),
+            SandboxNotAppliedReason::DisabledForThisThread => {
+                // The grant only exists because an earlier command failed to
+                // create a sandbox; surface that same explanation here.
+                let thread_error = self.find_thread_sandbox_error(cx);
+                let detail = thread_error
+                    .as_ref()
+                    .map(|error| {
+                        SharedString::from(format!(
+                            "Allowed for this thread after the sandbox failed: {}",
+                            error.user_facing_message()
+                        ))
+                    })
+                    .unwrap_or_else(|| {
+                        "Unsandboxed execution is allowed for the rest of this thread.".into()
+                    });
+                ("Ran without sandbox".into(), detail)
+            }
+        };
 
-        TerminalSandboxWarning {
-            title,
-            detail,
-            docs_url: zed_urls::sandboxing_docs(docs_section, cx).into(),
-        }
+        TerminalSandboxWarning { title, detail }
     }
 
     /// Find the first terminal tool call in the thread whose sandbox couldn't be
@@ -10316,34 +10315,6 @@ impl ThreadView {
             .children(generic_permissions)
     }
 
-    /// A small "Learn more" link to the sandboxing docs, deep-linked to
-    /// `section` when provided. Shared by the sandbox warning and the two
-    /// sandbox approval prompts so the user can always reach an explanation of
-    /// what they're being asked about.
-    fn render_sandbox_docs_link(
-        &self,
-        id: &'static str,
-        section: Option<&str>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let url = zed_urls::sandboxing_docs(section, cx);
-
-        Button::new(id, "View Sandboxing Docs")
-            .label_size(LabelSize::Small)
-            .color(Color::Muted)
-            .end_icon(
-                Icon::new(IconName::ArrowUpRight)
-                    .color(Color::Muted)
-                    .size(IconSize::XSmall),
-            )
-            .tooltip({
-                let url = url.clone();
-                move |_, cx| Tooltip::with_meta("Open Docs", None, url.clone(), cx)
-            })
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .into_any_element()
-    }
-
     fn render_sandbox_authorization_details(
         &self,
         entry_ix: usize,
@@ -10598,16 +10569,6 @@ impl ThreadView {
             .children(write_section)
             .children(unsandboxed_section)
             .children(reason_section)
-            .child(
-                h_flex()
-                    .px_1()
-                    .py_0p5()
-                    .child(self.render_sandbox_docs_link(
-                        "sandbox-authorization-docs-link",
-                        None,
-                        cx,
-                    )),
-            )
             .into_any_element()
     }
 
@@ -10810,12 +10771,7 @@ impl ThreadView {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .child(Label::new(details.reason.clone()).size(LabelSize::Small))
-                    .child(self.render_sandbox_docs_link(
-                        "sandbox-fallback-docs-link",
-                        details.docs_section.as_deref(),
-                        cx,
-                    )),
+                    .child(Label::new(details.reason.clone()).size(LabelSize::Small)),
             )
             .into_any_element()
     }

@@ -673,7 +673,7 @@ impl AcpConnection {
                 acp::InitializeRequest::new(ProtocolVersion::V1)
                     .client_capabilities(client_capabilities)
                     .client_info(
-                        acp::Implementation::new("zed", version)
+                        acp::Implementation::new("oneide", version)
                             .title(release_channel.map(ToOwned::to_owned)),
                     ),
             )

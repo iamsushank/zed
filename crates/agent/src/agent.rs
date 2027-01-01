@@ -3234,6 +3234,16 @@ fn model_id_to_selection(model_id: &AgentModelId, cx: &App) -> LanguageModelSele
 
 pub static ZED_AGENT_ID: LazyLock<AgentId> = LazyLock::new(|| AgentId::new("Zed Agent"));
 
+/// The name to show for an agent that has no name of its own. The built-in
+/// agent's identifier is kept because saved threads carry it.
+pub fn agent_display_name(agent_id: &AgentId) -> SharedString {
+    if *agent_id == *ZED_AGENT_ID {
+        "One IDE Agent".into()
+    } else {
+        agent_id.0.clone()
+    }
+}
+
 pub fn available_native_agent(cx: &App) -> AvailableAgent {
     let registry = LanguageModelRegistry::read_global(cx);
     let default = registry.default_model();
@@ -3258,7 +3268,7 @@ pub fn available_native_agent(cx: &App) -> AvailableAgent {
 
     AvailableAgent {
         id: ZED_AGENT_ID.to_string(),
-        name: ZED_AGENT_ID.0.clone(),
+        name: agent_display_name(&ZED_AGENT_ID),
         is_native: true,
         models,
     }

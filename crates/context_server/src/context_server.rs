@@ -153,8 +153,8 @@ impl ContextServer {
         log::debug!("starting context server {}", self.id);
         let protocol = crate::protocol::ModelContextProtocol::new(client);
         let client_info = types::Implementation {
-            name: "Zed".to_string(),
-            title: None,
+            name: "oneide".to_string(),
+            title: Some("One IDE".to_string()),
             version: env!("CARGO_PKG_VERSION").to_string(),
             description: None,
         };

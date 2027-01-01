@@ -49,7 +49,7 @@ pub struct AnthropicCompatibleSettingsContent {
 pub struct AnthropicCompatibleAvailableModel {
     /// The model's name in the provider's API. e.g. claude-3-5-sonnet-latest
     pub name: String,
-    /// The model's name in Zed's UI, such as in the model selector dropdown menu in the assistant panel.
+    /// The model's name in One IDE's UI, such as in the model selector dropdown menu in the assistant panel.
     pub display_name: Option<String>,
     /// The model's context window size.
     pub max_tokens: u64,
@@ -91,7 +91,7 @@ impl Default for AnthropicCompatibleModelCapabilities {
 pub struct AnthropicAvailableModel {
     /// The model's name in the Anthropic API. e.g. claude-3-5-sonnet-latest, claude-3-opus-20240229, etc
     pub name: String,
-    /// The model's name in Zed's UI, such as in the model selector dropdown menu in the agent panel.
+    /// The model's name in One IDE's UI, such as in the model selector dropdown menu in the agent panel.
     pub display_name: Option<String>,
     /// The model's context window size.
     pub max_tokens: u64,
@@ -117,10 +117,10 @@ pub struct AmazonBedrockSettingsContent {
     /// capabilities are inherited from discovery or the models.dev catalog when known.
     pub available_models: Option<Vec<BedrockAvailableModel>>,
     /// Custom models served through the `bedrock-mantle` endpoint's
-    /// OpenAI-compatible APIs. Zed does not include built-in Mantle models.
+    /// OpenAI-compatible APIs. One IDE does not include built-in Mantle models.
     pub mantle_available_models: Option<Vec<BedrockMantleAvailableModel>>,
     pub custom_headers: Option<HashMap<String, String>>,
-    /// A custom Converse endpoint. When nonempty, Zed skips AWS model listing
+    /// A custom Converse endpoint. When nonempty, One IDE skips AWS model listing
     /// and offers models.dev profiles for the Region plus custom models.
     /// Does not change the endpoint for Mantle models.
     pub endpoint_url: Option<String>,
@@ -221,7 +221,7 @@ pub struct OllamaSettingsContent {
 pub struct OllamaAvailableModel {
     /// The model name in the Ollama API (e.g. "llama3.2:latest")
     pub name: String,
-    /// The model's name in Zed's UI, such as in the model selector dropdown menu in the agent panel.
+    /// The model's name in One IDE's UI, such as in the model selector dropdown menu in the agent panel.
     pub display_name: Option<String>,
     /// The Context Length parameter to the model (aka num_ctx or n_ctx)
     pub max_tokens: u64,
@@ -345,7 +345,7 @@ pub struct LlamaCppSettingsContent {
 pub struct LlamaCppAvailableModel {
     /// The model id reported by the llama.cpp server (its `--alias` or the model file path).
     pub name: String,
-    /// The model's name in Zed's UI, such as in the model selector dropdown menu in the agent panel.
+    /// The model's name in One IDE's UI, such as in the model selector dropdown menu in the agent panel.
     pub display_name: Option<String>,
     /// The Context Length parameter to the model (aka n_ctx).
     pub max_tokens: u64,

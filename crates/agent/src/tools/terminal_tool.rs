@@ -657,7 +657,6 @@ async fn run_terminal_tool(
                             event_stream.authorize_sandbox_fallback(
                                 Some(input.command.clone()),
                                 error.user_facing_message(),
-                                Some(error.docs_section().to_string()),
                                 retries,
                                 cx,
                             )

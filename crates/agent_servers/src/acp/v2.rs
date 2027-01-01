@@ -252,11 +252,14 @@ impl AcpV2Connection {
             })
             .shared();
         let info = cx.update(|cx| {
-            acp::Implementation::new("zed", release_channel::AppVersion::global(cx).to_string())
-                .title(
-                    release_channel::ReleaseChannel::try_global(cx)
-                        .map(|channel| channel.display_name().to_owned()),
-                )
+            acp::Implementation::new(
+                "oneide",
+                release_channel::AppVersion::global(cx).to_string(),
+            )
+            .title(
+                release_channel::ReleaseChannel::try_global(cx)
+                    .map(|channel| channel.display_name().to_owned()),
+            )
         });
         // Keep cleanup from killing the child before startup error arbitration can
         // distinguish a protocol rejection from a natural process exit.

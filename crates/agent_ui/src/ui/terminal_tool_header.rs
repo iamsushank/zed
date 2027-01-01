@@ -11,7 +11,6 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct TerminalSandboxWarning {
     pub title: SharedString,
     pub detail: SharedString,
-    pub docs_url: SharedString,
 }
 
 #[derive(IntoElement, RegisterComponent)]
@@ -242,23 +241,15 @@ impl RenderOnce for TerminalToolHeader {
                     )
             })
             .when_some(sandbox_warning, |header, warning| {
-                let TerminalSandboxWarning {
-                    title,
-                    detail,
-                    docs_url,
-                } = warning;
+                let TerminalSandboxWarning { title, detail } = warning;
                 header.child(
                     IconButton::new(child_id("sandbox-not-applied"), IconName::LockOff)
+                        .cursor_style(CursorStyle::Arrow)
+                        .style(ButtonStyle::Transparent)
                         .icon_size(IconSize::Small)
                         .tooltip(move |_window, cx| {
-                            Tooltip::with_meta(
-                                title.clone(),
-                                None,
-                                format!("{detail} Click to learn more about sandboxing."),
-                                cx,
-                            )
-                        })
-                        .on_click(move |_, _, cx| cx.open_url(&docs_url)),
+                            Tooltip::with_meta(title.clone(), None, detail.clone(), cx)
+                        }),
                 )
             });
 
@@ -353,7 +344,6 @@ impl Component for TerminalToolHeader {
         let sandbox_warning = || TerminalSandboxWarning {
             title: "Ran without sandbox".into(),
             detail: "Unsandboxed execution is allowed for the rest of this thread.".into(),
-            docs_url: "https://zed.dev/docs/ai/sandboxing".into(),
         };
 
         v_flex()

@@ -846,7 +846,7 @@ pub struct SiblingThreadRequest {
     pub title: SharedString,
     /// The initial prompt to send to the new thread.
     pub prompt: String,
-    /// Optional agent ID to use. Defaults to the native Zed agent.
+    /// Optional agent ID to use. Defaults to the native One IDE agent.
     pub agent_id: Option<String>,
     /// Optional model override, as `provider/model-id`.
     /// Defaults to the user's configured default model for the agent.
@@ -890,7 +890,7 @@ pub struct AvailableAgent {
     pub id: String,
     /// Human-readable name shown in the UI.
     pub name: SharedString,
-    /// Whether this is Zed's built-in native agent.
+    /// Whether this is One IDE's built-in native agent.
     pub is_native: bool,
     /// Models available for this agent. May be empty if models are not
     /// enumerated up front (e.g., external agents that choose their own).
@@ -900,7 +900,7 @@ pub struct AvailableAgent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AvailableModel {
     /// Identifier to pass as the `model` field when creating a thread.
-    /// For `spawn_agent`, use a model from the native Zed agent entry.
+    /// For `spawn_agent`, use a model from the native One IDE agent entry.
     pub id: String,
     /// Human-readable name.
     pub name: SharedString,
@@ -6683,15 +6683,10 @@ impl ToolCallEventStream {
         &self,
         command: Option<String>,
         reason: String,
-        docs_section: Option<String>,
         retries: usize,
         cx: &mut App,
     ) -> Task<Result<SandboxFallbackDecision>> {
-        let details = acp_thread::SandboxFallbackAuthorizationDetails {
-            command,
-            reason,
-            docs_section,
-        };
+        let details = acp_thread::SandboxFallbackAuthorizationDetails { command, reason };
         let retry_label = if retries == 0 {
             "Retry".to_string()
         } else {
@@ -9730,7 +9725,6 @@ mod tests {
             event_stream.authorize_sandbox_fallback(
                 Some("cargo build".to_string()),
                 "bwrap not found on PATH".to_string(),
-                Some("installing-bubblewrap".to_string()),
                 0,
                 cx,
             )
@@ -9742,10 +9736,6 @@ mod tests {
         .expect("fallback authorization should include details");
         assert_eq!(details.command.as_deref(), Some("cargo build"));
         assert_eq!(details.reason, "bwrap not found on PATH");
-        assert_eq!(
-            details.docs_section.as_deref(),
-            Some("installing-bubblewrap")
-        );
         assert!(authorization.tool_call.title.is_undefined());
         assert!(authorization.tool_call.content.is_undefined());
         assert_eq!(
@@ -9792,7 +9782,6 @@ mod tests {
                 event_stream.authorize_sandbox_fallback(
                     None,
                     "probe failed".to_string(),
-                    None,
                     retries,
                     cx,
                 )
@@ -9837,7 +9826,6 @@ mod tests {
             event_stream.authorize_sandbox_fallback(
                 Some("cargo build".to_string()),
                 "user namespaces are disabled".to_string(),
-                None,
                 0,
                 cx,
             )
@@ -9867,13 +9855,7 @@ mod tests {
 
         let (event_stream, mut receiver) = ToolCallEventStream::test();
         let authorize = cx.update(|cx| {
-            event_stream.authorize_sandbox_fallback(
-                None,
-                "bwrap probe failed".to_string(),
-                None,
-                0,
-                cx,
-            )
+            event_stream.authorize_sandbox_fallback(None, "bwrap probe failed".to_string(), 0, cx)
         });
         let authorization = receiver.expect_authorization().await;
         authorization
@@ -10456,7 +10438,7 @@ mod tests {
         let mut db_thread = saved.read_with(cx, |thread, cx| thread.to_db(cx)).await;
         db_thread.model = Some(crate::DbLanguageModel {
             provider: language_model::REMOVED_HOSTED_PROVIDER_ID.into(),
-            model: "claude-sonnet-4".into(),
+            model: "removed-model".into(),
         });
 
         let reloaded = cx.update(|cx| {
