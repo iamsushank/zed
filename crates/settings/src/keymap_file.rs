@@ -82,6 +82,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "feedback::FileBugReport",
     "feedback::RequestFeature",
     "git::ToggleFillCoAuthors",
+    "journal::NewJournalEntry",
     "livekit_client::Quit",
     "onboarding::Finish",
     "onboarding::OpenAccount",

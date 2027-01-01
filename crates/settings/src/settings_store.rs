@@ -3064,6 +3064,7 @@ mod tests {
             r#""file_finder": { "include_channels": true }"#,
             r#""title_bar": { "show_user_picture": false, "show_user_menu": false, "show_sign_in": true }"#,
             r#""auto_update": true"#,
+            r#""journal": { "path": "~/notes", "hour_format": "hour24" }"#,
             r#""title_bar": { "show_onboarding_banner": true }"#,
         ] {
             let result = store.set_user_settings(

@@ -2091,16 +2091,6 @@
     //   - "no": never allow data collection.
     "allow_data_collection": "default",
   },
-  // Settings specific to journaling
-  "journal": {
-    // The path of the directory where journal entries are stored
-    "path": "~",
-    // What format to display the hours in
-    // May take 2 values:
-    // 1. hour12
-    // 2. hour24
-    "hour_format": "hour12",
-  },
   // Local History keeps copies of changed files on this computer. Files that Git ignores, files that
   // match `private_files` or `file_scan_exclusions`, binary files and files over 2 MB are never copied.
   "local_history": {

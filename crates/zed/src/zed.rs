@@ -6624,7 +6624,6 @@ mod tests {
                 "http_client",
                 "icon_theme_selector",
                 "image_viewer",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
