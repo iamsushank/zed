@@ -10294,7 +10294,6 @@ impl Editor {
                 self.active_indent_guides_state.dirty = true;
                 self.fit_gutter_line_number_width(false, cx);
                 self.refresh_active_diagnostics(cx);
-                self.refresh_problem_counts(cx);
                 self.refresh_code_actions_for_selection(window, cx);
                 self.refresh_single_line_folds(window, cx);
                 let snapshot = self.snapshot(window, cx);
