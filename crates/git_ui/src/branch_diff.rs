@@ -346,6 +346,7 @@ impl BranchDiff {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new_with_base_ref(
         project: Entity<Project>,
         workspace: Entity<Workspace>,
