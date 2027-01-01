@@ -116,3 +116,12 @@ async fn staged_changes_fix_an_older_commit(cx: &mut TestAppContext) {
         "two"
     );
 }
+
+#[gpui::test]
+async fn staged_changes_are_squashed_into_an_older_commit(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(three_files, cx).await;
+    let cx = &mut cx;
+    join_staged_changes(&log, "Squash Into…", "squash! two", cx).await;
+    let message = git(log.root(), &["log", "-1", "--format=%B", "HEAD~1"]);
+    assert!(message.starts_with("two"), "{message}");
+}

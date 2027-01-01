@@ -400,6 +400,13 @@ pub(crate) fn commit_context_menu(
                                 operations.prepare_fixup(sha, RebaseAction::Fixup, window, cx)
                             },
                         ))
+                        .item(operation_entry(
+                            "Squash Into…",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.prepare_fixup(sha, RebaseAction::Squash, window, cx)
+                            },
+                        ))
                     })
                     .item(run("Drop Commit", CommitOperation::Drop).disabled(is_merge))
                     .item(operation_entry(
