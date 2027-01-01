@@ -5353,6 +5353,22 @@ impl EditorElement {
         })
     }
 
+    fn paint_gutter_border(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
+        let bounds = layout.gutter_hitbox.bounds;
+        if !matches!(layout.mode, EditorMode::Full { .. }) || bounds.size.width <= Pixels::ZERO {
+            return;
+        }
+        window.paint_layer(|window| {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.right() - px(1.), bounds.top()),
+                    size(px(1.), bounds.size.height),
+                ),
+                cx.theme().colors().border_variant,
+            ));
+        });
+    }
+
     fn paint_indent_guides(
         &mut self,
         layout: &mut EditorLayout,
@@ -6258,29 +6274,10 @@ impl EditorElement {
         for (scrollbar_layout, axis) in scrollbars_layout.iter_scrollbars() {
             let hitbox = &scrollbar_layout.hitbox;
             if scrollbars_layout.visible {
-                let scrollbar_edges = match axis {
-                    ScrollbarAxis::Horizontal => Edges {
-                        top: Pixels::ZERO,
-                        right: Pixels::ZERO,
-                        bottom: Pixels::ZERO,
-                        left: Pixels::ZERO,
-                    },
-                    ScrollbarAxis::Vertical => Edges {
-                        top: Pixels::ZERO,
-                        right: Pixels::ZERO,
-                        bottom: Pixels::ZERO,
-                        left: ScrollbarLayout::BORDER_WIDTH,
-                    },
-                };
-
                 window.paint_layer(|window| {
-                    window.paint_quad(quad(
+                    window.paint_quad(fill(
                         hitbox.bounds,
-                        Corners::default(),
                         cx.theme().colors().scrollbar_track_background,
-                        scrollbar_edges,
-                        cx.theme().colors().scrollbar_track_border,
-                        BorderStyle::Solid,
                     ));
 
                     if axis == ScrollbarAxis::Vertical {
@@ -6300,24 +6297,20 @@ impl EditorElement {
 
                     if let Some(thumb_bounds) = scrollbar_layout.thumb_bounds {
                         let scrollbar_thumb_color = match scrollbar_layout.thumb_state {
-                            ScrollbarThumbState::Dragging => {
-                                cx.theme().colors().scrollbar_thumb_active_background
-                            }
-                            ScrollbarThumbState::Hovered => {
+                            ScrollbarThumbState::Dragging | ScrollbarThumbState::Hovered => {
                                 cx.theme().colors().scrollbar_thumb_hover_background
                             }
                             ScrollbarThumbState::Idle => {
                                 cx.theme().colors().scrollbar_thumb_background
                             }
                         };
-                        window.paint_quad(quad(
-                            thumb_bounds,
-                            Corners::default(),
-                            scrollbar_thumb_color,
-                            scrollbar_edges,
-                            cx.theme().colors().scrollbar_thumb_border,
-                            BorderStyle::Solid,
-                        ));
+                        window.paint_quad(
+                            fill(
+                                ScrollbarLayout::thumb_pill_bounds(thumb_bounds, axis),
+                                scrollbar_thumb_color,
+                            )
+                            .corner_radii(px(3.)),
+                        );
 
                         if any_scrollbar_dragged {
                             window.set_window_cursor_style(CursorStyle::Arrow);
@@ -6485,7 +6478,7 @@ impl EditorElement {
                 color: *color,
             })
             .collect_vec();
-        scrollbar_layout.marker_quads_for_ranges(cursor_ranges, None)
+        scrollbar_layout.marker_quads_for_ranges(cursor_ranges, true)
     }
 
     fn refresh_slow_scrollbar_markers(
@@ -6564,13 +6557,10 @@ impl EditorElement {
                                         marker.kind,
                                     )
                                 });
-                                let mut quads = scrollbar_layout
-                                    .marker_quads_for_ranges(marker_row_ranges, Some(0));
-                                for quad in &mut quads {
-                                    quad.bounds.size.width =
-                                        scrollbar_size.width - ScrollbarLayout::BORDER_WIDTH;
-                                }
-                                marker_quads.extend(quads);
+                                marker_quads.extend(
+                                    scrollbar_layout
+                                        .marker_quads_for_ranges(marker_row_ranges, false),
+                                );
                             }
                             if show_git_diff_markers {
                                 let marker_row_ranges =
@@ -6584,7 +6574,7 @@ impl EditorElement {
 
                                 marker_quads.extend(
                                     scrollbar_layout
-                                        .marker_quads_for_ranges(marker_row_ranges, Some(0)),
+                                        .marker_quads_for_ranges(marker_row_ranges, false),
                                 );
                             }
 
@@ -6621,7 +6611,7 @@ impl EditorElement {
                                     });
                                     marker_quads.extend(
                                         scrollbar_layout
-                                            .marker_quads_for_ranges(marker_row_ranges, Some(1)),
+                                            .marker_quads_for_ranges(marker_row_ranges, false),
                                     );
                                 }
                             }
@@ -6685,7 +6675,7 @@ impl EditorElement {
                                 });
                                 marker_quads.extend(
                                     scrollbar_layout
-                                        .marker_quads_for_ranges(marker_row_ranges, Some(2)),
+                                        .marker_quads_for_ranges(marker_row_ranges, false),
                                 );
                             }
 
@@ -7073,7 +7063,7 @@ impl EditorElement {
         };
         window.text_system().shape_line(
             text,
-            self.style.text.font_size.to_pixels(window.rem_size()),
+            self.style.text.font_size.to_pixels(window.rem_size()) - px(1.),
             &[run],
             None,
         )
@@ -10405,6 +10395,7 @@ impl Element for EditorElement {
 
                     window.with_content_mask(below_sticky_headers_mask, |window| {
                         self.paint_background(layout, window, cx);
+                        self.paint_gutter_border(layout, window, cx);
 
                         self.paint_indent_guides(layout, window, cx);
 
@@ -10713,7 +10704,28 @@ impl ScrollbarLayout {
     const BORDER_WIDTH: Pixels = px(1.0);
     const LINE_MARKER_HEIGHT: Pixels = px(2.0);
     const MIN_MARKER_HEIGHT: Pixels = px(5.0);
-    const MIN_THUMB_SIZE: Pixels = px(25.0);
+    const MIN_THUMB_SIZE: Pixels = px(32.0);
+    const THUMB_THICKNESS: Pixels = px(6.0);
+    const THUMB_INSET: Pixels = px(2.0);
+    /// The marks have a lane of their own at the left of the vertical track, beside the thumb.
+    const MARKER_LANE: Range<Pixels> = px(1.0)..px(6.0);
+
+    /// The part of the draggable thumb that is painted.
+    fn thumb_pill_bounds(thumb_bounds: Bounds<Pixels>, axis: ScrollbarAxis) -> Bounds<Pixels> {
+        let cross_axis = axis.invert();
+        let cross_offset =
+            thumb_bounds.size.along(cross_axis) - Self::THUMB_THICKNESS - Self::THUMB_INSET;
+        Bounds::new(
+            thumb_bounds
+                .origin
+                .apply_along(cross_axis, |origin| origin + cross_offset)
+                .apply_along(axis, |origin| origin + Self::THUMB_INSET),
+            thumb_bounds
+                .size
+                .apply_along(cross_axis, |_| Self::THUMB_THICKNESS)
+                .apply_along(axis, |length| length - Self::THUMB_INSET * 2.),
+        )
+    }
 
     fn new(
         scrollbar_track_hitbox: Hitbox,
@@ -10873,34 +10885,23 @@ impl ScrollbarLayout {
     fn marker_quads_for_ranges(
         &self,
         row_ranges: impl IntoIterator<Item = ColoredRange<DisplayRow>>,
-        column: Option<usize>,
+        single_line: bool,
     ) -> Vec<PaintQuad> {
         struct MinMax {
             min: Pixels,
             max: Pixels,
         }
-        let (x_range, height_limit) = if let Some(column) = column {
-            let column_width = ((self.hitbox.size.width - Self::BORDER_WIDTH) / 3.0).floor();
-            let start = Self::BORDER_WIDTH + (column as f32 * column_width);
-            let end = start + column_width;
-            (
-                Range { start, end },
-                MinMax {
-                    min: Self::MIN_MARKER_HEIGHT,
-                    max: px(f32::MAX),
-                },
-            )
+        let x_range = Self::MARKER_LANE;
+        let height_limit = if single_line {
+            MinMax {
+                min: Self::LINE_MARKER_HEIGHT,
+                max: Self::LINE_MARKER_HEIGHT,
+            }
         } else {
-            (
-                Range {
-                    start: Self::BORDER_WIDTH,
-                    end: self.hitbox.size.width,
-                },
-                MinMax {
-                    min: Self::LINE_MARKER_HEIGHT,
-                    max: Self::LINE_MARKER_HEIGHT,
-                },
-            )
+            MinMax {
+                min: Self::MIN_MARKER_HEIGHT,
+                max: px(f32::MAX),
+            }
         };
 
         let row_to_y = |row: DisplayRow| row.as_f64() as f32 * self.text_unit_size;
