@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use command_palette::{humanize_action_name, normalize_action_query};
+use command_palette::{action_title, humanize_action_name, normalize_action_query};
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
 use file_icons::FileIcons;
@@ -38,6 +38,8 @@ use util::{
     rel_path::RelPath,
 };
 use workspace::{ModalView, Workspace};
+
+use zed_actions::action_table;
 
 actions!(
     search_everywhere,
@@ -324,35 +326,13 @@ struct ActionCommand {
     action: Box<dyn Action>,
 }
 
-fn title_case(text: &str) -> String {
-    text.split_whitespace()
-        .map(|word| {
-            let mut characters = word.chars();
-            match characters.next() {
-                Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 impl ActionCommand {
     fn with_display_parts(mut self) -> Self {
-        let (name, category) = match self.raw_name.split_once(": ") {
-            Some((namespace, rest)) => {
-                let namespace = title_case(namespace);
-                let name = if rest.split_whitespace().count() == 1 {
-                    format!("{} {namespace}", title_case(rest))
-                } else {
-                    title_case(rest)
-                };
-                (name, Some(SharedString::from(namespace)))
-            }
-            None => (title_case(&self.raw_name), None),
-        };
-        self.name = SharedString::from(name);
-        self.category = category;
+        let name = self.action.name();
+        self.category = action_table::entry_for_action(name, None)
+            .and_then(|entry| action_table::menu_of(entry.id))
+            .map(SharedString::new_static);
+        self.name = SharedString::from(action_title(name));
         self
     }
 }
@@ -1748,26 +1728,26 @@ mod tests {
     }
 
     #[test]
-    fn test_action_names_are_humanised() {
+    fn test_actions_show_the_title_and_menu_of_the_table() {
         let command = ActionCommand {
             name: SharedString::default(),
             category: None,
-            raw_name: "git panel: toggle".into(),
+            raw_name: "search everywhere: toggle".into(),
             action: Box::new(Toggle),
         }
         .with_display_parts();
-        assert_eq!(command.name, "Toggle Git Panel");
-        assert_eq!(command.category.as_deref(), Some("Git Panel"));
+        assert_eq!(command.name, "Search Everywhere");
+        assert_eq!(command.category.as_deref(), Some("Navigate"));
 
         let command = ActionCommand {
             name: SharedString::default(),
             category: None,
-            raw_name: "editor: submit diff review comment".into(),
-            action: Box::new(Toggle),
+            raw_name: "search everywhere: next tab".into(),
+            action: Box::new(NextTab),
         }
         .with_display_parts();
-        assert_eq!(command.name, "Submit Diff Review Comment");
-        assert_eq!(command.category.as_deref(), Some("Editor"));
+        assert_eq!(command.name, "Next Tab");
+        assert_eq!(command.category, None);
     }
 
     #[test]

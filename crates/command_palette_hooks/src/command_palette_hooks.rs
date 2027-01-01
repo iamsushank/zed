@@ -56,6 +56,10 @@ impl CommandPaletteFilter {
         let name = action.name();
         let namespace = name.split("::").next().unwrap_or("malformed action name");
 
+        if !cfg!(debug_assertions) && is_developer_action(name) {
+            return true;
+        }
+
         // If this action has specifically been shown then it should be visible.
         if self.shown_action_types.contains(&action.type_id()) {
             return false;
@@ -90,6 +94,24 @@ impl CommandPaletteFilter {
             self.hidden_action_types.remove(action_type);
         }
     }
+}
+
+/// Whether the action is a tool for working on the editor itself, which release builds
+/// don't list.
+pub fn is_developer_action(name: &str) -> bool {
+    let (namespace, action) = name.split_once("::").unwrap_or(("", name));
+    namespace == "dev"
+        || matches!(
+            action,
+            "OpenComponentPreview"
+                | "OpenPerformanceProfiler"
+                | "RecordEtwTrace"
+                | "RecordEtwTraceWithHeapTracing"
+                | "SaveEtwTrace"
+                | "CancelEtwTrace"
+                | "TestPanic"
+                | "TestCrash"
+        )
 }
 
 /// The result of intercepting a command palette command.
