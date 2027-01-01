@@ -1,5 +1,3 @@
-use gpui::rems;
-
 use crate::prelude::*;
 
 /// A small, pill-shaped badge that displays a numeric count.
@@ -28,9 +26,9 @@ impl RenderOnce for CountBadge {
             .absolute()
             .top_0()
             .right_0()
-            .h(rems(14. / 15.))
-            .min_w(rems(16. / 15.))
-            .px(rems(4. / 15.))
+            .h(spec_rems(14.))
+            .min_w(spec_rems(16.))
+            .px(spec_rems(4.))
             .rounded_full()
             .justify_center()
             .text_center()

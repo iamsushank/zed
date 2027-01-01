@@ -395,7 +395,7 @@ impl ExternalLibraries {
         let reserves_chevron_slot = !is_directory
             && style.folder_indicator.shows_chevron()
             && style.folder_indicator.shows_icon();
-        let icon_size = rems(16. / 15.);
+        let icon_size = spec_rems(16.);
         let row_icon = |path: SharedString, color: Color| {
             Icon::from_path(path)
                 .size(IconSize::Custom(icon_size))
@@ -404,7 +404,7 @@ impl ExternalLibraries {
         let leading = match (indicators.chevron, indicators.icon) {
             (Some(chevron), Some(icon)) => Some(
                 h_flex()
-                    .gap(rems(4. / 15.))
+                    .gap(spec_rems(4.))
                     .child(row_icon(chevron, Color::Placeholder))
                     .child(row_icon(icon, Color::Muted))
                     .into_any_element(),
@@ -412,7 +412,7 @@ impl ExternalLibraries {
             (Some(chevron), None) => Some(row_icon(chevron, Color::Placeholder).into_any_element()),
             (None, Some(icon)) if reserves_chevron_slot => Some(
                 h_flex()
-                    .gap(rems(4. / 15.))
+                    .gap(spec_rems(4.))
                     .child(h_flex().size(icon_size).invisible().flex_none())
                     .child(row_icon(icon, Color::Muted))
                     .into_any_element(),
@@ -445,7 +445,7 @@ impl ExternalLibraries {
                         .when_some(leading, |this, leading| this.child(leading))
                         .child(
                             h_flex()
-                                .h(rems(22. / 15.))
+                                .h(spec_rems(22.))
                                 .child(Label::new(label).single_line()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| match &click_row {

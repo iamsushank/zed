@@ -1258,8 +1258,8 @@ impl ServicesPanel {
         h_flex()
             .id("services-panel-toolbar")
             .flex_none()
-            .h(rems(41. / 15.))
-            .px(rems(8. / 15.))
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
             .gap_1()
             .border_b_1()
             .border_color(cx.theme().colors().border)
@@ -1390,7 +1390,7 @@ impl ServicesPanel {
         let item = ListItem::new(("services-type", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .height(rems(24. / 15.))
+            .height(spec_rems(24.))
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1404,15 +1404,11 @@ impl ServicesPanel {
                             }))
                             .child(
                                 Icon::new(chevron)
-                                    .size(IconSize::Custom(rems(16. / 15.)))
+                                    .size(IconSize::Medium)
                                     .color(Color::Muted),
                             ),
                     )
-                    .child(config_icon(
-                        config_type,
-                        None,
-                        IconSize::Custom(rems(16. / 15.)),
-                    )),
+                    .child(config_icon(config_type, None, IconSize::Medium)),
             )
             .child(
                 h_flex()
@@ -1456,20 +1452,20 @@ impl ServicesPanel {
         let status_color = Self::status_color(node.status);
         let icon = if node.is_running() {
             Icon::new(IconName::PlayFilled)
-                .size(IconSize::Custom(rems(16. / 15.)))
+                .size(IconSize::Medium)
                 .color(Color::Success)
         } else {
             config_icon(
                 node.config.config_type,
                 node.config.command.as_deref(),
-                IconSize::Custom(rems(16. / 15.)),
+                IconSize::Medium,
             )
         };
 
         let item = ListItem::new(("services-config", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .height(rems(24. / 15.))
+            .height(spec_rems(24.))
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1489,7 +1485,7 @@ impl ServicesPanel {
                                 }))
                                 .child(
                                     Icon::new(chevron)
-                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .size(IconSize::Medium)
                                         .color(Color::Muted),
                                 ),
                         )
@@ -1553,14 +1549,13 @@ impl ServicesPanel {
         let item = ListItem::new(("services-session", row_index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .height(rems(24. / 15.))
+            .height(spec_rems(24.))
             .toggle_state(is_selected)
             .start_slot(
-                h_flex().gap_1().child(div().w(px(12.))).child(
-                    Icon::new(icon)
-                        .size(IconSize::Custom(rems(16. / 15.)))
-                        .color(status_color),
-                ),
+                h_flex()
+                    .gap_1()
+                    .child(div().w(px(12.)))
+                    .child(Icon::new(icon).size(IconSize::Medium).color(status_color)),
             )
             .child(
                 h_flex()

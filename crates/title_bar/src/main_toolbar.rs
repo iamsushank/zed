@@ -28,10 +28,10 @@ use workspace::{
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
 const MAX_RECENT_RUN_CONFIGURATIONS: usize = 5;
-const TOOLBAR_BUTTON_SIZE: Rems = gpui::rems(30. / 15.);
+const TOOLBAR_BUTTON_SIZE: Rems = spec_rems(30.);
 const TOOLBAR_BUTTON_RADIUS: f32 = 6.;
-const TOOLBAR_ICON_SIZE: Rems = gpui::rems(20. / 15.);
-const TOOLBAR_WIDGET_MAX_WIDTH: Rems = gpui::rems(260. / 15.);
+const TOOLBAR_ICON_SIZE: Rems = spec_rems(20.);
+const TOOLBAR_WIDGET_MAX_WIDTH: Rems = spec_rems(260.);
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const TASK_POLL_MINIMUM_TICKS: usize = 6;
 const RUN_CONFIG_SELECTION_KEY_PREFIX: &str = "run_configuration_selection:";
@@ -40,7 +40,7 @@ const RUN_CONFIG_RECENT_KEY_PREFIX: &str = "run_configuration_recent:";
 
 pub(crate) fn toolbar_chevron() -> Icon {
     Icon::new(IconName::ChevronDown)
-        .size(IconSize::Custom(rems(16. / 15.)))
+        .size(IconSize::Medium)
         .color(Color::Muted)
 }
 
@@ -55,7 +55,7 @@ fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
     h_flex()
         .flex_none()
         .justify_center()
-        .size(rems(20. / 15.))
+        .size(spec_rems(20.))
         .rounded(px(4.))
         .bg(linear_gradient(
             135.,
@@ -63,7 +63,7 @@ fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
             linear_color_stop(end, 1.0),
         ))
         .font_buffer(cx)
-        .text_size(rems(13. / 15.))
+        .text_size(spec_rems(13.))
         .text_color(gpui::white())
         .child(workspace::welcome::project_initials(name))
 }
@@ -89,15 +89,15 @@ impl TitleBar {
             .when(show_badge, |this| this.height(TOOLBAR_BUTTON_SIZE.into()))
             .child(
                 h_flex()
-                    .pl(rems(6. / 15.))
-                    .pr(rems(2. / 15.))
-                    .gap(rems(6. / 15.))
+                    .pl(spec_rems(6.))
+                    .pr(spec_rems(2.))
+                    .gap(spec_rems(6.))
                     .when(show_badge, |this| {
                         this.child(render_project_avatar(display_name, cx))
                     })
                     .child(
                         h_flex()
-                            .gap(rems(2. / 15.))
+                            .gap(spec_rems(2.))
                             .child(Label::new(display_name.to_string()).color(label_color))
                             .when(show_chevron, |this| this.child(toolbar_chevron())),
                     ),
@@ -772,14 +772,10 @@ impl TitleBar {
         };
 
         let trigger_icon = match (current_config_type, file_icon) {
-            (Some(config_type), _) => config_icon(
-                config_type,
-                current_command,
-                IconSize::Custom(rems(16. / 15.)),
-            ),
-            (None, Some(path)) => Icon::from_path(path).size(IconSize::Custom(rems(16. / 15.))),
+            (Some(config_type), _) => config_icon(config_type, current_command, IconSize::Medium),
+            (None, Some(path)) => Icon::from_path(path).size(IconSize::Medium),
             (None, None) => Icon::new(IconName::Terminal)
-                .size(IconSize::Custom(rems(16. / 15.)))
+                .size(IconSize::Medium)
                 .color(Color::Muted),
         };
 
@@ -834,9 +830,9 @@ impl TitleBar {
                     .child(
                         h_flex()
                             .max_w(TOOLBAR_WIDGET_MAX_WIDTH)
-                            .pl(rems(6. / 15.))
-                            .pr(rems(2. / 15.))
-                            .gap(rems(6. / 15.))
+                            .pl(spec_rems(6.))
+                            .pr(spec_rems(2.))
+                            .gap(spec_rems(6.))
                             .items_center()
                             .child(div().relative().flex_none().child(trigger_icon).when(
                                 current_running,
@@ -926,7 +922,7 @@ impl TitleBar {
         h_flex()
             .id("main-toolbar")
             .debug_selector(|| "main-toolbar".into())
-            .gap(rems(10. / 15.))
+            .gap(spec_rems(10.))
             .items_center()
             .child(
                 IconButton::new("main-toolbar-build", IconName::ToolHammer)
@@ -940,7 +936,7 @@ impl TitleBar {
             )
             .child(
                 h_flex()
-                    .gap(rems(4. / 15.))
+                    .gap(spec_rems(4.))
                     .child(self.render_run_configuration_selector(&running_labels, cx))
                     .when(current_running, |this| {
                         this.child(
@@ -960,7 +956,7 @@ impl TitleBar {
                                 }))
                                 .child(
                                     Icon::new(IconName::Rerun)
-                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .size(IconSize::Medium)
                                         .color(Color::Custom(on_filled_color)),
                                 ),
                         )
@@ -1024,7 +1020,7 @@ impl TitleBar {
                                     }))
                                     .child(
                                         Icon::new(IconName::Stop)
-                                            .size(IconSize::Custom(rems(16. / 15.)))
+                                            .size(IconSize::Medium)
                                             .color(Color::Custom(on_filled_color)),
                                     ),
                             )

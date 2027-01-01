@@ -8,7 +8,7 @@ use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, HoverListenerMode, KeyContext, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, Role, Size, Subscription, TaskExt, WeakEntity,
-    anchored, canvas, deferred, point, prelude::*, px, relative, rems,
+    anchored, canvas, deferred, point, prelude::*, px, relative,
 };
 use gpui_util::ResultExt as _;
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -1804,11 +1804,11 @@ impl ContextMenu {
                         Some(trigger_render) => trigger_render(window, cx),
                         None => h_flex()
                             .w_full()
-                            .gap(rems(6. / 15.))
+                            .gap(spec_rems(6.))
                             .justify_between()
                             .child(
                                 h_flex()
-                                    .gap(rems(6. / 15.))
+                                    .gap(spec_rems(6.))
                                     .when_some(*icon, |this, icon_name| {
                                         this.child(
                                             Icon::new(icon_name).size(IconSize::Medium).color(
@@ -1967,7 +1967,7 @@ impl ContextMenu {
 
         let label_element = if let Some(custom_path) = custom_icon_path {
             h_flex()
-                .gap(rems(6. / 15.))
+                .gap(spec_rems(6.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| {
@@ -1989,7 +1989,7 @@ impl ContextMenu {
                 .into_any_element()
         } else if let Some(custom_icon_svg) = custom_icon_svg {
             h_flex()
-                .gap(rems(6. / 15.))
+                .gap(spec_rems(6.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| {
@@ -2011,7 +2011,7 @@ impl ContextMenu {
                 .into_any_element()
         } else if let Some(icon_name) = icon {
             h_flex()
-                .gap(rems(6. / 15.))
+                .gap(spec_rems(6.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
@@ -2177,7 +2177,7 @@ impl ContextMenu {
                                     .unwrap_or_else(|| KeyBinding::for_action(&**action, cx));
 
                                 div()
-                                    .ml(rems(12. / 15.))
+                                    .ml(spec_rems(12.))
                                     .child(binding.disabled(*disabled))
                                     .when(*disabled && documentation_aside.is_some(), |parent| {
                                         parent.invisible()

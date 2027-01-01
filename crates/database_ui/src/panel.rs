@@ -1072,7 +1072,7 @@ impl DatabasePanel {
         let item = ListItem::new(("database-row", index))
             .inset(true)
             .spacing(ListItemSpacing::Dense)
-            .height(rems(24. / 15.))
+            .height(spec_rems(24.))
             .toggle_state(is_selected)
             .start_slot(
                 h_flex()
@@ -1090,7 +1090,7 @@ impl DatabasePanel {
                     })
                     .child(
                         Icon::new(row.icon)
-                            .size(IconSize::Custom(rems(16. / 15.)))
+                            .size(IconSize::Medium)
                             .color(row.icon_color),
                     ),
             )
@@ -1159,7 +1159,7 @@ impl DatabasePanel {
                     .gap_1()
                     .child(
                         IconButton::new("database-new", IconName::Plus)
-                            .icon_size(IconSize::Custom(rems(16. / 15.)))
+                            .icon_size(IconSize::Medium)
                             .aria_label("New Data Source")
                             .tooltip(Tooltip::text("New Data Source"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1168,7 +1168,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-console", IconName::Terminal)
-                            .icon_size(IconSize::Custom(rems(16. / 15.)))
+                            .icon_size(IconSize::Medium)
                             .aria_label("Open Console")
                             .disabled(!has_source)
                             .tooltip(Tooltip::text("Open Console"))
@@ -1178,7 +1178,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-refresh", IconName::RotateCw)
-                            .icon_size(IconSize::Custom(rems(16. / 15.)))
+                            .icon_size(IconSize::Medium)
                             .aria_label("Refresh")
                             .tooltip(Tooltip::text("Refresh"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1187,7 +1187,7 @@ impl DatabasePanel {
                     )
                     .child(
                         IconButton::new("database-disconnect", IconName::Disconnected)
-                            .icon_size(IconSize::Custom(rems(16. / 15.)))
+                            .icon_size(IconSize::Medium)
                             .aria_label("Disconnect")
                             .disabled(!has_source)
                             .tooltip(Tooltip::text("Disconnect"))

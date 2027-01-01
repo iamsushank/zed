@@ -1,6 +1,5 @@
 use crate::prelude::*;
 use component::{Component, ComponentScope, example_group_with_title, single_example};
-use gpui::rems;
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ListSubHeader {
@@ -49,12 +48,12 @@ impl RenderOnce for ListSubHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         h_flex().flex_1().w_full().relative().child(
             div()
-                .h(rems(24. / 15.))
+                .h(spec_rems(24.))
                 .map(|this| {
                     if self.inset {
-                        this.px(rems(14. / 15.))
+                        this.px(spec_rems(14.))
                     } else {
-                        this.px(rems(8. / 15.))
+                        this.px(spec_rems(8.))
                     }
                 })
                 .when(self.selected, |this| {

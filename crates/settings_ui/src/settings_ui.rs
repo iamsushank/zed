@@ -56,7 +56,7 @@ use zed_actions::{
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsCheckbox,
     SettingsInputField, SettingsSectionHeader, font_picker, highlighted_text, icon_theme_picker,
-    match_ranges, render_ollama_model_picker, settings_px, text_field_a11y_state, theme_picker,
+    match_ranges, render_ollama_model_picker, text_field_a11y_state, theme_picker,
 };
 use crate::pages::{CustomAgentForm, LlmProviderForm, McpServerForm};
 
@@ -1379,7 +1379,7 @@ impl SettingsPageItem {
 
         match self {
             SettingsPageItem::SectionHeader(header) => div()
-                .when(!is_first, |this| this.pt(settings_px(22.)))
+                .when(!is_first, |this| this.pt(spec_rems(22.)))
                 .child(
                     SettingsSectionHeader::new(SharedString::new_static(header))
                         .query(settings_window.highlight_query(cx)),
@@ -1476,7 +1476,7 @@ impl SettingsPageItem {
                         content = content.child(
                             section_body()
                                 .group("setting-sub-item")
-                                .pl(settings_px(SECTION_INSET + SECTION_INDENT))
+                                .pl(spec_rems(SECTION_INSET + SECTION_INDENT))
                                 .child(raw_field),
                         );
                     }
@@ -1533,8 +1533,8 @@ fn section_body() -> Div {
         .group("setting-item")
         .w_full()
         .min_w_0()
-        .pl(settings_px(SECTION_INSET + SECTION_INDENT))
-        .pr(settings_px(SECTION_INSET))
+        .pl(spec_rems(SECTION_INSET + SECTION_INDENT))
+        .pr(spec_rems(SECTION_INSET))
 }
 
 enum RowLayout {
@@ -1554,10 +1554,10 @@ fn setting_row(id: impl Into<ElementId>, title: &str, query: &str, cx: &App) -> 
         .w_full()
         .min_w_0()
         .items_start()
-        .gap(settings_px(8.))
-        .py(settings_px(2.))
-        .px(settings_px(6.))
-        .mx(settings_px(-6.))
+        .gap(spec_rems(8.))
+        .py(spec_rems(2.))
+        .px(spec_rems(6.))
+        .mx(spec_rems(-6.))
         .rounded(px(4.))
         .when(matched, |this| {
             this.bg(cx.theme().status().warning.opacity(0.08))
@@ -1567,14 +1567,14 @@ fn setting_row(id: impl Into<ElementId>, title: &str, query: &str, cx: &App) -> 
 fn row_label_column(label: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .flex_none()
-        .w(settings_px(LABEL_COLUMN_WIDTH))
+        .w(spec_rems(LABEL_COLUMN_WIDTH))
         .max_w(relative(0.45))
-        .min_h(settings_px(28.))
+        .min_h(spec_rems(28.))
         .child(div().min_w_0().text_ui(cx).child(label))
 }
 
 fn row_hint(description: SharedString) -> Div {
-    div().w_full().pb(settings_px(2.)).child(
+    div().w_full().pb(spec_rems(2.)).child(
         Label::new(description)
             .size(LabelSize::Small)
             .color(Color::Muted)
@@ -1602,7 +1602,7 @@ fn render_link_row(
                 .flex_1()
                 .min_w_0()
                 .items_start()
-                .child(h_flex().min_h(settings_px(28.)).child(button))
+                .child(h_flex().min_h(spec_rems(28.)).child(button))
                 .when_some(description, |this, description| {
                     this.child(row_hint(description))
                 }),
@@ -1692,9 +1692,9 @@ fn render_setting_row(
                     .child(
                         h_flex()
                             .max_w_full()
-                            .min_h(settings_px(28.))
+                            .min_h(spec_rems(28.))
                             .flex_wrap()
-                            .gap(settings_px(8.))
+                            .gap(spec_rems(8.))
                             .child(control)
                             .children(reset_button)
                             .children(modified_in),
@@ -1709,8 +1709,8 @@ fn render_setting_row(
                 .child(
                     h_flex()
                         .max_w_full()
-                        .min_h(settings_px(28.))
-                        .gap(settings_px(8.))
+                        .min_h(spec_rems(28.))
+                        .gap(spec_rems(8.))
                         .child(control)
                         .child(
                             div()
@@ -1730,7 +1730,7 @@ fn render_setting_row(
                 .children(
                     description
                         // Lines the hint up with the label, past the checkbox and its gap.
-                        .map(|description| description.pl(settings_px(24.))),
+                        .map(|description| description.pl(spec_rems(24.))),
                 ),
         ),
     };
@@ -1874,8 +1874,8 @@ fn render_settings_item_link(
 
     div()
         .absolute()
-        .top(settings_px(4.))
-        .left(settings_px(-18.))
+        .top(spec_rems(4.))
+        .left(spec_rems(-18.))
         .map(|this| {
             if sub_field {
                 this.visible_on_hover("setting-sub-item")
@@ -3311,7 +3311,7 @@ impl SettingsWindow {
             .role(Role::Group)
             .aria_label("Settings File")
             .flex_none()
-            .gap(settings_px(12.))
+            .gap(spec_rems(12.))
             .track_focus(&self.files_focus_handle)
             .tab_group()
             .tab_index(HEADER_GROUP_TAB_INDEX)
@@ -3467,13 +3467,13 @@ impl SettingsWindow {
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
             .flex_none()
-            .h(settings_px(28.))
-            .mt(settings_px(7.))
-            .mx(settings_px(8.))
-            .mb(settings_px(9.))
-            .pl(settings_px(8.))
-            .pr(settings_px(4.))
-            .gap(settings_px(6.))
+            .h(spec_rems(28.))
+            .mt(spec_rems(7.))
+            .mx(spec_rems(8.))
+            .mb(spec_rems(9.))
+            .pl(spec_rems(8.))
+            .pr(spec_rems(4.))
+            .gap(spec_rems(6.))
             .rounded(px(4.))
             .bg(cx.theme().colors().element_background)
             .border_1()
@@ -3655,7 +3655,7 @@ impl SettingsWindow {
             .w(width)
             .h_full()
             .flex_none()
-            .pb(settings_px(6.))
+            .pb(spec_rems(6.))
             .border_r_1()
             .border_color(cx.theme().colors().border_variant)
             .child(self.render_search(window, cx))
@@ -3673,8 +3673,8 @@ impl SettingsWindow {
                         if visible_count == 0 {
                             return this.child(
                                 div()
-                                    .px(settings_px(12.))
-                                    .py(settings_px(8.))
+                                    .px(spec_rems(12.))
+                                    .py(spec_rems(8.))
                                     .child(Label::new("No matches").color(Color::Muted)),
                             );
                         }
@@ -3731,10 +3731,10 @@ impl SettingsWindow {
             .aria_level(entry.depth + 1)
             .when(has_children, |this| this.aria_expanded(expanded))
             .w_full()
-            .h(settings_px(24.))
-            .pl(settings_px(10. + 16. * entry.depth as f32))
-            .pr(settings_px(2.))
-            .gap(settings_px(4.))
+            .h(spec_rems(24.))
+            .pl(spec_rems(10. + 16. * entry.depth as f32))
+            .pr(spec_rems(2.))
+            .gap(spec_rems(4.))
             .border_1()
             .border_color(colors.border_transparent)
             .focus_visible(|style| style.border_color(colors.border_focused))
@@ -3768,7 +3768,7 @@ impl SettingsWindow {
             .child(
                 h_flex()
                     .flex_none()
-                    .w(settings_px(16.))
+                    .w(spec_rems(16.))
                     .justify_center()
                     .when(has_children, |this| {
                         this.child(
@@ -4137,7 +4137,7 @@ impl SettingsWindow {
                             .min_w_0()
                             .when(index > 0, |this| {
                                 this.child(
-                                    div().flex_none().px(settings_px(4.)).child(
+                                    div().flex_none().px(spec_rems(4.)).child(
                                         Icon::new(IconName::ChevronRight)
                                             .size(IconSize::XSmall)
                                             .color(Color::Muted),
@@ -4338,7 +4338,7 @@ impl SettingsWindow {
             let render_item = cx.processor(move |settings_window, index, window, cx| {
                 // Row 0 is the content's top inset.
                 if index == 0 {
-                    return div().h(settings_px(11.)).into_any_element();
+                    return div().h(spec_rems(11.)).into_any_element();
                 }
 
                 let Some((actual_item_index, item)) =
@@ -4420,7 +4420,7 @@ impl SettingsWindow {
             .id("settings-ui-page")
             .size_full()
             .overflow_y_scroll()
-            .pt(settings_px(11.))
+            .pt(spec_rems(11.))
             .track_scroll(scroll_handle);
         self.render_sub_page_items_in(page_content, items, window, cx)
     }
@@ -4437,7 +4437,7 @@ impl SettingsWindow {
         // These rows sit inside a page that is already padded.
         let page_content = v_flex()
             .id("settings-ui-sub-page-section")
-            .mx(settings_px(-SECTION_INSET));
+            .mx(spec_rems(-SECTION_INSET));
         self.render_sub_page_items_in(page_content, items, window, cx)
     }
 
@@ -4485,18 +4485,18 @@ impl SettingsWindow {
             .id("settings-category-landing")
             .size_full()
             .overflow_y_scroll()
-            .px(settings_px(SECTION_INSET))
-            .pt(settings_px(19.))
+            .px(spec_rems(SECTION_INSET))
+            .pt(spec_rems(19.))
             .text_ui(cx)
             .child(
                 div()
-                    .max_w(settings_px(720.))
-                    .mb(settings_px(14.))
+                    .max_w(spec_rems(720.))
+                    .mb(spec_rems(14.))
                     .child(category_description(category.title)),
             )
             .child(
                 v_flex()
-                    .pl(settings_px(32.))
+                    .pl(spec_rems(32.))
                     .gap(px(2.))
                     .items_start()
                     .children(
@@ -4512,7 +4512,7 @@ impl SettingsWindow {
                                     div()
                                         .id(("settings-category-link", page_index))
                                         .role(Role::Link)
-                                        .h(settings_px(20.))
+                                        .h(spec_rems(20.))
                                         .tab_index(0)
                                         .cursor_pointer()
                                         .text_color(link)
@@ -4549,7 +4549,7 @@ impl SettingsWindow {
 
             page_header = h_flex()
                 .flex_none()
-                .gap(settings_px(12.))
+                .gap(spec_rems(12.))
                 .child(self.render_sub_page_scope(window, cx))
                 .child(
                     div()
@@ -4839,17 +4839,17 @@ impl SettingsWindow {
                     .flex_none()
                     .w_full()
                     .flex_wrap()
-                    .min_h(settings_px(28.))
-                    .gap(settings_px(12.))
-                    .pl(settings_px(SECTION_INSET))
-                    .pr(settings_px(12.))
+                    .min_h(spec_rems(28.))
+                    .gap(spec_rems(12.))
+                    .pl(spec_rems(SECTION_INSET))
+                    .pr(spec_rems(12.))
                     .child(div().flex_1().min_w_0().child(self.render_breadcrumbs(cx)))
                     .child(page_header)
                     .child(self.render_history_buttons(cx)),
             )
             .child(
                 v_flex()
-                    .px(settings_px(SECTION_INSET))
+                    .px(spec_rems(SECTION_INSET))
                     .gap_2()
                     .child(warning_banner)
                     .child(restricted_banner),
@@ -5447,10 +5447,10 @@ impl Render for SettingsWindow {
                     h_flex()
                         .flex_none()
                         .justify_end()
-                        .pt(settings_px(11.))
-                        .pb(settings_px(11.))
-                        .pl(settings_px(16.))
-                        .pr(settings_px(15.))
+                        .pt(spec_rems(11.))
+                        .pb(spec_rems(11.))
+                        .pl(spec_rems(16.))
+                        .pr(spec_rems(15.))
                         .border_t_1()
                         .border_color(cx.theme().colors().border_variant)
                         .child(

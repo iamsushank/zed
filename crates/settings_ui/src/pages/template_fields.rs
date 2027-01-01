@@ -10,7 +10,7 @@ use theme_settings::ThemeSettings;
 use ui::{Banner, prelude::*};
 use util::ResultExt as _;
 
-use crate::components::{SettingsCheckbox, settings_px};
+use crate::components::SettingsCheckbox;
 
 pub(crate) const FUNCTIONS_HINT: &str = "Functions: className() methodName() fileName() \
      fileNameWithoutExtension() date(\"yyyy-MM-dd\") time() user() clipboard() complete() \
@@ -249,10 +249,10 @@ pub(crate) fn render_variables<Page: TemplatePage>(
     let mut table = v_flex().gap_1().child(
         h_flex()
             .gap_2()
-            .child(div().w(settings_px(120.)).child(hint("Variable")))
+            .child(div().w(spec_rems(120.)).child(hint("Variable")))
             .child(header("Expression"))
             .child(header("Default value"))
-            .child(div().w(settings_px(96.)).child(hint("Skip if defined"))),
+            .child(div().w(spec_rems(96.)).child(hint("Skip if defined"))),
     );
     for field in fields {
         let is_skipped = variables
@@ -274,12 +274,12 @@ pub(crate) fn render_variables<Page: TemplatePage>(
                 .gap_2()
                 .child(
                     div()
-                        .w(settings_px(120.))
+                        .w(spec_rems(120.))
                         .child(Label::new(field.name.clone()).truncate()),
                 )
                 .child(div().flex_1().child(field_box(&field.expression, cx)))
                 .child(div().flex_1().child(field_box(&field.default_value, cx)))
-                .child(div().w(settings_px(96.)).child(checkbox)),
+                .child(div().w(spec_rems(96.)).child(checkbox)),
         );
     }
     Some(table)
@@ -359,7 +359,7 @@ pub(crate) fn toolbar_list(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
     v_flex()
         .id(id)
         .w_full()
-        .h(settings_px(260.))
+        .h(spec_rems(260.))
         .overflow_y_scroll()
         .rounded_md()
         .border_1()

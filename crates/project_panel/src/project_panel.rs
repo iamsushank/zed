@@ -7062,7 +7062,7 @@ impl ProjectPanel {
                                  color: Color| {
                                     DecoratedIcon::new(
                                         Icon::from_path(glyph)
-                                            .size(IconSize::Custom(rems(16. / 15.)))
+                                            .size(IconSize::Medium)
                                             .color(Color::Muted),
                                         Some(
                                             IconDecoration::new(decoration_kind, bg_color, cx)
@@ -7085,7 +7085,7 @@ impl ProjectPanel {
                                     }
                                     _ => h_flex().child(
                                         Icon::from_path(icon.to_string())
-                                            .size(IconSize::Custom(rems(16. / 15.)))
+                                            .size(IconSize::Medium)
                                             .color(Color::Muted),
                                     ),
                                 })
@@ -7096,7 +7096,7 @@ impl ProjectPanel {
                                     entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
                                         .map_or(Color::Error, |(_, color)| color);
                                 Some(
-                                    h_flex().size(rems(16. / 15.)).child(
+                                    h_flex().size(spec_rems(16.)).child(
                                         Icon::new(icon_name).color(color).size(IconSize::Small),
                                     ),
                                 )
@@ -7104,7 +7104,7 @@ impl ProjectPanel {
                                 // The chevron already fills this slot; a spacer would double its width.
                                 None
                             } else {
-                                Some(h_flex().size(rems(16. / 15.)).invisible().flex_none())
+                                Some(h_flex().size(spec_rems(16.)).invisible().flex_none())
                             };
 
                             let chevron = chevron.map(|chevron| {
@@ -7113,7 +7113,7 @@ impl ProjectPanel {
                                         decorated(chevron, decoration_kind, color)
                                     }
                                     _ => Icon::from_path(chevron)
-                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .size(IconSize::Medium)
                                         .color(Color::Placeholder)
                                         .into_any_element(),
                                 }
@@ -7121,14 +7121,14 @@ impl ProjectPanel {
 
                             match (chevron, icon_slot) {
                                 (Some(chevron), Some(icon_slot)) => this.child(
-                                    h_flex().gap(rems(4. / 15.)).child(chevron).child(icon_slot),
+                                    h_flex().gap(spec_rems(4.)).child(chevron).child(icon_slot),
                                 ),
                                 (Some(chevron), None) => this.child(h_flex().child(chevron)),
                                 (None, Some(icon_slot)) if reserves_chevron_slot => this.child(
                                     h_flex()
-                                        .gap(rems(4. / 15.))
+                                        .gap(spec_rems(4.))
                                         .child(
-                                            h_flex().size(rems(16. / 15.)).invisible().flex_none(),
+                                            h_flex().size(spec_rems(16.)).invisible().flex_none(),
                                         )
                                         .child(icon_slot),
                                 ),
@@ -7138,11 +7138,11 @@ impl ProjectPanel {
                         })
                         .child(if show_editor {
                             h_flex()
-                                .h(rems(22. / 15.))
+                                .h(spec_rems(22.))
                                 .w_full()
                                 .child(self.filename_editor.clone())
                         } else {
-                            h_flex().h(rems(22. / 15.)).map(|this| {
+                            h_flex().h(spec_rems(22.)).map(|this| {
                                 match self.state.ancestors.get(&entry_id) {
                                     Some(folded_ancestors) => {
                                         this.children(self.render_folder_elements(
@@ -7175,7 +7175,7 @@ impl ProjectPanel {
                                                 .into_any_element(),
                                         )
                                         .when_some(root_path_hint, |this, root_path| {
-                                            this.gap(rems(8. / 15.)).child(
+                                            this.gap(spec_rems(8.)).child(
                                                 Label::new(root_path)
                                                     .single_line()
                                                     .truncate()
@@ -7776,7 +7776,7 @@ impl ProjectPanel {
                         .color(Color::Default)
                         .end_icon(
                             Icon::new(IconName::ChevronDown)
-                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         ),
                 )
@@ -8445,7 +8445,7 @@ impl Render for ProjectPanel {
                             .when(horizontal_scroll, |list| {
                                 list.with_width_from_item(self.state.max_width_item_index)
                             })
-                            .px(rems(12. / 15.))
+                            .px(spec_rems(12.))
                             .track_scroll(&self.scroll_handle),
                         )
                         .child(

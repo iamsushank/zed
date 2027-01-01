@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, KeybindingKeystroke,
-    Keystroke, Role, Styled, Toggled, Window, div, hsla, prelude::*, relative, rems,
+    Keystroke, Role, Styled, Toggled, Window, div, hsla, prelude::*, relative,
 };
 use std::{rc::Rc, sync::Arc};
 
@@ -238,7 +238,7 @@ impl RenderOnce for Checkbox {
                     .flex_none()
                     .justify_center()
                     .items_center()
-                    .size(rems(16. / 15.))
+                    .size(spec_rems(16.))
                     .rounded(px(3.))
                     .bg(bg_color)
                     .border_1()
@@ -522,8 +522,8 @@ impl RenderOnce for Switch {
                 h_flex()
                     .group(group_id.clone())
                     .relative()
-                    .w(rems(42. / 15.))
-                    .h(rems(18. / 15.))
+                    .w(spec_rems(42.))
+                    .h(spec_rems(18.))
                     .rounded(px(3.))
                     .bg(bg_color)
                     .border_1()
@@ -533,17 +533,17 @@ impl RenderOnce for Switch {
                     })
                     .map(|this| {
                         let state = h_flex()
-                            .w(rems(24. / 15.))
+                            .w(spec_rems(24.))
                             .h_full()
                             .justify_center()
-                            .text_size(rems(11. / 15.))
+                            .text_size(spec_rems(11.))
                             .line_height(relative(1.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(state_color)
                             .child(if is_on { "ON" } else { "OFF" });
                         let knob = div()
                             .flex_none()
-                            .w(rems(16. / 15.))
+                            .w(spec_rems(16.))
                             .h_full()
                             .rounded(px(2.))
                             .bg(if is_on { gpui::white() } else { knob_color });

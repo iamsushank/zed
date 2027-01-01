@@ -135,14 +135,11 @@ impl Editor {
             font.features = FontFeatures::new([(tabular_numbers, 1)]);
         }
 
-        let icon = |name: IconName, color: Color| {
-            Icon::new(name)
-                .size(IconSize::Custom(rems(14. / 15.)))
-                .color(color)
-        };
+        let icon =
+            |name: IconName, color: Color| Icon::new(name).size(IconSize::Small).color(color);
         let count = |name: IconName, color: Color, number: usize| {
             h_flex()
-                .gap(rems(2. / 15.))
+                .gap(spec_rems(2.))
                 .child(icon(name, color))
                 .child(number.to_string())
         };
@@ -150,8 +147,8 @@ impl Editor {
             h_flex()
                 .id(id)
                 .justify_center()
-                .h(rems(22. / 15.))
-                .min_w(rems(22. / 15.))
+                .h(spec_rems(22.))
+                .min_w(spec_rems(22.))
                 .rounded(px(4.))
                 .hover(move |style| style.bg(hover_background))
         };
@@ -167,7 +164,7 @@ impl Editor {
             .into()
         };
         let summary = button("inspection-summary")
-            .px(rems(4. / 15.))
+            .px(spec_rems(4.))
             .tooltip(Tooltip::text(label))
             .on_click(cx.listener(|editor, _, window, cx| {
                 // The action closes the panel if the focus is in it, which a click on the
@@ -184,7 +181,7 @@ impl Editor {
                     this.child(count(IconName::Warning, Color::Muted, total))
                 } else {
                     this.child(
-                        h_flex().gap(rems(6. / 15.)).children(
+                        h_flex().gap(spec_rems(6.)).children(
                             [
                                 (
                                     IconName::XCircle,
@@ -225,7 +222,7 @@ impl Editor {
         };
         let navigation = (total > 0).then(|| {
             h_flex()
-                .pl(rems(4. / 15.))
+                .pl(spec_rems(4.))
                 .border_l_1()
                 .border_color(divider)
                 .child(
@@ -268,12 +265,12 @@ impl Editor {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .gap(rems(4. / 15.))
+                .gap(spec_rems(4.))
                 .p(px(1.))
                 .rounded(px(4.))
                 .bg(background)
                 .font(font)
-                .text_size(rems(12. / 15.))
+                .text_size(spec_rems(12.))
                 .line_height(relative(1.4))
                 .text_color(text_color)
                 .child(summary)

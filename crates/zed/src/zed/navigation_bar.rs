@@ -97,10 +97,7 @@ impl NavigationBar {
         } else {
             is_project_root.then(|| Icon::new(IconName::Folder))
         }
-        .map(|icon| {
-            icon.size(IconSize::Custom(rems(16. / 15.)))
-                .color(Color::Muted)
-        });
+        .map(|icon| icon.size(IconSize::Medium).color(Color::Muted));
         let label_color = if index + 1 == self.segments.len() && self.symbols.is_empty() {
             Color::Default
         } else {
@@ -109,9 +106,9 @@ impl NavigationBar {
         let module_mark = is_project_root.then(|| {
             div()
                 .absolute()
-                .left(rems(13. / 15.))
-                .bottom(rems(3. / 15.))
-                .size(rems(6. / 15.))
+                .left(spec_rems(13.))
+                .bottom(spec_rems(3.))
+                .size(spec_rems(6.))
                 .rounded(px(1.))
                 .bg(cx.theme().colors().text_accent)
         });
@@ -214,7 +211,7 @@ impl Render for NavigationBar {
         }
         let separator = || {
             Icon::new(IconName::ChevronRight)
-                .size(IconSize::Custom(rems(16. / 15.)))
+                .size(IconSize::Medium)
                 .color(Color::Placeholder)
         };
         let mut row = h_flex().items_center();

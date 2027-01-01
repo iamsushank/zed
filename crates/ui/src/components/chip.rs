@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled, rems};
+use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled};
 
 /// Chips provide a container for an informative label.
 ///
@@ -105,8 +105,8 @@ impl RenderOnce for Chip {
             .when_some(self.height, |this, h| this.h(h))
             .when(self.truncate, |this| this.min_w_0())
             .when(!self.truncate, |this| this.flex_none())
-            .gap(rems(4. / 15.))
-            .px(rems(6. / 15.))
+            .gap(spec_rems(4.))
+            .px(spec_rems(6.))
             .border_1()
             .rounded(px(6.))
             .border_color(border_color)

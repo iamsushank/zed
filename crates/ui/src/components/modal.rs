@@ -6,11 +6,6 @@ use smallvec::SmallVec;
 use theme::ActiveTheme;
 use theme::Appearance;
 
-/// A length of the design spec, which is drawn for a UI font size of 15.
-pub fn spec_rems(pixels: f32) -> Rems {
-    rems(pixels / 15.)
-}
-
 fn shadow_layer(offset: f32, blur: f32, opacity: f32) -> BoxShadow {
     BoxShadow::new(px(0.), px(offset), hsla(0., 0., 0., opacity)).blur_radius(px(blur))
 }

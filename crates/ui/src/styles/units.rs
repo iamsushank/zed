@@ -14,6 +14,13 @@ pub fn rems_from_px(px: impl Into<f32>) -> Rems {
     rems(px.into() / BASE_REM_SIZE_IN_PX)
 }
 
+/// A length of the design, which is drawn for a UI font size of 15 pixels.
+///
+/// Unlike [`rems_from_px`], the result has exactly the given size in pixels at that font size.
+pub const fn spec_rems(pixels: f32) -> Rems {
+    rems(pixels / 15.)
+}
+
 /// Returns a [`Length`] corresponding to the specified percentage of the viewport's width.
 ///
 /// `percent` should be a value between `0.0` and `1.0`.

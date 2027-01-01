@@ -31,9 +31,9 @@ pub fn tool_window_header() -> gpui::Div {
     h_flex()
         .flex_none()
         .w_full()
-        .h(rems(41. / 15.))
-        .px(rems(8. / 15.))
-        .gap(rems(4. / 15.))
+        .h(spec_rems(41.))
+        .px(spec_rems(8.))
+        .gap(spec_rems(4.))
         .justify_between()
 }
 
@@ -57,9 +57,9 @@ pub fn tool_window_tab(
     h_flex()
         .id(id)
         .flex_none()
-        .h(rems(28. / 15.))
-        .px(rems(10. / 15.))
-        .gap(rems(6. / 15.))
+        .h(spec_rems(28.))
+        .px(spec_rems(10.))
+        .gap(spec_rems(6.))
         .rounded(px(6.))
         .border_1()
         .border_color(gpui::transparent_black())
@@ -110,7 +110,7 @@ pub(crate) fn stripe_button(
         .id(id)
         .debug_selector(move || format!("ICON-{icon:?}"))
         .flex_none()
-        .size(rems(30. / 15.))
+        .size(spec_rems(30.))
         .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
@@ -130,7 +130,7 @@ pub(crate) fn stripe_button(
         })
         .child(
             Icon::new(stripe_icon(icon))
-                .size(IconSize::Custom(rems(20. / 15.)))
+                .size(IconSize::Custom(spec_rems(20.)))
                 .color(Color::Custom(colors.icon)),
         )
 }
@@ -146,15 +146,15 @@ fn stripe_badge(count: usize, cx: &App) -> impl IntoElement {
         .absolute()
         .top_0()
         .left(rems(1.))
-        .min_w(rems(13. / 15.))
-        .h(rems(13. / 15.))
-        .px(rems(3. / 15.))
+        .min_w(spec_rems(13.))
+        .h(spec_rems(13.))
+        .px(spec_rems(3.))
         .justify_center()
         .rounded_full()
         .bg(colors.border)
         .text_color(colors.text)
-        .text_size(rems(9. / 15.))
-        .line_height(rems(13. / 15.))
+        .text_size(spec_rems(9.))
+        .line_height(spec_rems(13.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label)
 }
@@ -1780,8 +1780,8 @@ impl Render for PanelButtons {
                 }
                 v_flex()
                     .items_center()
-                    .gap(rems(10. / 15.))
-                    .child(div().w(rems(24. / 15.)).h(px(1.)).bg(separator_color))
+                    .gap(spec_rems(10.))
+                    .child(div().w(spec_rems(24.)).h(px(1.)).bg(separator_color))
                     .child(button)
                     .into_any_element()
             })
@@ -1789,7 +1789,7 @@ impl Render for PanelButtons {
 
         if is_stripe {
             return v_flex()
-                .gap(rems(10. / 15.))
+                .gap(spec_rems(10.))
                 .items_center()
                 .children(buttons)
                 .into_any_element();

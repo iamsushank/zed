@@ -84,7 +84,7 @@ impl Render for ReadOnlyIndicator {
                     .px_1p5()
                     .child(
                         Icon::new(IconName::Lock)
-                            .size(IconSize::Custom(rems(16. / 15.)))
+                            .size(IconSize::Medium)
                             .color(Color::Muted),
                     )
                     .tooltip(Tooltip::text("File is read-only")),

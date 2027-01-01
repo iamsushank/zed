@@ -105,8 +105,8 @@ impl RenderOnce for TabBar {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(rems(2. / 15.))
-                        .pl(rems(6. / 15.))
+                        .gap(spec_rems(2.))
+                        .pl(spec_rems(6.))
                         .children(self.start_children),
                 )
             })
@@ -116,8 +116,8 @@ impl RenderOnce for TabBar {
                         .id("tabs")
                         .h_full()
                         .flex_grow_1()
-                        .gap(rems(4. / 15.))
-                        .px(rems(4. / 15.))
+                        .gap(spec_rems(4.))
+                        .px(spec_rems(4.))
                         .overflow_x_scroll()
                         .when_some(self.scroll_handle, |cx, scroll_handle| {
                             cx.track_scroll(&scroll_handle)
@@ -129,9 +129,9 @@ impl RenderOnce for TabBar {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(rems(2. / 15.))
-                        .pl(rems(8. / 15.))
-                        .pr(rems(6. / 15.))
+                        .gap(spec_rems(2.))
+                        .pl(spec_rems(8.))
+                        .pr(spec_rems(6.))
                         .children(self.end_children),
                 )
             })

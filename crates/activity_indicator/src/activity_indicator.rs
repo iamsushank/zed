@@ -764,7 +764,7 @@ impl Render for ActivityIndicator {
                         ActivityIcon::LoadingSpinner => this.loading(true),
                         ActivityIcon::Icon(icon_name) => this.start_icon(
                             Icon::new(icon_name)
-                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         ),
                     })

@@ -16,7 +16,7 @@ use super::template_fields::{
     Saves, TemplateField, TemplatePage, error_banners, hint, labeled_field, template_text,
     toolbar_list,
 };
-use crate::components::{SettingsCheckbox, settings_px};
+use crate::components::SettingsCheckbox;
 
 const NEW_INCLUDE: &str = "New Include";
 
@@ -616,7 +616,7 @@ impl FileTemplatesPage {
                     .gap_2()
                     .items_start()
                     .child(div().flex_1().child(labeled_field("Name", &self.name, cx)))
-                    .child(div().w(settings_px(140.)).child(labeled_field(
+                    .child(div().w(spec_rems(140.)).child(labeled_field(
                         "Extension",
                         &self.extension,
                         cx,
@@ -808,7 +808,7 @@ fn fill_column(list: Stateful<Div>) -> Div {
     div()
         .relative()
         .flex_1()
-        .min_h(settings_px(280.))
+        .min_h(spec_rems(280.))
         .debug_selector(|| "file-template-list-area".into())
         .child(
             list.absolute()
@@ -823,7 +823,7 @@ impl Render for FileTemplatesPage {
         let page = v_flex()
             .id("file-templates-page")
             .w_full()
-            .px(settings_px(16.))
+            .px(spec_rems(16.))
             .gap_2()
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| this.save_changes(window, cx)),
@@ -911,7 +911,7 @@ impl Render for FileTemplatesPage {
                     .w_full()
                     .gap_2()
                     .items_stretch()
-                    .child(list.flex_none().w(settings_px(200.)))
+                    .child(list.flex_none().w(spec_rems(200.)))
                     .child(
                         editor
                             .flex_1()
@@ -1033,7 +1033,7 @@ mod tests {
         assert_eq!(area.bottom(), editor.bottom());
         assert!(
             area.size.height
-                >= cx.update(|window, _| { settings_px(280.).to_pixels(window.rem_size()) })
+                >= cx.update(|window, _| { spec_rems(280.).to_pixels(window.rem_size()) })
         );
     }
 

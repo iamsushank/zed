@@ -1,16 +1,8 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{
-    HighlightStyle, IntoElement, ParentElement, Rems, Role, Styled, StyledText, Toggled, rems,
-};
+use gpui::{HighlightStyle, IntoElement, ParentElement, Role, Styled, StyledText, Toggled};
 use theme::Appearance;
 use ui::prelude::*;
-
-/// Converts a metric of the OpenIDEA settings dialog to rems. That design draws 13px text,
-/// which is what `LabelSize::Default` renders at the default 15px UI font size.
-pub fn settings_px(pixels: f32) -> Rems {
-    rems(pixels / 15.)
-}
 
 /// Byte ranges of `text` covered by any whitespace-separated term of `query`.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -96,10 +88,10 @@ impl RenderOnce for SettingsSectionHeader {
             .aria_level(2)
             .aria_label(label)
             .w_full()
-            .h(settings_px(22.))
-            .mb(settings_px(6.))
-            .gap(settings_px(8.))
-            .when(!self.no_padding, |this| this.px(settings_px(16.)))
+            .h(spec_rems(22.))
+            .mb(spec_rems(6.))
+            .gap(spec_rems(8.))
+            .when(!self.no_padding, |this| this.px(spec_rems(16.)))
             .when_some(self.icon, |this, icon| {
                 this.child(Icon::new(icon).color(Color::Muted))
             })
@@ -189,7 +181,7 @@ impl RenderOnce for SettingsCheckbox {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(settings_px(16.))
+            .size(spec_rems(16.))
             .rounded(px(3.))
             .border_1()
             .border_color(border)

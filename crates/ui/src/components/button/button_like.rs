@@ -443,11 +443,11 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub fn rems(self) -> Rems {
         match self {
-            ButtonSize::Large => rems(30. / 15.),
-            ButtonSize::Medium => rems(28. / 15.),
-            ButtonSize::Default => rems(24. / 15.),
-            ButtonSize::Compact => rems(20. / 15.),
-            ButtonSize::None => rems(16. / 15.),
+            ButtonSize::Large => spec_rems(30.),
+            ButtonSize::Medium => spec_rems(28.),
+            ButtonSize::Default => spec_rems(24.),
+            ButtonSize::Compact => spec_rems(20.),
+            ButtonSize::None => spec_rems(16.),
         }
     }
 }
@@ -751,7 +751,7 @@ impl RenderOnce for ButtonLike {
             && is_bordered
             && self.width.is_none()
             && matches!(self.size, ButtonSize::Large | ButtonSize::Medium))
-        .then(|| rems(72. / 15.));
+        .then(|| spec_rems(72.));
 
         let mut enabled_style = style.enabled(cx);
         if self.disabled && is_bordered && !self.selected {
@@ -820,11 +820,11 @@ impl RenderOnce for ButtonLike {
             })
             .map(|this| match (self.size, self.labelled) {
                 (ButtonSize::Large | ButtonSize::Medium, true) if is_bordered => {
-                    this.px(rems(16. / 15.))
+                    this.px(spec_rems(16.))
                 }
-                (ButtonSize::Default, true) if is_bordered => this.px(rems(10. / 15.)),
+                (ButtonSize::Default, true) if is_bordered => this.px(spec_rems(10.)),
                 (ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default, true) => {
-                    this.px(rems(8. / 15.))
+                    this.px(spec_rems(8.))
                 }
                 (ButtonSize::Large | ButtonSize::Medium, false) => {
                     this.px(DynamicSpacing::Base08.rems(cx))

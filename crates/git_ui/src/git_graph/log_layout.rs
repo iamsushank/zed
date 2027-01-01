@@ -16,10 +16,10 @@ const VIEW_OPTIONS_KEY: &str = "git_log_view_options";
 pub(super) const LANE_COLOR_COUNT: usize = 255;
 
 // Sizes of the reference design, which is drawn with 13px text, scaled with the UI font.
-const ROW_HEIGHT: Rems = rems(26. / 15.);
-const AUTHOR_WIDTH: Rems = rems(130. / 15.);
-const DATE_WIDTH: Rems = rems(140. / 15.);
-const HASH_WIDTH: Rems = rems(72. / 15.);
+const ROW_HEIGHT: Rems = spec_rems(26.);
+const AUTHOR_WIDTH: Rems = spec_rems(130.);
+const DATE_WIDTH: Rems = spec_rems(140.);
+const HASH_WIDTH: Rems = spec_rems(72.);
 const SUBJECT_MIN_WIDTH: Rems = rems(5.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -804,7 +804,7 @@ impl GitGraph {
                     .gap_1()
                     .child(
                         Icon::new(IconName::GitRefLabel)
-                            .size(IconSize::Custom(rems(11. / 15.)))
+                            .size(IconSize::Custom(spec_rems(11.)))
                             .color(icon_color),
                     )
                     .when(!text.is_empty(), |this| {

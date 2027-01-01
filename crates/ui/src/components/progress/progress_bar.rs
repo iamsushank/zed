@@ -67,7 +67,7 @@ impl RenderOnce for ProgressBar {
         div()
             .id(self.id.clone())
             .w_full()
-            .h(gpui::rems(4. / 15.))
+            .h(spec_rems(4.))
             .rounded(px(2.))
             .bg(self.bg_color)
             .child(

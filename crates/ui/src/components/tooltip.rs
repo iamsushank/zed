@@ -1,5 +1,5 @@
 use crate::popup_border_color;
-use gpui::{BoxShadow, hsla, rems};
+use gpui::{BoxShadow, hsla};
 use std::borrow::Borrow;
 use std::rc::Rc;
 use theme::Appearance;
@@ -191,7 +191,7 @@ impl Render for Tooltip {
         tooltip_container(cx, |el, _| {
             el.child(
                 h_flex()
-                    .gap(rems(8. / 15.))
+                    .gap(spec_rems(8.))
                     .child(div().max_w_72().child(self.title.clone()))
                     .when_some(self.key_binding.clone(), |this, key_binding| {
                         this.justify_between().child(key_binding)
@@ -239,10 +239,10 @@ where
             ])
             .font(ui_font)
             .text_ui(app)
-            .line_height(rems(16. / 15.))
+            .line_height(spec_rems(16.))
             .text_color(app.theme().colors().text)
             .py(px(6.))
-            .px(rems(10. / 15.))
+            .px(spec_rems(10.))
             .map(|el| f(el, cx)),
     )
 }

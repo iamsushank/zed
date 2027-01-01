@@ -2873,7 +2873,7 @@ impl Pane {
     ) -> Option<AnyElement> {
         let icon = item
             .tab_icon(window, cx)?
-            .size(IconSize::Custom(rems(16. / 15.)))
+            .size(IconSize::Medium)
             .color(Color::Muted);
 
         let item_diagnostic = item
@@ -3719,7 +3719,7 @@ impl Pane {
                 // The border adds 1-2px which can push max_offset back to 0, creating a loop.
                 let is_scrollable = max_scroll > px(2.0);
                 let has_active_unpinned_tab = self.active_item_index >= self.pinned_tab_count;
-                h_flex().gap(rems(4. / 15.)).children(pinned_tabs).when(
+                h_flex().gap(spec_rems(4.)).children(pinned_tabs).when(
                     is_scrollable && is_scrolled,
                     |this| {
                         this.when(has_active_unpinned_tab, |this| this.border_r_2())
@@ -3756,7 +3756,7 @@ impl Pane {
                     .debug_selector(|| "pinned_tabs_row".into())
                     .overflow_x_scroll()
                     .w_full()
-                    .gap(rems(4. / 15.))
+                    .gap(spec_rems(4.))
                     .children(pinned_tabs)
                     .child(self.render_pinned_tab_bar_drop_target(cx)),
             );
@@ -3784,7 +3784,7 @@ impl Pane {
             .id("unpinned tabs")
             .overflow_x_scroll()
             .w_full()
-            .gap(rems(4. / 15.))
+            .gap(spec_rems(4.))
             .track_scroll(&self.tab_bar_scroll_handle)
             .on_scroll(cx.listener(|this, _, _, _| {
                 this.suppress_scroll = true;
@@ -4423,12 +4423,12 @@ fn default_render_tab_bar_buttons(
     // `end_slot`, but due to needing a view here that isn't possible.
     let right_children = h_flex()
         // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
-        .gap(rems(2. / 15.))
+        .gap(spec_rems(2.))
         .child(
             PopoverMenu::new("pane-tab-bar-split")
                 .trigger_with_tooltip(
                     IconButton::new("split", IconName::Split)
-                        .icon_size(IconSize::Custom(rems(16. / 15.)))
+                        .icon_size(IconSize::Medium)
                         .disabled(!can_clone && !can_split_move),
                     Tooltip::text("Split Pane"),
                 )
@@ -4455,8 +4455,7 @@ fn default_render_tab_bar_buttons(
         .child(
             PopoverMenu::new("pane-tab-bar-popover-menu")
                 .trigger_with_tooltip(
-                    IconButton::new("more", IconName::EllipsisVertical)
-                        .icon_size(IconSize::Custom(rems(16. / 15.))),
+                    IconButton::new("more", IconName::EllipsisVertical).icon_size(IconSize::Medium),
                     Tooltip::text("More"),
                 )
                 .anchor(Anchor::TopRight)

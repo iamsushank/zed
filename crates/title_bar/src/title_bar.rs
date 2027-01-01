@@ -304,7 +304,7 @@ impl Render for TitleBar {
             }
         }
 
-        let toolbar_gap = rems(10. / 15.);
+        let toolbar_gap = spec_rems(10.);
         let project_tint = title_bar_settings
             .main_toolbar
             .then(|| {
@@ -371,7 +371,7 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .when(title_bar_settings.main_toolbar, |this| {
-                    this.pr(rems(5. / 15.)).gap(toolbar_gap)
+                    this.pr(spec_rems(5.)).gap(toolbar_gap)
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(title_bar_settings.main_toolbar, |this| {
@@ -1029,7 +1029,7 @@ impl TitleBar {
                             .loading(is_creating)
                             .start_icon(
                                 Icon::new(IconName::GitWorktree)
-                                    .size(IconSize::Custom(rems(16. / 15.)))
+                                    .size(IconSize::Medium)
                                     .color(Color::Muted),
                             ),
                         move |_window, cx| {
@@ -1082,7 +1082,7 @@ impl TitleBar {
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(IconName::GitBranchPlus)
-                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         )
                 } else {
@@ -1094,7 +1094,7 @@ impl TitleBar {
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(branch_icon)
-                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .size(IconSize::Medium)
                                 .color(branch_icon_color),
                         )
                         .status_icons(sync_icons)

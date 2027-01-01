@@ -28,7 +28,7 @@ impl Editor {
         let font_size = theme_settings.buffer_font_size(cx);
         let colors = cx.theme().colors();
         let rem_size = theme_settings.ui_font_size(cx);
-        let spec_pixels = |pixels: f32| rems(pixels / 15.).to_pixels(rem_size);
+        let spec_pixels = |pixels: f32| spec_rems(pixels).to_pixels(rem_size);
         let height = spec_pixels(24.).max(font_size + spec_pixels(8.));
         let crumb_height = spec_pixels(20.).max(font_size + spec_pixels(4.));
 
@@ -41,8 +41,8 @@ impl Editor {
                 .debug_selector(|| format!("SYMBOL-{index}"))
                 .flex_none()
                 .h(crumb_height)
-                .max_w(rems(240. / 15.))
-                .px(rems(4. / 15.))
+                .max_w(spec_rems(240.))
+                .px(spec_rems(4.))
                 .rounded(px(4.))
                 .cursor_pointer()
                 .when(is_current, |this| {
@@ -71,8 +71,8 @@ impl Editor {
                 .flex_none()
                 .w_full()
                 .h(height)
-                .px(rems(8. / 15.))
-                .gap(rems(2. / 15.))
+                .px(spec_rems(8.))
+                .gap(spec_rems(2.))
                 .overflow_x_scroll()
                 .bg(colors.editor_background)
                 .border_t_1()

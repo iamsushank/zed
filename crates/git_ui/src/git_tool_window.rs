@@ -269,7 +269,7 @@ impl GitToolWindow {
             .border_color(cx.theme().colors().border_variant)
             .child(
                 h_flex()
-                    .gap(rems(2. / 15.))
+                    .gap(spec_rems(2.))
                     .child(pill(
                         "git-tool-window-git-tab",
                         "Git",

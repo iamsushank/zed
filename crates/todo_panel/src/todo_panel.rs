@@ -981,9 +981,9 @@ impl TodoPanel {
         let current_file_name = self.current_file_name.as_deref();
 
         h_flex()
-            .h(rems(41. / 15.))
-            .px(rems(8. / 15.))
-            .gap(rems(2. / 15.))
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
+            .gap(spec_rems(2.))
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(self.render_tab(
@@ -1082,14 +1082,14 @@ impl TodoPanel {
             ListItem::new(("todo-file", index_prefix))
                 .inset(true)
                 .spacing(ListItemSpacing::Dense)
-                .height(rems(24. / 15.))
+                .height(spec_rems(24.))
                 .indent_level(indent_level)
                 .start_slot(
                     h_flex()
                         .gap_1()
                         .child(
                             Icon::new(chevron)
-                                .size(IconSize::Custom(rems(16. / 15.)))
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         )
                         .child(file_icon),
@@ -1216,18 +1216,18 @@ impl TodoPanel {
                     ListItem::new(("todo-dir", dir_index))
                         .inset(true)
                         .spacing(ListItemSpacing::Dense)
-                        .height(rems(24. / 15.))
+                        .height(spec_rems(24.))
                         .start_slot(
                             h_flex()
                                 .gap_1()
                                 .child(
                                     Icon::new(chevron)
-                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .size(IconSize::Medium)
                                         .color(Color::Muted),
                                 )
                                 .child(
                                     Icon::new(folder_icon)
-                                        .size(IconSize::Custom(rems(16. / 15.)))
+                                        .size(IconSize::Medium)
                                         .color(Color::Muted),
                                 ),
                         )

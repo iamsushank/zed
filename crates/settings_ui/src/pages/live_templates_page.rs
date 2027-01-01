@@ -15,7 +15,7 @@ use super::template_fields::{
     labeled_field, load_variables, option_row, render_variables, take_variable_changes,
     template_text, toolbar_list, variable_mut,
 };
-use crate::components::{SettingsCheckbox, settings_px};
+use crate::components::SettingsCheckbox;
 
 const USER_GROUP: &str = "User";
 
@@ -472,7 +472,7 @@ impl LiveTemplatesPage {
             .start_slot(
                 div()
                     .id(SharedString::from(format!("check-{}", template.id)))
-                    .pl(settings_px(36.))
+                    .pl(spec_rems(36.))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(checkbox),
             )
@@ -543,7 +543,7 @@ impl LiveTemplatesPage {
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .child(div().w(settings_px(180.)).child(labeled_field(
+                    .child(div().w(spec_rems(180.)).child(labeled_field(
                         "Abbreviation",
                         &self.abbreviation,
                         cx,
@@ -651,7 +651,7 @@ impl Render for LiveTemplatesPage {
         let page = v_flex()
             .id("live-templates-page")
             .w_full()
-            .px(settings_px(16.))
+            .px(spec_rems(16.))
             .gap_2()
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| this.save_changes(window, cx)),

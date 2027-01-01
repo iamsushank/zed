@@ -15,7 +15,7 @@ use super::template_fields::{
     labeled_field, load_variables, option_row, render_variables, take_variable_changes,
     template_text, toolbar_list, variable_mut,
 };
-use crate::components::{SettingsCheckbox, settings_px};
+use crate::components::SettingsCheckbox;
 
 const EXAMPLE_EXPRESSION: &str = "expr";
 
@@ -282,7 +282,7 @@ impl PostfixTemplatesPage {
             .child(
                 v_flex()
                     .gap_1()
-                    .pl(settings_px(24.))
+                    .pl(spec_rems(24.))
                     .child(option(
                         "show-postfix-in-completion",
                         "Show postfix templates in code completion",
@@ -427,7 +427,7 @@ impl PostfixTemplatesPage {
                     .items_start()
                     .child(
                         div()
-                            .w(settings_px(180.))
+                            .w(spec_rems(180.))
                             .child(labeled_field("Key", &self.key, cx)),
                     )
                     .child(div().flex_1().child(labeled_field(
@@ -524,7 +524,7 @@ impl Render for PostfixTemplatesPage {
         let page = v_flex()
             .id("postfix-templates-page")
             .w_full()
-            .px(settings_px(16.))
+            .px(spec_rems(16.))
             .gap_2()
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| this.save_changes(window, cx)),

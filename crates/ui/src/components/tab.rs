@@ -59,12 +59,12 @@ impl Tab {
     }
 
     pub fn height() -> Rems {
-        rems(28. / 15.)
+        spec_rems(28.)
     }
 
     /// The height of a [`crate::TabBar`], including the line under it.
     pub fn bar_height() -> Rems {
-        rems(40. / 15.)
+        spec_rems(40.)
     }
 
     pub fn content_height(cx: &App) -> Pixels {
@@ -111,12 +111,12 @@ impl RenderOnce for Tab {
         let selected = self.selected;
 
         // The 1px border takes part of each padding. A slot sits closer to its edge than text does.
-        let text_padding = rems(7. / 15.);
-        let slot_padding = rems(1. / 15.);
+        let text_padding = spec_rems(7.);
+        let slot_padding = spec_rems(1.);
         let slot = |element: AnyElement| {
             h_flex()
                 .flex_none()
-                .size(rems(16. / 15.))
+                .size(spec_rems(16.))
                 .justify_center()
                 .child(element)
         };
@@ -155,7 +155,7 @@ impl RenderOnce for Tab {
             .text_color(text_color)
             .cursor_pointer()
             .children(leading_slot)
-            .child(h_flex().gap(rems(6. / 15.)).children(self.children))
+            .child(h_flex().gap(spec_rems(6.)).children(self.children))
             .children(trailing_slot)
     }
 }

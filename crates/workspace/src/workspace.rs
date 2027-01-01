@@ -1667,7 +1667,7 @@ struct DispatchingKeystrokes {
 /// A `Workspace` usually consists of 1 or more projects, a central pane group, 3 docks and a status bar.
 /// The `Workspace` owns everybody's state and serves as a default, "global context",
 /// that can be used to register a global action to be triggered from any place in the window.
-const STRIPE_WIDTH: gpui::Rems = gpui::rems(40. / 15.);
+const STRIPE_WIDTH: gpui::Rems = spec_rems(40.);
 
 struct StripeButtons {
     left: Entity<PanelButtons>,
@@ -8516,8 +8516,8 @@ impl Workspace {
             .flex_none()
             .h_full()
             .w(STRIPE_WIDTH)
-            .py(rems(6. / 15.))
-            .gap(rems(10. / 15.))
+            .py(spec_rems(6.))
+            .gap(spec_rems(10.))
             .items_center()
             .bg(colors.background)
             .border_color(colors.border);

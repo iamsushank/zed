@@ -8345,7 +8345,7 @@ impl GitPanel {
 
         let view_diff_button = is_branch_mode.then(|| {
             IconButton::new("diff-button", IconName::Diff)
-                .icon_size(IconSize::Custom(rems(16. / 15.)))
+                .icon_size(IconSize::Medium)
                 .tooltip(Tooltip::text("View Branch Diff"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_branch_diff(None, window, cx);
@@ -8369,7 +8369,7 @@ impl GitPanel {
                         .when(!is_branch_mode, |this| {
                             this.child(
                                 IconButton::new("refresh-changes", IconName::ArrowCircle)
-                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                    .icon_size(IconSize::Medium)
                                     .tooltip(Tooltip::text("Refresh"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(repository) = &this.active_repository {
@@ -8382,7 +8382,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("rollback-changes", IconName::Undo)
-                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                    .icon_size(IconSize::Medium)
                                     .tooltip(Tooltip::text("Rollback"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.rollback_changes(window, cx);
@@ -8390,7 +8390,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("shelve-silently", IconName::Download)
-                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                    .icon_size(IconSize::Medium)
                                     .disabled(shelve_disabled_reason.is_some())
                                     .tooltip(move |_window, cx| match shelve_disabled_reason {
                                         Some(reason) => {
@@ -8409,7 +8409,7 @@ impl GitPanel {
                             )
                             .child(
                                 IconButton::new("update-project", IconName::ArrowDownLeft)
-                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                    .icon_size(IconSize::Medium)
                                     .tooltip(Tooltip::text("Update Project"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.pull(false, window, cx);
@@ -8421,7 +8421,7 @@ impl GitPanel {
                         .when(!is_branch_mode, |this| {
                             this.child(
                                 IconButton::new("preview-diff", IconName::EditorPreview)
-                                    .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                    .icon_size(IconSize::Medium)
                                     .toggle_state(self.selection_preview.is_some())
                                     .tooltip(Tooltip::text("Preview Diff"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -8431,7 +8431,7 @@ impl GitPanel {
                             .child(
                                 div().ml_1p5().child(
                                     IconButton::new("select-opened-file", IconName::Crosshair)
-                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                        .icon_size(IconSize::Medium)
                                         .tooltip(Tooltip::text("Select Opened File"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.select_opened_file(window, cx);
@@ -8441,7 +8441,7 @@ impl GitPanel {
                             .when(tree_view, |this| {
                                 this.child(
                                     IconButton::new("expand-all", IconName::ExpandVertical)
-                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                        .icon_size(IconSize::Medium)
                                         .tooltip(Tooltip::text("Expand All"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_all_expanded(true, window, cx);
@@ -8449,7 +8449,7 @@ impl GitPanel {
                                 )
                                 .child(
                                     IconButton::new("collapse-all", IconName::ListCollapse)
-                                        .icon_size(IconSize::Custom(rems(16. / 15.)))
+                                        .icon_size(IconSize::Medium)
                                         .tooltip(Tooltip::text("Collapse All"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_all_expanded(false, window, cx);
@@ -8926,7 +8926,7 @@ impl GitPanel {
             .relative()
             .child(
                 h_flex()
-                    .gap(rems(2. / 15.))
+                    .gap(spec_rems(2.))
                     .child(pill(
                         "changes-tab",
                         "Commit",
@@ -10149,7 +10149,7 @@ impl GitPanel {
     }
 
     fn list_item_height(&self) -> Rems {
-        rems(24. / 15.)
+        spec_rems(24.)
     }
 
     fn render_list_header(

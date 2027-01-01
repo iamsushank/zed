@@ -864,7 +864,7 @@ impl DebugPanel {
             session_tabs.push(
                 h_flex()
                     .id(tab_element_id)
-                    .h(rems(28. / 15.))
+                    .h(spec_rems(28.))
                     .px_2()
                     .gap_1p5()
                     .rounded(px(6.))
@@ -912,8 +912,8 @@ impl DebugPanel {
 
         h_flex()
             .w_full()
-            .h(rems(41. / 15.))
-            .px(rems(8. / 15.))
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
             .justify_between()
             .gap_1()
             .bg(tab_bar_bg)
@@ -1360,7 +1360,7 @@ impl DebugPanel {
                         "debug-content-tab-{}",
                         tab.to_shared_string()
                     )))
-                    .h(rems(28. / 15.))
+                    .h(spec_rems(28.))
                     .px_2()
                     .rounded(px(6.))
                     .cursor_pointer()

@@ -1,5 +1,4 @@
 use crate::inactive_selection_color;
-use gpui::rems;
 use std::sync::Arc;
 
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Role};
@@ -141,10 +140,10 @@ impl RenderOnce for TreeViewItem {
         let transparent_border = cx.theme().colors().border.opacity(0.);
         let focused_border = cx.theme().colors().border_focused;
 
-        let item_size = rems(24. / 15.);
+        let item_size = spec_rems(24.);
         let indentation_line = h_flex()
             .h(item_size)
-            .w(rems(16. / 15.))
+            .w(spec_rems(16.))
             .flex_none()
             .justify_center()
             .child(
@@ -163,7 +162,7 @@ impl RenderOnce for TreeViewItem {
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
             .w_full()
-            .px(rems(6. / 15.))
+            .px(spec_rems(6.))
             .child(
                 h_flex()
                     .id("inner_tree_view_item")
@@ -179,8 +178,8 @@ impl RenderOnce for TreeViewItem {
                     .cursor_pointer()
                     .size_full()
                     .h(item_size)
-                    .px(rems(8. / 15.))
-                    .gap(rems(4. / 15.))
+                    .px(spec_rems(8.))
+                    .gap(spec_rems(4.))
                     .rounded(px(4.))
                     .border_1()
                     .border_color(transparent_border)

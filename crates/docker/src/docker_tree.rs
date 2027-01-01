@@ -291,7 +291,7 @@ impl DockerTree {
                 ListItem::new(id.clone())
                     .inset(true)
                     .spacing(ListItemSpacing::Dense)
-                    .height(rems(24. / 15.))
+                    .height(spec_rems(24.))
                     .toggle_state(is_selected)
                     .start_slot(
                         h_flex()
@@ -314,7 +314,7 @@ impl DockerTree {
                             })
                             .child(
                                 Icon::new(row.icon)
-                                    .size(IconSize::Custom(rems(16. / 15.)))
+                                    .size(IconSize::Medium)
                                     .color(row.icon_color),
                             ),
                     )

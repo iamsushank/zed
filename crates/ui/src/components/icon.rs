@@ -73,11 +73,11 @@ pub enum IconSize {
 impl IconSize {
     pub fn rems(self) -> Rems {
         match self {
-            IconSize::Indicator => rems(10. / 15.),
-            IconSize::XSmall => rems(12. / 15.),
-            IconSize::Small => rems(14. / 15.),
-            IconSize::Medium => rems(16. / 15.),
-            IconSize::XLarge => rems(48. / 15.),
+            IconSize::Indicator => spec_rems(10.),
+            IconSize::XSmall => spec_rems(12.),
+            IconSize::Small => spec_rems(14.),
+            IconSize::Medium => spec_rems(16.),
+            IconSize::XLarge => spec_rems(48.),
             IconSize::Custom(size) => size,
         }
     }

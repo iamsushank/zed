@@ -327,7 +327,7 @@ impl RenderOnce for ListItem {
             // When an item is inset draw the indent spacing outside of the item
             .when(self.inset, |this| {
                 this.ml(self.indent_level as f32 * self.indent_step_size)
-                    .px(rems(6. / 15.))
+                    .px(spec_rems(6.))
             })
             .when(!self.inset, |this| {
                 this.when_some(self.focused, |this, focused| {
@@ -382,13 +382,13 @@ impl RenderOnce for ListItem {
                     .gap_1()
                     .map(|this| {
                         if self.menu_row {
-                            this.pl(rems(6. / 15.)).pr(rems(8. / 15.))
+                            this.pl(spec_rems(6.)).pr(spec_rems(8.))
                         } else {
-                            this.px(rems(8. / 15.))
+                            this.px(spec_rems(8.))
                         }
                     })
                     .when(self.spacing != ListItemSpacing::ExtraDense, |this| {
-                        this.min_h(rems(24. / 15.))
+                        this.min_h(spec_rems(24.))
                     })
                     .map(|this| match self.spacing {
                         ListItemSpacing::Dense => this,
