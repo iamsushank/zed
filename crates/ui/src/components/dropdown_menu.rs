@@ -49,7 +49,7 @@ impl DropdownMenu {
             label: LabelKind::Text(label.into()),
             trigger_size: ButtonSize::Default,
             trigger_tooltip: None,
-            trigger_icon: Some(IconName::ChevronUpDown),
+            trigger_icon: Some(IconName::ChevronDown),
             style: DropdownStyle::default(),
             menu,
             full_width: false,
@@ -74,7 +74,7 @@ impl DropdownMenu {
             label: LabelKind::Element(label),
             trigger_size: ButtonSize::Default,
             trigger_tooltip: None,
-            trigger_icon: Some(IconName::ChevronUpDown),
+            trigger_icon: Some(IconName::ChevronDown),
             style: DropdownStyle::default(),
             menu,
             full_width: false,
@@ -258,7 +258,7 @@ impl RenderOnce for DropdownMenu {
                         .child(element)
                         .style(button_style)
                         .child(
-                            Icon::new(IconName::ChevronUpDown)
+                            Icon::new(IconName::ChevronDown)
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                         )

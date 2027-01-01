@@ -1,10 +1,9 @@
 use gpui::{
-    AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
-    Role, Styled, Toggled, Window, div, hsla, prelude::*,
+    AnyElement, AnyView, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, KeybindingKeystroke,
+    Keystroke, Role, Styled, Toggled, Window, div, hsla, prelude::*, relative, rems,
 };
 use std::{rc::Rc, sync::Arc};
 
-use crate::utils::is_light;
 use crate::{Color, Icon, IconName, ToggleState, Tooltip};
 use crate::{ElevationIndex, KeyBinding, prelude::*};
 
@@ -68,7 +67,7 @@ impl Checkbox {
             visualization: false,
             label: None,
             label_size: LabelSize::Default,
-            label_color: Color::Muted,
+            label_color: Color::Default,
             tooltip: None,
             on_click: None,
         }
@@ -155,14 +154,10 @@ impl Checkbox {
 
 impl Checkbox {
     fn bg_color(&self, cx: &App) -> Hsla {
-        let style = self.style.clone();
-        match (style, self.filled) {
-            (ToggleStyle::Ghost, false) => cx.theme().colors().ghost_element_background,
-            (ToggleStyle::Ghost, true) => cx.theme().colors().element_background,
-            (ToggleStyle::ElevationBased(_), false) => gpui::transparent_black(),
-            (ToggleStyle::ElevationBased(elevation), true) => elevation.darker_bg(cx),
-            (ToggleStyle::Custom(_), false) => gpui::transparent_black(),
-            (ToggleStyle::Custom(color), true) => color.opacity(0.2),
+        match self.style {
+            ToggleStyle::Custom(color) if self.filled => color.opacity(0.2),
+            ToggleStyle::Custom(_) => gpui::transparent_black(),
+            _ => cx.theme().colors().element_background,
         }
     }
 
@@ -172,8 +167,9 @@ impl Checkbox {
         }
 
         match self.style.clone() {
-            ToggleStyle::Ghost => cx.theme().colors().border,
-            ToggleStyle::ElevationBased(_) => cx.theme().colors().border,
+            ToggleStyle::Ghost | ToggleStyle::ElevationBased(_) => {
+                cx.theme().colors().text_disabled
+            }
             ToggleStyle::Custom(color) => color.opacity(0.3),
         }
     }
@@ -219,6 +215,11 @@ impl RenderOnce for Checkbox {
         let (bg_color, border_color) = if is_solid {
             let accent = cx.theme().colors().border_focused;
             (accent, accent)
+        } else if self.disabled && self.toggle_state != ToggleState::Unselected {
+            let border = cx.theme().colors().border_variant;
+            (border, border)
+        } else if self.disabled {
+            (gpui::transparent_black(), self.border_color(cx))
         } else {
             (self.bg_color(cx), self.border_color(cx))
         };
@@ -237,16 +238,12 @@ impl RenderOnce for Checkbox {
                     .flex_none()
                     .justify_center()
                     .items_center()
-                    .m_1()
-                    .size_4()
-                    .rounded_xs()
+                    .size(rems(16. / 15.))
+                    .rounded(px(3.))
                     .bg(bg_color)
                     .border_1()
                     .border_color(border_color)
                     .when(self.disabled, |this| this.cursor_not_allowed())
-                    .when(self.disabled, |this| {
-                        this.bg(cx.theme().colors().element_disabled.opacity(0.6))
-                    })
                     .when(!self.disabled && !self.visualization, |this| {
                         this.group_hover(group_id.clone(), |el| el.border_color(hover_border_color))
                     })
@@ -308,16 +305,22 @@ impl SwitchColor {
     fn get_colors(&self, is_on: bool, cx: &App) -> (Hsla, Hsla) {
         if !is_on {
             return (
-                cx.theme().colors().element_disabled,
-                cx.theme().colors().border,
+                cx.theme().colors().element_background,
+                cx.theme().colors().text_disabled,
             );
         }
 
         match self {
             SwitchColor::Accent => {
                 let status = cx.theme().status();
-                let colors = cx.theme().colors();
-                (status.info.opacity(0.4), colors.text_accent.opacity(0.2))
+                // Themes have no key for the green of a switched-on toggle; in dark themes it
+                // lies between the success color and its border.
+                let background = if cx.theme().appearance() == theme::Appearance::Light {
+                    status.success
+                } else {
+                    status.success_border.blend(status.success.opacity(0.35))
+                };
+                (background, background)
             }
             SwitchColor::Custom(color) => (*color, color.opacity(0.6)),
         }
@@ -462,22 +465,13 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_on = self.toggle_state == ToggleState::Selected;
-        let adjust_ratio = if is_light(cx) { 1.5 } else { 1.0 };
-
-        let base_color = cx.theme().colors().text;
-        let thumb_color = base_color;
         let (bg_color, border_color) = self.color.get_colors(is_on, cx);
-
-        let bg_hover_color = if is_on {
-            bg_color.blend(base_color.opacity(0.16 * adjust_ratio))
+        let bg_hover_color = bg_color.blend(cx.theme().colors().text.opacity(0.06));
+        let knob_color = cx.theme().colors().text_disabled;
+        let state_color = if is_on {
+            gpui::white()
         } else {
-            bg_color.blend(base_color.opacity(0.05 * adjust_ratio))
-        };
-
-        let thumb_opacity = match (is_on, self.disabled) {
-            (_, true) => 0.2,
-            (true, false) => 1.0,
-            (false, false) => 0.5,
+            cx.theme().colors().text_placeholder
         };
 
         let group_id = format!("switch_group_{:?}", self.id);
@@ -507,7 +501,8 @@ impl RenderOnce for Switch {
             .p(px(1.0))
             .border_2()
             .border_color(cx.theme().colors().border_transparent)
-            .rounded_full()
+            .rounded(px(5.))
+            .when(self.disabled, |this| this.opacity(0.5))
             .when_some(
                 self.tab_index.filter(|_| !self.disabled),
                 |this, tab_index| {
@@ -525,30 +520,39 @@ impl RenderOnce for Switch {
             )
             .child(
                 h_flex()
-                    .w(DynamicSpacing::Base32.rems(cx))
-                    .h(DynamicSpacing::Base20.rems(cx))
                     .group(group_id.clone())
-                    .child(
-                        h_flex()
-                            .when(is_on, |on| on.justify_end())
-                            .when(!is_on, |off| off.justify_start())
-                            .size_full()
-                            .rounded_full()
-                            .px(DynamicSpacing::Base02.px(cx))
-                            .bg(bg_color)
-                            .when(!self.disabled, |this| {
-                                this.group_hover(group_id.clone(), |el| el.bg(bg_hover_color))
-                            })
-                            .border_1()
-                            .border_color(border_color)
-                            .child(
-                                div()
-                                    .size(DynamicSpacing::Base12.rems(cx))
-                                    .rounded_full()
-                                    .bg(thumb_color)
-                                    .opacity(thumb_opacity),
-                            ),
-                    ),
+                    .relative()
+                    .w(rems(42. / 15.))
+                    .h(rems(18. / 15.))
+                    .rounded(px(3.))
+                    .bg(bg_color)
+                    .border_1()
+                    .border_color(border_color)
+                    .when(!self.disabled, |this| {
+                        this.group_hover(group_id.clone(), |el| el.bg(bg_hover_color))
+                    })
+                    .map(|this| {
+                        let state = h_flex()
+                            .w(rems(24. / 15.))
+                            .h_full()
+                            .justify_center()
+                            .text_size(rems(11. / 15.))
+                            .line_height(relative(1.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(state_color)
+                            .child(if is_on { "ON" } else { "OFF" });
+                        let knob = div()
+                            .flex_none()
+                            .w(rems(16. / 15.))
+                            .h_full()
+                            .rounded(px(2.))
+                            .bg(if is_on { gpui::white() } else { knob_color });
+                        if is_on {
+                            this.justify_end().child(state).child(knob)
+                        } else {
+                            this.justify_start().child(knob).child(state)
+                        }
+                    }),
             );
 
         h_flex()

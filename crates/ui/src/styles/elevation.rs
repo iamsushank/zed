@@ -1,7 +1,29 @@
 use std::fmt::{self, Display, Formatter};
 
-use gpui::{App, BoxShadow, Hsla, hsla, px};
+use gpui::{App, BoxShadow, Hsla, Pixels, hsla, px};
 use theme::{ActiveTheme, Appearance};
+
+pub(crate) const POPUP_CORNER_RADIUS: Pixels = px(10.);
+
+/// The border of popups, menu separators and dark tooltips. Dark themes use a shade between
+/// the popup surface and the strong border, for which themes have no key of their own.
+pub(crate) fn popup_border_color(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    match cx.theme().appearance() {
+        Appearance::Light => colors.border,
+        Appearance::Dark => colors
+            .elevated_surface_background
+            .blend(colors.border.opacity(0.5)),
+    }
+}
+
+/// The selection of a list or tree that does not hold the keyboard focus.
+pub(crate) fn inactive_selection_color(cx: &App) -> Hsla {
+    match cx.theme().appearance() {
+        Appearance::Light => cx.theme().colors().border_variant,
+        Appearance::Dark => popup_border_color(cx),
+    }
+}
 
 /// Today, elevation is primarily used to add shadows to elements, and set the correct background for elements like buttons.
 ///
@@ -47,33 +69,33 @@ impl ElevationIndex {
             ElevationIndex::EditorSurface => vec![],
 
             ElevationIndex::ElevatedSurface => vec![
-                BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.12)).blur_radius(px(3.)),
                 BoxShadow::new(
                     px(0.),
-                    px(1.),
-                    hsla(0., 0., 0., if is_light { 0.03 } else { 0.06 }),
-                ),
+                    px(6.),
+                    hsla(0., 0., 0., if is_light { 0.12 } else { 0.45 }),
+                )
+                .blur_radius(px(20.)),
             ],
 
             ElevationIndex::ModalSurface => vec![
                 BoxShadow::new(
                     px(0.),
-                    px(2.),
-                    hsla(0., 0., 0., if is_light { 0.06 } else { 0.12 }),
+                    px(0.),
+                    hsla(0., 0., 0., if is_light { 0.1 } else { 0.6 }),
                 )
-                .blur_radius(px(3.)),
+                .spread_radius(px(0.5)),
                 BoxShadow::new(
                     px(0.),
-                    px(3.),
-                    hsla(0., 0., 0., if is_light { 0.06 } else { 0.08 }),
+                    px(10.),
+                    hsla(0., 0., 0., if is_light { 0.1 } else { 0.35 }),
                 )
-                .blur_radius(px(6.)),
-                BoxShadow::new(px(0.), px(6.), hsla(0., 0., 0., 0.04)).blur_radius(px(12.)),
+                .blur_radius(px(24.)),
                 BoxShadow::new(
                     px(0.),
-                    px(1.),
-                    hsla(0., 0., 0., if is_light { 0.04 } else { 0.12 }),
-                ),
+                    px(24.),
+                    hsla(0., 0., 0., if is_light { 0.2 } else { 0.45 }),
+                )
+                .blur_radius(px(72.)),
             ],
 
             _ => vec![],

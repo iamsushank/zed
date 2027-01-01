@@ -17,6 +17,7 @@ pub struct List {
     header: Option<ListHeader>,
     toggle: Option<bool>,
     children: SmallVec<[AnyElement; 2]>,
+    in_popup: bool,
 }
 
 impl Default for List {
@@ -32,7 +33,13 @@ impl List {
             header: None,
             toggle: None,
             children: SmallVec::new(),
+            in_popup: false,
         }
+    }
+
+    pub(crate) fn in_popup(mut self) -> Self {
+        self.in_popup = true;
+        self
     }
 
     pub fn empty_message(mut self, message: impl Into<EmptyMessage>) -> Self {
@@ -79,7 +86,13 @@ impl RenderOnce for List {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         v_flex()
             .w_full()
-            .py(DynamicSpacing::Base04.rems(cx))
+            .map(|this| {
+                if self.in_popup {
+                    this.py(px(6.))
+                } else {
+                    this.py(DynamicSpacing::Base04.rems(cx))
+                }
+            })
             .children(self.header)
             .map(|this| match (self.children.is_empty(), self.toggle) {
                 (false, _) => this.children(self.children),

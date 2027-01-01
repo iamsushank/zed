@@ -1,5 +1,8 @@
+use crate::popup_border_color;
+use gpui::{BoxShadow, hsla, rems};
 use std::borrow::Borrow;
 use std::rc::Rc;
+use theme::Appearance;
 
 use crate::prelude::*;
 use crate::{Color, KeyBinding, Label, LabelSize, StyledExt, h_flex, v_flex};
@@ -188,7 +191,7 @@ impl Render for Tooltip {
         tooltip_container(cx, |el, _| {
             el.child(
                 h_flex()
-                    .gap_4()
+                    .gap(rems(8. / 15.))
                     .child(div().max_w_72().child(self.title.clone()))
                     .when_some(self.key_binding.clone(), |this, key_binding| {
                         this.justify_between().child(key_binding)
@@ -212,15 +215,34 @@ where
     let app = (*cx).borrow();
     let ui_font = theme::theme_settings(app).ui_font(app).clone();
 
+    let is_light = app.theme().appearance() == Appearance::Light;
+    // The popup border color is also the surface of a dark tooltip.
+    let background = if is_light {
+        app.theme().colors().elevated_surface_background
+    } else {
+        popup_border_color(app)
+    };
+
     // padding to avoid tooltip appearing right below the mouse cursor
     div().pl_2().pt_2p5().child(
         v_flex()
             .elevation_2(app)
+            .bg(background)
+            .rounded(px(6.))
+            .shadow(vec![
+                BoxShadow::new(
+                    px(0.),
+                    px(4.),
+                    hsla(0., 0., 0., if is_light { 0.12 } else { 0.4 }),
+                )
+                .blur_radius(px(12.)),
+            ])
             .font(ui_font)
             .text_ui(app)
+            .line_height(rems(16. / 15.))
             .text_color(app.theme().colors().text)
-            .py_1()
-            .px_2()
+            .py(px(6.))
+            .px(rems(10. / 15.))
             .map(|el| f(el, cx)),
     )
 }

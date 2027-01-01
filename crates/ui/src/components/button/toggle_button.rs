@@ -334,9 +334,6 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
                             this.toggle_state(true)
                                 .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         })
-                        .when(self.style == ToggleButtonGroupStyle::Filled, |button| {
-                            button.style(ButtonStyle::Filled)
-                        })
                         .size(button_size)
                         .when_some(custom_height, |button, height| button.height(height.into()))
                         .when(icon_only, |button| {

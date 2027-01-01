@@ -279,12 +279,13 @@ impl RenderOnce for KeyBinding {
                 })
                 .gap(DynamicSpacing::Base04.rems(cx))
                 .flex_none()
+                .font_family(".SystemUIFont")
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()
                         .flex_none()
                         .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
                         .rounded_xs()
-                        .text_color(color.unwrap_or(Color::Muted).color(cx))
+                        .text_color(color.unwrap_or(Color::Placeholder).color(cx))
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,
                             color,
@@ -438,7 +439,6 @@ fn render_modifiers_with_style(
     enum KeyOrIcon {
         Key(&'static str),
         Plus,
-        Icon(IconName),
     }
 
     struct Modifier {
@@ -448,10 +448,7 @@ fn render_modifiers_with_style(
         windows: KeyOrIcon,
     }
 
-    let mac_modifier = |icon, label| match style {
-        KeyBindingStyle::Default => KeyOrIcon::Icon(icon),
-        KeyBindingStyle::Label => KeyOrIcon::Key(label),
-    };
+    let mac_modifier = KeyOrIcon::Key;
 
     let table = {
         use KeyOrIcon::*;
@@ -459,31 +456,31 @@ fn render_modifiers_with_style(
         [
             Modifier {
                 enabled: modifiers.function,
-                mac: mac_modifier(IconName::Control, "Fn"),
+                mac: mac_modifier("Fn"),
                 linux: Key("Fn"),
                 windows: Key("Fn"),
             },
             Modifier {
                 enabled: modifiers.control,
-                mac: mac_modifier(IconName::Control, "⌃"),
+                mac: mac_modifier("⌃"),
                 linux: Key("Ctrl"),
                 windows: Key("Ctrl"),
             },
             Modifier {
                 enabled: modifiers.alt,
-                mac: mac_modifier(IconName::Option, "⌥"),
+                mac: mac_modifier("⌥"),
                 linux: Key("Alt"),
                 windows: Key("Alt"),
             },
             Modifier {
                 enabled: modifiers.platform,
-                mac: mac_modifier(IconName::Command, "⌘"),
+                mac: mac_modifier("⌘"),
                 linux: Key("Super"),
                 windows: Key("Win"),
             },
             Modifier {
                 enabled: modifiers.shift,
-                mac: mac_modifier(IconName::Shift, "⇧"),
+                mac: mac_modifier("⇧"),
                 linux: Key("Shift"),
                 windows: Key("Shift"),
             },
@@ -523,7 +520,6 @@ fn render_modifiers_with_style(
                 KeyBindingStyle::Default => Key::new(key, color).size(size).into_any_element(),
                 KeyBindingStyle::Label => LabelKey::new(key, color).size(size).into_any_element(),
             },
-            KeyOrIcon::Icon(icon) => KeyIcon::new(icon, color).size(size).into_any_element(),
             KeyOrIcon::Plus => match style {
                 KeyBindingStyle::Default => "+".into_any_element(),
                 KeyBindingStyle::Label => LabelKey::new("+", color).size(size).into_any_element(),
@@ -540,24 +536,16 @@ pub struct Key {
 
 impl RenderOnce for Key {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let single_char = self.key.len() == 1;
         let size = self
             .size
             .unwrap_or_else(|| TextSize::default().rems(cx).into());
 
         div()
-            .py_0()
-            .map(|this| {
-                if single_char {
-                    this.w(size).flex().flex_none().justify_center()
-                } else {
-                    this.px_0p5()
-                }
-            })
+            .flex_none()
             .h(size)
             .text_size(size)
             .line_height(relative(1.))
-            .text_color(self.color.unwrap_or(Color::Muted).color(cx))
+            .text_color(self.color.unwrap_or(Color::Placeholder).color(cx))
             .child(self.key)
     }
 }
@@ -625,7 +613,7 @@ impl RenderOnce for KeyIcon {
 
         Icon::new(self.icon)
             .size(IconSize::Custom(size.to_rems(window.rem_size())))
-            .color(self.color.unwrap_or(Color::Muted))
+            .color(self.color.unwrap_or(Color::Placeholder))
     }
 }
 

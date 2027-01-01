@@ -70,33 +70,33 @@ impl RenderOnce for Banner {
             .gap_1p5()
             .when(self.wrap_content, |this| this.flex_wrap())
             .justify_between()
-            .rounded_sm()
+            .rounded(px(4.))
             .border_1();
 
         let (icon, icon_color, bg_color, border_color) = match self.severity {
             Severity::Info => (
                 IconName::Info,
                 Color::Muted,
-                cx.theme().status().info_background.opacity(0.5),
-                cx.theme().colors().border.opacity(0.5),
+                cx.theme().status().info_background,
+                cx.theme().status().info_border,
             ),
             Severity::Success => (
                 IconName::Check,
                 Color::Success,
-                cx.theme().status().success.opacity(0.1),
-                cx.theme().status().success.opacity(0.2),
+                cx.theme().status().success_background,
+                cx.theme().status().success_border,
             ),
             Severity::Warning => (
                 IconName::Warning,
                 Color::Warning,
-                cx.theme().status().warning_background.opacity(0.5),
-                cx.theme().status().warning_border.opacity(0.4),
+                cx.theme().status().warning_background,
+                cx.theme().status().warning_border,
             ),
             Severity::Error => (
                 IconName::XCircle,
                 Color::Error,
-                cx.theme().status().error.opacity(0.1),
-                cx.theme().status().error.opacity(0.2),
+                cx.theme().status().error_background,
+                cx.theme().status().error_border,
             ),
         };
 

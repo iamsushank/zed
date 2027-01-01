@@ -16,8 +16,8 @@ use picker::popover_menu::PickerPopoverMenu;
 use picker::{Picker, PickerDelegate};
 use settings::{AgentConfigOptionValue, SettingsStore};
 use ui::{
-    ContextMenu, ContextMenuEntry, ElevationIndex, IconButton, KeyBinding, LabelLike, ListItem,
-    ListItemSpacing, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    ContextMenu, ContextMenuEntry, IconButton, KeyBinding, LabelLike, ListItem, ListItemSpacing,
+    PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use util::ResultExt as _;
@@ -1097,7 +1097,6 @@ impl PickerDelegate for ConfigOptionPickerDelegate {
                                     let config_options = self.config_options.clone();
 
                                     IconButton::new(("toggle-favorite-config-option", ix), icon)
-                                        .layer(ElevationIndex::ElevatedSurface)
                                         .icon_color(color)
                                         .icon_size(IconSize::Small)
                                         .tooltip(Tooltip::text(tooltip))

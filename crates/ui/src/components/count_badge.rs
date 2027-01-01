@@ -1,4 +1,4 @@
-use gpui::FontWeight;
+use gpui::rems;
 
 use crate::prelude::*;
 
@@ -24,30 +24,22 @@ impl RenderOnce for CountBadge {
             self.count.to_string()
         };
 
-        let bg = cx
-            .theme()
-            .colors()
-            .editor_background
-            .blend(cx.theme().status().error.opacity(0.4));
-
         h_flex()
             .absolute()
             .top_0()
             .right_0()
-            .p_px()
-            .h_3p5()
-            .min_w_3p5()
+            .h(rems(14. / 15.))
+            .min_w(rems(16. / 15.))
+            .px(rems(4. / 15.))
             .rounded_full()
             .justify_center()
             .text_center()
-            .border_1()
-            .border_color(cx.theme().colors().border)
-            .bg(bg)
-            .shadow_sm()
+            .bg(cx.theme().colors().border)
             .child(
                 Label::new(label)
-                    .size(LabelSize::Custom(rems_from_px(9_f32)))
-                    .weight(FontWeight::MEDIUM),
+                    .buffer_font(cx)
+                    .size(LabelSize::XSmall)
+                    .line_height_style(LineHeightStyle::UiLabel),
             )
     }
 }

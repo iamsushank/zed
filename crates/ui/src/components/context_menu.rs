@@ -8,7 +8,7 @@ use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, HoverListenerMode, KeyContext, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, Role, Size, Subscription, TaskExt, WeakEntity,
-    anchored, canvas, deferred, point, prelude::*, px, relative,
+    anchored, canvas, deferred, point, prelude::*, px, relative, rems,
 };
 use gpui_util::ResultExt as _;
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -18,12 +18,11 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use theme::BufferLineHeight;
 use web_time::Instant;
 
 mod preview;
 
-const CONTEXT_MENU_MIN_WIDTH: Pixels = px(200.);
+const CONTEXT_MENU_MIN_WIDTH: Pixels = px(180.);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SubmenuOpenTrigger {
@@ -109,7 +108,7 @@ impl ContextMenuEntry {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::Start,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             handler: Rc::new(|_, _, _| {}),
             secondary_handler: None,
@@ -630,7 +629,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -661,7 +660,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -692,7 +691,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled: false,
@@ -736,7 +735,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: position,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             action,
             disabled,
@@ -831,7 +830,7 @@ impl ContextMenu {
             custom_icon_path: None,
             custom_icon_svg: None,
             icon_position: IconPosition::End,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_color: None,
             disabled,
             documentation_aside: None,
@@ -863,7 +862,7 @@ impl ContextMenu {
             icon: None,
             custom_icon_path: None,
             custom_icon_svg: None,
-            icon_size: IconSize::Small,
+            icon_size: IconSize::Medium,
             icon_position: IconPosition::End,
             icon_color: None,
             disabled,
@@ -1568,6 +1567,7 @@ impl ContextMenu {
                 .inset(true)
                 .into_any_element(),
             ContextMenuItem::Label(label) => ListItem::new(ix)
+                .menu_row()
                 .inset(true)
                 .spacing(self.spacing)
                 .disabled(true)
@@ -1621,6 +1621,7 @@ impl ContextMenu {
                     })
                     .child(
                         ListItem::new(ix)
+                            .menu_row()
                             .inset(true)
                             .spacing(self.spacing)
                             .when(selectable, |item| item.aria_role(Role::MenuItem))
@@ -1771,6 +1772,7 @@ impl ContextMenu {
             )
             .child(
                 ListItem::new(ix)
+                    .menu_row()
                     .inset(true)
                     .spacing(self.spacing)
                     .disabled(disabled)
@@ -1802,18 +1804,18 @@ impl ContextMenu {
                         Some(trigger_render) => trigger_render(window, cx),
                         None => h_flex()
                             .w_full()
-                            .gap_2()
+                            .gap(rems(6. / 15.))
                             .justify_between()
                             .child(
                                 h_flex()
-                                    .gap_1p5()
+                                    .gap(rems(6. / 15.))
                                     .when_some(*icon, |this, icon_name| {
                                         this.child(
-                                            Icon::new(icon_name).size(IconSize::Small).color(
+                                            Icon::new(icon_name).size(IconSize::Medium).color(
                                                 if disabled {
                                                     Color::Disabled
                                                 } else {
-                                                    icon_color.unwrap_or(Color::Muted)
+                                                    icon_color.unwrap_or(Color::Default)
                                                 },
                                             ),
                                         )
@@ -1965,7 +1967,7 @@ impl ContextMenu {
 
         let label_element = if let Some(custom_path) = custom_icon_path {
             h_flex()
-                .gap_1p5()
+                .gap(rems(6. / 15.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| {
@@ -1987,7 +1989,7 @@ impl ContextMenu {
                 .into_any_element()
         } else if let Some(custom_icon_svg) = custom_icon_svg {
             h_flex()
-                .gap_1p5()
+                .gap(rems(6. / 15.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| {
@@ -2009,7 +2011,7 @@ impl ContextMenu {
                 .into_any_element()
         } else if let Some(icon_name) = icon {
             h_flex()
-                .gap_1p5()
+                .gap(rems(6. / 15.))
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
@@ -2060,6 +2062,7 @@ impl ContextMenu {
             })
             .child(
                 ListItem::new(ix)
+                    .menu_row()
                     .group_name("label_container")
                     .inset(true)
                     .spacing(self.spacing)
@@ -2174,7 +2177,7 @@ impl ContextMenu {
                                     .unwrap_or_else(|| KeyBinding::for_action(&**action, cx));
 
                                 div()
-                                    .ml_4()
+                                    .ml(rems(12. / 15.))
                                     .child(binding.disabled(*disabled))
                                     .when(*disabled && documentation_aside.is_some(), |parent| {
                                         parent.invisible()
@@ -2357,7 +2360,7 @@ impl Render for ContextMenu {
         // Menus can be deferred from inside elements that override the text
         // style (e.g. the editor with a custom `buffer_line_height`), so always
         // apply the default line height to render the same everywhere.
-        let line_height = relative(BufferLineHeight::Comfortable.value());
+        let line_height = relative(1.4);
         let window_size = window.viewport_size();
         let rem_size = window.rem_size();
         let is_wide_window = window_size.width / rem_size > rems_from_px(800_f32).0;
@@ -2513,7 +2516,7 @@ impl Render for ContextMenu {
                             if only_embedded_views {
                                 this.children(items)
                             } else {
-                                this.child(List::new().children(items))
+                                this.child(List::new().in_popup().children(items))
                             }
                         }),
                 )

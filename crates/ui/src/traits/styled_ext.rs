@@ -1,19 +1,24 @@
+use crate::{POPUP_CORNER_RADIUS, popup_border_color};
 use gpui::{App, Styled, hsla};
 
 use crate::ElevationIndex;
 use crate::prelude::*;
 
 fn elevated<E: Styled>(this: E, cx: &App, index: ElevationIndex) -> E {
+    let border_color = match index {
+        ElevationIndex::ElevatedSurface | ElevationIndex::ModalSurface => popup_border_color(cx),
+        _ => cx.theme().colors().border_variant,
+    };
     this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
+        .rounded(POPUP_CORNER_RADIUS)
         .border_1()
-        .border_color(cx.theme().colors().border_variant)
+        .border_color(border_color)
         .shadow(index.shadow(cx))
 }
 
 fn elevated_borderless<E: Styled>(this: E, cx: &mut App, index: ElevationIndex) -> E {
     this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
+        .rounded(POPUP_CORNER_RADIUS)
         .shadow(index.shadow(cx))
 }
 

@@ -1,10 +1,7 @@
 use gpui::{AnyView, DefiniteLength, Hsla};
 
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
-use crate::{
-    ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, TintColor, Tooltip,
-    prelude::*,
-};
+use crate::{Icon, IconWithIndicator, Indicator, SelectableButton, TintColor, Tooltip, prelude::*};
 use crate::{IconName, IconSize};
 
 /// The shape of an [`IconButton`].
@@ -236,11 +233,6 @@ impl ButtonCommon for IconButton {
         self
     }
 
-    fn layer(mut self, elevation: ElevationIndex) -> Self {
-        self.base = self.base.layer(elevation);
-        self
-    }
-
     fn track_focus(mut self, focus_handle: &gpui::FocusHandle) -> Self {
         self.base = self.base.track_focus(focus_handle);
         self
@@ -256,9 +248,21 @@ impl VisibleOnHover for IconButton {
 
 impl RenderOnce for IconButton {
     #[allow(refining_impl_trait)]
-    fn render(self, window: &mut Window, cx: &mut App) -> ButtonLike {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> ButtonLike {
         let is_disabled = self.base.disabled;
         let is_selected = self.base.selected;
+        if matches!(
+            self.base.size,
+            ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default
+        ) {
+            self.base.corner_radius = px(6.);
+        }
+        let is_pressed = is_selected && self.selected_style.is_none();
+        if is_pressed {
+            self.base
+                .background
+                .get_or_insert(cx.theme().colors().element_selected);
+        }
 
         let icon = self
             .selected_icon
@@ -270,7 +274,7 @@ impl RenderOnce for IconButton {
         } else if self.selected_style.is_some() && is_selected {
             self.selected_style.unwrap().into()
         } else if is_selected {
-            self.selected_icon_color.unwrap_or(Color::Selected)
+            self.selected_icon_color.unwrap_or(Color::Default)
         } else {
             let base_color = self.icon_color.color(cx);
             Color::Custom(base_color.opacity(self.alpha.unwrap_or(1.0)))
@@ -326,35 +330,29 @@ impl Component for IconButton {
                     vec![
                         single_example(
                             "Default",
-                            IconButton::new("default", IconName::Check)
-                                .layer(ElevationIndex::Background)
-                                .into_any_element(),
+                            IconButton::new("default", IconName::Check).into_any_element(),
                         ),
                         single_example(
                             "Filled",
                             IconButton::new("filled", IconName::Check)
-                                .layer(ElevationIndex::Background)
                                 .style(ButtonStyle::Filled)
                                 .into_any_element(),
                         ),
                         single_example(
                             "Subtle",
                             IconButton::new("subtle", IconName::Check)
-                                .layer(ElevationIndex::Background)
                                 .style(ButtonStyle::Subtle)
                                 .into_any_element(),
                         ),
                         single_example(
                             "Tinted",
                             IconButton::new("tinted", IconName::Check)
-                                .layer(ElevationIndex::Background)
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
                                 .into_any_element(),
                         ),
                         single_example(
                             "Transparent",
                             IconButton::new("transparent", IconName::Check)
-                                .layer(ElevationIndex::Background)
                                 .style(ButtonStyle::Transparent)
                                 .into_any_element(),
                         ),
@@ -368,7 +366,6 @@ impl Component for IconButton {
                             IconButton::new("square", IconName::Check)
                                 .shape(IconButtonShape::Square)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -376,7 +373,6 @@ impl Component for IconButton {
                             IconButton::new("wide", IconName::Check)
                                 .shape(IconButtonShape::Wide)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                     ],
@@ -389,7 +385,6 @@ impl Component for IconButton {
                             IconButton::new("xsmall", IconName::Check)
                                 .icon_size(IconSize::XSmall)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -397,7 +392,6 @@ impl Component for IconButton {
                             IconButton::new("small", IconName::Check)
                                 .icon_size(IconSize::Small)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -405,7 +399,6 @@ impl Component for IconButton {
                             IconButton::new("medium", IconName::Check)
                                 .icon_size(IconSize::Medium)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -413,7 +406,6 @@ impl Component for IconButton {
                             IconButton::new("xlarge", IconName::Check)
                                 .icon_size(IconSize::XLarge)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                     ],
@@ -426,7 +418,6 @@ impl Component for IconButton {
                             IconButton::new("disabled", IconName::Check)
                                 .disabled(true)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -434,7 +425,6 @@ impl Component for IconButton {
                             IconButton::new("selected", IconName::Check)
                                 .toggle_state(true)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -442,14 +432,12 @@ impl Component for IconButton {
                             IconButton::new("indicator", IconName::Check)
                                 .indicator(Indicator::dot().color(Color::Success))
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
                             "With Tooltip",
                             IconButton::new("tooltip", IconName::Check)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .tooltip(Tooltip::text("As mentioned - with a tooltip"))
                                 .into_any_element(),
                         ),
@@ -463,7 +451,6 @@ impl Component for IconButton {
                             IconButton::new("custom_color", IconName::Check)
                                 .icon_color(Color::Accent)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -471,7 +458,6 @@ impl Component for IconButton {
                             IconButton::new("alpha", IconName::Check)
                                 .alpha(0.5)
                                 .style(ButtonStyle::Filled)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                         single_example(
@@ -479,7 +465,6 @@ impl Component for IconButton {
                             IconButton::new("hover_color", IconName::Check)
                                 .icon_color(Color::Muted)
                                 .hover_color(Color::Default)
-                                .layer(ElevationIndex::Background)
                                 .into_any_element(),
                         ),
                     ],

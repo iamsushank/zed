@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled};
+use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled, rems};
 
 /// Chips provide a container for an informative label.
 ///
@@ -29,10 +29,10 @@ impl Chip {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
-            label_color: Color::Default,
-            label_size: LabelSize::XSmall,
+            label_color: Color::Muted,
+            label_size: LabelSize::Small,
             icon: None,
-            icon_color: Color::Default,
+            icon_color: Color::Muted,
             bg_color: None,
             border_color: None,
             height: None,
@@ -96,21 +96,19 @@ impl Chip {
 }
 
 impl RenderOnce for Chip {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let bg_color = self
-            .bg_color
-            .unwrap_or(cx.theme().colors().element_background);
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let bg_color = self.bg_color.unwrap_or_else(gpui::transparent_black);
 
-        let border_color = self.border_color.unwrap_or(cx.theme().colors().border);
+        let border_color = self.border_color.unwrap_or_else(gpui::transparent_black);
 
         h_flex()
             .when_some(self.height, |this, h| this.h(h))
             .when(self.truncate, |this| this.min_w_0())
             .when(!self.truncate, |this| this.flex_none())
-            .gap_0p5()
-            .px_1()
+            .gap(rems(4. / 15.))
+            .px(rems(6. / 15.))
             .border_1()
-            .rounded_sm()
+            .rounded(px(6.))
             .border_color(border_color)
             .bg(bg_color)
             .overflow_hidden()
@@ -125,7 +123,6 @@ impl RenderOnce for Chip {
                 Label::new(self.label.clone())
                     .size(self.label_size)
                     .color(self.label_color)
-                    .buffer_font(cx)
                     .truncate(),
             )
             .id(self.label.clone())

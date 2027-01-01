@@ -1,7 +1,7 @@
 use crate::prelude::*;
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, Rems, RenderOnce, SharedString, Styled, Window,
-    div, rems,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, Rems, RenderOnce, SharedString,
+    Styled, Window, div, rems,
 };
 use theme::ActiveTheme;
 
@@ -32,44 +32,28 @@ pub trait StyledTypography: Styled + Sized {
 
     /// The large size for UI text.
     ///
-    /// `1rem` or `16px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
-    ///
-    /// Use `text_ui` for regular-sized text.
+    /// `15px` at the default UI font size of `15px`, scaling with that setting.
     fn text_ui_lg(self, cx: &App) -> Self {
         self.text_size(TextSize::Large.rems(cx))
     }
 
     /// The default size for UI text.
     ///
-    /// `0.825rem` or `14px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
-    ///
-    /// Use `text_ui_sm` for smaller text.
+    /// `13px` at the default UI font size of `15px`, scaling with that setting.
     fn text_ui(self, cx: &App) -> Self {
         self.text_size(TextSize::default().rems(cx))
     }
 
     /// The small size for UI text.
     ///
-    /// `0.75rem` or `12px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
-    ///
-    /// Use `text_ui` for regular-sized text.
+    /// `12px` at the default UI font size of `15px`, scaling with that setting.
     fn text_ui_sm(self, cx: &App) -> Self {
         self.text_size(TextSize::Small.rems(cx))
     }
 
     /// The extra small size for UI text.
     ///
-    /// `0.625rem` or `10px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
-    ///
-    /// Use `text_ui` for regular-sized text.
+    /// `11px` at the default UI font size of `15px`, scaling with that setting.
     fn text_ui_xs(self, cx: &App) -> Self {
         self.text_size(TextSize::XSmall.rems(cx))
     }
@@ -88,35 +72,30 @@ pub trait StyledTypography: Styled + Sized {
 
 impl<E: Styled> StyledTypography for E {}
 
+// The sizes of the design are stated in pixels at this UI font size, which is also the rem.
+const DESIGN_UI_FONT_SIZE: f32 = 15.;
+
 /// A utility for getting the size of various semantic text sizes.
 #[derive(Debug, Default, Clone)]
 pub enum TextSize {
     /// The default size for UI text.
     ///
-    /// `0.825rem` or `14px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
+    /// `13px` at the default UI font size of `15px`, scaling with that setting.
     #[default]
     Default,
     /// The large size for UI text.
     ///
-    /// `1rem` or `16px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
+    /// `15px` at the default UI font size of `15px`, scaling with that setting.
     Large,
 
     /// The small size for UI text.
     ///
-    /// `0.75rem` or `12px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
+    /// `12px` at the default UI font size of `15px`, scaling with that setting.
     Small,
 
     /// The extra small size for UI text.
     ///
-    /// `0.625rem` or `10px` at the default scale of `1rem` = `16px`.
-    ///
-    /// Note: The absolute size of this text will change based on a user's `ui_scale` setting.
+    /// `11px` at the default UI font size of `15px`, scaling with that setting.
     XSmall,
 
     /// The `ui_font_size` set by the user.
@@ -135,10 +114,9 @@ impl TextSize {
         let settings = theme::theme_settings(cx);
 
         match self {
-            Self::Large => rems_from_px(16_f32),
-            Self::Default => rems_from_px(14_f32),
-            Self::Small => rems_from_px(12_f32),
-            Self::XSmall => rems_from_px(10_f32),
+            Self::Large | Self::Default | Self::Small | Self::XSmall => {
+                rems(self.design_size() / DESIGN_UI_FONT_SIZE)
+            }
             Self::Ui => rems_from_px(settings.ui_font_size(cx)),
             Self::Editor => rems_from_px(settings.buffer_font_size(cx)),
         }
@@ -148,54 +126,59 @@ impl TextSize {
         let settings = theme::theme_settings(cx);
 
         match self {
-            Self::Large => px(16.),
-            Self::Default => px(14.),
-            Self::Small => px(12.),
-            Self::XSmall => px(10.),
+            Self::Large | Self::Default | Self::Small | Self::XSmall => {
+                settings.ui_font_size(cx) * (self.design_size() / DESIGN_UI_FONT_SIZE)
+            }
             Self::Ui => settings.ui_font_size(cx),
             Self::Editor => settings.buffer_font_size(cx),
+        }
+    }
+
+    fn design_size(&self) -> f32 {
+        match self {
+            Self::Large => 15.,
+            Self::Small => 12.,
+            Self::XSmall => 11.,
+            Self::Default | Self::Ui | Self::Editor => 13.,
         }
     }
 }
 
 /// The size of a [`Headline`] element
 ///
-/// Defaults to a Major Second scale.
+/// The pixel sizes given are those at the default UI font size of `15px`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum HeadlineSize {
-    /// An extra small headline - `~14px` @16px/rem
+    /// Dialog and settings page titles: `13px`
     XSmall,
-    /// A small headline - `16px` @16px/rem
+    /// Dialog and settings page titles: `13px`
     Small,
     #[default]
-    /// A medium headline - `~18px` @16px/rem
+    /// A medium headline: `15px`
     Medium,
-    /// A large headline - `~20px` @16px/rem
+    /// A landing page title: `18px`
     Large,
-    /// An extra large headline - `~22px` @16px/rem
+    /// An extra large headline: `20px`
     XLarge,
 }
 
 impl HeadlineSize {
     /// Returns the headline size in rems.
     pub fn rems(self) -> Rems {
-        match self {
-            Self::XSmall => rems(0.88),
-            Self::Small => rems(1.0),
-            Self::Medium => rems(1.125),
-            Self::Large => rems(1.27),
-            Self::XLarge => rems(1.43),
-        }
+        rems(self.design_size() / DESIGN_UI_FONT_SIZE)
     }
 
     /// Returns the line height for the headline size.
     pub fn line_height(self) -> Rems {
+        rems(self.design_size() * 1.4 / DESIGN_UI_FONT_SIZE)
+    }
+
+    fn design_size(self) -> f32 {
         match self {
-            Self::XSmall => rems(1.6),
-            Self::Small => rems(1.6),
-            Self::Medium => rems(1.6),
-            Self::Large => rems(1.6),
-            Self::XLarge => rems(1.6),
+            Self::XSmall | Self::Small => 13.,
+            Self::Medium => 15.,
+            Self::Large => 18.,
+            Self::XLarge => 20.,
         }
     }
 }
@@ -215,6 +198,7 @@ impl RenderOnce for Headline {
 
         div()
             .font(ui_font)
+            .font_weight(FontWeight::SEMIBOLD)
             .line_height(self.size.line_height())
             .text_size(self.size.rems())
             .text_color(cx.theme().colors().text)

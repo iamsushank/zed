@@ -813,7 +813,8 @@ mod tests {
             ButtonSize::Default.rems().to_pixels(window.rem_size())
                 + DynamicSpacing::Base04.rems(cx).to_pixels(window.rem_size()) * 2.
         });
-        assert_eq!(footer.size.height, status_bar_height);
+        // Layout snaps to device pixels, which a button height in fifteenths of a rem falls between.
+        assert!((footer.size.height - status_bar_height).abs() <= px(0.5));
         for (selector, tab) in [
             ("TAB-Watch Roots", WatcherTab::WatchRoots),
             ("TAB-Scan Exclusions", WatcherTab::ScanExclusions),

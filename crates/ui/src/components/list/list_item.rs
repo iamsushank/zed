@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use component::{Component, ComponentScope, example_group_with_title, single_example};
-use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px};
+use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px, rems};
 use smallvec::SmallVec;
 
-use crate::{Disclosure, prelude::*};
+use crate::{Disclosure, inactive_selection_color, prelude::*};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -64,6 +64,7 @@ pub struct ListItem {
     aria_keyshortcuts: Option<SharedString>,
     aria_checked: Option<bool>,
     aria_active_descendant: bool,
+    menu_row: bool,
 }
 
 impl ListItem {
@@ -100,7 +101,14 @@ impl ListItem {
             aria_keyshortcuts: None,
             aria_checked: None,
             aria_active_descendant: false,
+            menu_row: false,
         }
+    }
+
+    /// Lays the item out as a menu row, where the pointer shows the selection color.
+    pub(crate) fn menu_row(mut self) -> Self {
+        self.menu_row = true;
+        self
     }
 
     /// Sets the accessible role reported to assistive technology (e.g.
@@ -297,6 +305,19 @@ impl ParentElement for ListItem {
 
 impl RenderOnce for ListItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let hover_background = if self.menu_row {
+            colors.ghost_element_selected
+        } else {
+            colors.ghost_element_hover
+        };
+        let selected_background = if self.focused == Some(false) {
+            inactive_selection_color(cx)
+        } else {
+            colors.ghost_element_selected
+        };
+        let corner_radius = px(4.);
+
         h_flex()
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
@@ -306,7 +327,7 @@ impl RenderOnce for ListItem {
             // When an item is inset draw the indent spacing outside of the item
             .when(self.inset, |this| {
                 this.ml(self.indent_level as f32 * self.indent_step_size)
-                    .px(DynamicSpacing::Base04.rems(cx))
+                    .px(rems(6. / 15.))
             })
             .when(!self.inset, |this| {
                 this.when_some(self.focused, |this, focused| {
@@ -320,15 +341,13 @@ impl RenderOnce for ListItem {
                         })
                 })
                 .when(self.selectable && !self.disabled, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                    this.hover(|style| style.bg(hover_background))
                         .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                        .when(self.outlined, |this| this.rounded_sm())
-                        .when(self.selected, |this| {
-                            this.bg(cx.theme().colors().ghost_element_selected)
-                        })
+                        .when(self.outlined, |this| this.rounded(corner_radius))
+                        .when(self.selected, |this| this.bg(selected_background))
                 })
             })
-            .when(self.rounded, |this| this.rounded_sm())
+            .when(self.rounded, |this| this.rounded(corner_radius))
             .when_some(self.on_hover, |this, on_hover| this.on_hover(on_hover))
             .child(
                 h_flex()
@@ -361,7 +380,16 @@ impl RenderOnce for ListItem {
                     .w_full()
                     .relative()
                     .gap_1()
-                    .px(DynamicSpacing::Base06.rems(cx))
+                    .map(|this| {
+                        if self.menu_row {
+                            this.pl(rems(6. / 15.)).pr(rems(8. / 15.))
+                        } else {
+                            this.px(rems(8. / 15.))
+                        }
+                    })
+                    .when(self.spacing != ListItemSpacing::ExtraDense, |this| {
+                        this.min_h(rems(24. / 15.))
+                    })
                     .map(|this| match self.spacing {
                         ListItemSpacing::Dense => this,
                         ListItemSpacing::ExtraDense => this.py_neg_px(),
@@ -377,11 +405,9 @@ impl RenderOnce for ListItem {
                             }
                         })
                         .when(self.selectable && !self.disabled, |this| {
-                            this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+                            this.hover(|style| style.bg(hover_background))
                                 .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                                .when(self.selected, |this| {
-                                    this.bg(cx.theme().colors().ghost_element_selected)
-                                })
+                                .when(self.selected, |this| this.bg(selected_background))
                         })
                     })
                     .when_some(
@@ -391,7 +417,7 @@ impl RenderOnce for ListItem {
                     .when(self.outlined, |this| {
                         this.border_1()
                             .border_color(cx.theme().colors().border)
-                            .rounded_sm()
+                            .rounded(corner_radius)
                             .overflow_hidden()
                     })
                     .when_some(self.on_secondary_mouse_down, |this, on_mouse_down| {
@@ -402,7 +428,7 @@ impl RenderOnce for ListItem {
                     .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
                     .map(|this| {
                         if self.inset {
-                            this.rounded_sm()
+                            this.rounded(corner_radius)
                         } else {
                             // When an item is not inset draw the indent spacing inside of the item
                             this.ml(self.indent_level as f32 * self.indent_step_size)

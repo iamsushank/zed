@@ -1,12 +1,13 @@
 use documented::Documented;
 use gpui::{
-    AnyElement, AnyView, ClickEvent, CursorStyle, DefiniteLength, FocusHandle, Hsla, Length,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, Rems, Role, StyleRefinement,
-    Toggled, relative, transparent_black,
+    AnyElement, AnyView, BoxShadow, ClickEvent, CursorStyle, DefiniteLength, FocusHandle, Hsla,
+    Length, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, Pixels, Rems, Role,
+    StyleRefinement, Toggled, relative, transparent_black,
 };
 use smallvec::SmallVec;
 
-use crate::{DynamicSpacing, ElevationIndex, prelude::*};
+use crate::{DynamicSpacing, prelude::*};
+use theme::Appearance;
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
@@ -39,8 +40,6 @@ pub trait ButtonCommon: Clickable + Disableable {
     fn tooltip(self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self;
 
     fn tab_index(self, tab_index: impl Into<isize>) -> Self;
-
-    fn layer(self, elevation: ElevationIndex) -> Self;
 
     fn track_focus(self, focus_handle: &FocusHandle) -> Self;
 }
@@ -196,39 +195,32 @@ pub(crate) struct ButtonLikeStyles {
     pub icon_color: Hsla,
 }
 
-fn element_bg_from_elevation(elevation: Option<ElevationIndex>, cx: &mut App) -> Hsla {
-    match elevation {
-        Some(ElevationIndex::Background) => cx.theme().colors().element_background,
-        Some(ElevationIndex::ElevatedSurface) => cx.theme().colors().elevated_surface_background,
-        Some(ElevationIndex::Surface) => cx.theme().colors().surface_background,
-        Some(ElevationIndex::ModalSurface) => cx.theme().colors().background,
-        _ => cx.theme().colors().element_background,
+fn secondary_background(cx: &App) -> Hsla {
+    match cx.theme().appearance() {
+        Appearance::Light => cx.theme().colors().element_background,
+        Appearance::Dark => transparent_black(),
     }
 }
 
 impl ButtonStyle {
-    pub(crate) fn enabled(
-        self,
-        elevation: Option<ElevationIndex>,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
+    pub(crate) fn enabled(self, cx: &mut App) -> ButtonLikeStyles {
         match self {
             ButtonStyle::Filled => ButtonLikeStyles {
-                background: element_bg_from_elevation(elevation, cx),
-                border_color: transparent_black(),
+                background: secondary_background(cx),
+                border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
             ButtonStyle::Outlined => ButtonLikeStyles {
-                background: element_bg_from_elevation(elevation, cx),
-                border_color: cx.theme().colors().border_variant,
+                background: secondary_background(cx),
+                border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::OutlinedGhost => ButtonLikeStyles {
                 background: transparent_black(),
-                border_color: cx.theme().colors().border_variant,
+                border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
@@ -253,23 +245,14 @@ impl ButtonStyle {
         }
     }
 
-    pub(crate) fn hovered(
-        self,
-        elevation: Option<ElevationIndex>,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
+    pub(crate) fn hovered(self, cx: &mut App) -> ButtonLikeStyles {
         match self {
-            ButtonStyle::Filled => {
-                let mut filled_background = element_bg_from_elevation(elevation, cx);
-                filled_background.fade_out(0.5);
-
-                ButtonLikeStyles {
-                    background: filled_background,
-                    border_color: transparent_black(),
-                    label_color: Color::Default.color(cx),
-                    icon_color: Color::Default.color(cx),
-                }
-            }
+            ButtonStyle::Filled => ButtonLikeStyles {
+                background: secondary_background(cx).blend(cx.theme().colors().text.opacity(0.06)),
+                border_color: cx.theme().colors().border,
+                label_color: Color::Default.color(cx),
+                icon_color: Color::Default.color(cx),
+            },
             ButtonStyle::Tinted(tint) => {
                 let mut styles = tint.button_like_style(cx);
                 let theme = cx.theme();
@@ -328,7 +311,7 @@ impl ButtonStyle {
             },
             ButtonStyle::Outlined => ButtonLikeStyles {
                 background: cx.theme().colors().element_active,
-                border_color: cx.theme().colors().border_variant,
+                border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
@@ -399,12 +382,7 @@ impl ButtonStyle {
     }
 
     #[allow(unused)]
-    pub(crate) fn disabled(
-        self,
-        elevation: Option<ElevationIndex>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> ButtonLikeStyles {
+    pub(crate) fn disabled(self, window: &mut Window, cx: &mut App) -> ButtonLikeStyles {
         match self {
             ButtonStyle::Filled => ButtonLikeStyles {
                 background: cx.theme().colors().element_disabled,
@@ -463,11 +441,10 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub fn rems(self) -> Rems {
         match self {
-            ButtonSize::Large => rems_from_px(32_f32),
-            ButtonSize::Medium => rems_from_px(28_f32),
-            ButtonSize::Default => rems_from_px(22_f32),
-            ButtonSize::Compact => rems_from_px(18_f32),
-            ButtonSize::None => rems_from_px(16_f32),
+            ButtonSize::Large | ButtonSize::Medium => rems(28. / 15.),
+            ButtonSize::Default => rems(24. / 15.),
+            ButtonSize::Compact => rems(20. / 15.),
+            ButtonSize::None => rems(16. / 15.),
         }
     }
 }
@@ -490,10 +467,12 @@ pub struct ButtonLike {
     pub(super) active_background: Option<Hsla>,
     pub(super) width: Option<DefiniteLength>,
     pub(super) height: Option<Length>,
-    pub(super) layer: Option<ElevationIndex>,
     tab_index: Option<isize>,
     pub(super) size: ButtonSize,
     rounding: Option<ButtonLikeRounding>,
+    pub(super) corner_radius: Pixels,
+    /// Set by buttons with a text label, which are padded more widely than icon buttons.
+    pub(super) labelled: bool,
     pub(super) aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
     pub(super) aria_value: Option<SharedString>,
@@ -530,6 +509,8 @@ impl ButtonLike {
             height: None,
             size: ButtonSize::Default,
             rounding: Some(ButtonLikeRounding::ALL),
+            corner_radius: px(4.),
+            labelled: false,
             aria_label: None,
             aria_description: None,
             aria_value: None,
@@ -544,7 +525,6 @@ impl ButtonLike {
             on_click: None,
             on_right_click: None,
             a11y_actions: Vec::new(),
-            layer: None,
             tab_index: None,
             focus_handle: None,
         }
@@ -730,11 +710,6 @@ impl ButtonCommon for ButtonLike {
         self
     }
 
-    fn layer(mut self, elevation: ElevationIndex) -> Self {
-        self.layer = Some(elevation);
-        self
-    }
-
     fn track_focus(mut self, focus_handle: &gpui::FocusHandle) -> Self {
         self.focus_handle = Some(focus_handle.clone());
         self
@@ -763,10 +738,28 @@ impl RenderOnce for ButtonLike {
 
         let is_outlined = matches!(
             self.style,
-            ButtonStyle::Outlined | ButtonStyle::OutlinedGhost | ButtonStyle::OutlinedCustom(_)
+            ButtonStyle::Filled
+                | ButtonStyle::Outlined
+                | ButtonStyle::OutlinedGhost
+                | ButtonStyle::OutlinedCustom(_)
         );
+        let is_bordered = is_outlined || matches!(self.style, ButtonStyle::Tinted(_));
+        let minimum_width = (self.labelled
+            && is_bordered
+            && self.width.is_none()
+            && matches!(self.size, ButtonSize::Large | ButtonSize::Medium))
+        .then(|| rems(72. / 15.));
 
-        let enabled_style = style.enabled(self.layer, cx);
+        let mut enabled_style = style.enabled(cx);
+        if self.disabled && is_bordered && !self.selected {
+            enabled_style.background = transparent_black();
+            enabled_style.border_color = cx.theme().colors().border_variant;
+        }
+        let focus_ring_color = if self.background == Some(cx.theme().colors().border_focused) {
+            cx.theme().colors().text_accent
+        } else {
+            cx.theme().colors().border_focused
+        };
         let active_background = self
             .active_background
             .unwrap_or_else(|| style.active(cx).background);
@@ -808,20 +801,35 @@ impl RenderOnce for ButtonLike {
             .when_some(self.width, |this, width| {
                 this.w(width).justify_center().text_center()
             })
-            .when(is_outlined, |this| this.border_1())
+            .when(is_outlined || (self.disabled && is_bordered), |this| {
+                this.border_1()
+            })
             .when_some(self.rounding, |this, rounding| {
-                this.when(rounding.top_left, |this| this.rounded_tl_sm())
-                    .when(rounding.top_right, |this| this.rounded_tr_sm())
-                    .when(rounding.bottom_right, |this| this.rounded_br_sm())
-                    .when(rounding.bottom_left, |this| this.rounded_bl_sm())
+                let radius = self.corner_radius;
+                this.when(rounding.top_left, |this| this.rounded_tl(radius))
+                    .when(rounding.top_right, |this| this.rounded_tr(radius))
+                    .when(rounding.bottom_right, |this| this.rounded_br(radius))
+                    .when(rounding.bottom_left, |this| this.rounded_bl(radius))
             })
             .gap(DynamicSpacing::Base04.rems(cx))
-            .map(|this| match self.size {
-                ButtonSize::Large | ButtonSize::Medium => this.px(DynamicSpacing::Base08.rems(cx)),
-                ButtonSize::Default | ButtonSize::Compact => {
+            .when_some(minimum_width, |this, minimum_width| {
+                this.min_w(minimum_width).justify_center()
+            })
+            .map(|this| match (self.size, self.labelled) {
+                (ButtonSize::Large | ButtonSize::Medium, true) if is_bordered => {
+                    this.px(rems(16. / 15.))
+                }
+                (ButtonSize::Default, true) if is_bordered => this.px(rems(10. / 15.)),
+                (ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default, true) => {
+                    this.px(rems(8. / 15.))
+                }
+                (ButtonSize::Large | ButtonSize::Medium, false) => {
+                    this.px(DynamicSpacing::Base08.rems(cx))
+                }
+                (ButtonSize::Default | ButtonSize::Compact, _) => {
                     this.px(DynamicSpacing::Base04.rems(cx))
                 }
-                ButtonSize::None => this.px_px(),
+                (ButtonSize::None, _) => this.px_px(),
             })
             .border_color(enabled_style.border_color)
             .bg(self.background.unwrap_or(enabled_style.background))
@@ -833,21 +841,16 @@ impl RenderOnce for ButtonLike {
                 }
             })
             .when(!self.disabled, |this| {
-                let hovered_style = style.hovered(self.layer, cx);
+                let hovered_style = style.hovered(cx);
                 let hover_background = self.hover_background.unwrap_or(hovered_style.background);
-                let focus_color = |refinement: StyleRefinement| refinement.bg(hover_background);
+                let hover = |refinement: StyleRefinement| refinement.bg(hover_background);
+                let focus_ring = BoxShadow::new(px(0.), px(0.), focus_ring_color)
+                    .spread_radius(px(2.))
+                    .inset();
 
                 this.cursor(self.cursor_style)
-                    .hover(focus_color)
-                    .map(|this| {
-                        if is_outlined {
-                            this.focus_visible(|s| {
-                                s.border_color(cx.theme().colors().border_focused)
-                            })
-                        } else {
-                            this.focus_visible(focus_color)
-                        }
-                    })
+                    .hover(hover)
+                    .focus_visible(|refinement| refinement.shadow(vec![focus_ring]))
                     .active(|active| active.bg(active_background))
             })
             .when_some(

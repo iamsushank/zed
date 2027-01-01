@@ -588,9 +588,11 @@ mod tests {
             } else {
                 trigger.bottom()
             };
+            // Layout snaps to device pixels, which the trigger's height can fall between.
+            assert!((menu.origin.y - top).abs() <= px(0.5));
             assert_eq!(
-                menu.origin,
-                point(trigger.left() - offset - offset, top),
+                menu.origin.x,
+                trigger.left() - offset - offset,
                 "trigger: {trigger:?}, menu: {menu:?}"
             );
         }

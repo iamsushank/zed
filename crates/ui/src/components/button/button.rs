@@ -4,9 +4,7 @@ use ui_macros::RegisterComponent;
 
 use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
-use crate::{
-    Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition, TintColor, prelude::*,
-};
+use crate::{Color, DynamicSpacing, KeyBinding, KeybindingPosition, TintColor, prelude::*};
 
 /// An element that creates a button with a label and optional icons.
 ///
@@ -424,11 +422,6 @@ impl ButtonCommon for Button {
         self
     }
 
-    fn layer(mut self, elevation: ElevationIndex) -> Self {
-        self.base = self.base.layer(elevation);
-        self
-    }
-
     fn track_focus(mut self, focus_handle: &gpui::FocusHandle) -> Self {
         self.base = self.base.track_focus(focus_handle);
         self
@@ -475,10 +468,26 @@ impl RenderOnce for Button {
             self.base.aria_value = Some(label.clone());
         }
 
+        self.base.labelled = true;
+        let is_primary = !is_disabled
+            && !is_selected
+            && self.base.style == ButtonStyle::Tinted(TintColor::Accent);
+        if is_primary {
+            let accent = cx.theme().colors().border_focused;
+            self.base.background.get_or_insert(accent);
+            self.base
+                .hover_background
+                .get_or_insert(accent.blend(gpui::white().opacity(0.14)));
+            self.base.active_background.get_or_insert(accent);
+        }
+
         let label_color = if is_disabled {
             Color::Disabled
         } else if is_selected {
             self.selected_label_color.unwrap_or(Color::Selected)
+        } else if is_primary {
+            self.label_color
+                .unwrap_or_else(|| Color::Custom(gpui::white()))
         } else {
             self.label_color.unwrap_or_default()
         };
@@ -490,7 +499,7 @@ impl RenderOnce for Button {
 
         let content = h_flex()
             .when(self.truncate, |this| this.min_w_0().overflow_hidden())
-            .gap(DynamicSpacing::Base04.rems(cx))
+            .gap(DynamicSpacing::Base06.rems(cx))
             .when_else(
                 self.loading,
                 |this| {
@@ -505,6 +514,8 @@ impl RenderOnce for Button {
                     this.when_some(self.start_icon, |this, icon| {
                         this.child(if is_disabled {
                             icon.color(Color::Disabled)
+                        } else if is_primary {
+                            icon.color(label_color)
                         } else {
                             icon
                         })
@@ -532,6 +543,8 @@ impl RenderOnce for Button {
             .children(self.status_icons.into_iter().map(|icon| {
                 if is_disabled {
                     icon.color(Color::Disabled)
+                } else if is_primary {
+                    icon.color(label_color)
                 } else {
                     icon
                 }
@@ -539,6 +552,8 @@ impl RenderOnce for Button {
             .when_some(self.end_icon, |this, icon| {
                 this.child(if is_disabled {
                     icon.color(Color::Disabled)
+                } else if is_primary {
+                    icon.color(label_color)
                 } else {
                     icon
                 })

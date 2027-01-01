@@ -1,3 +1,5 @@
+use crate::inactive_selection_color;
+use gpui::rems;
 use std::sync::Arc;
 
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Role};
@@ -124,24 +126,32 @@ impl Toggleable for TreeViewItem {
 }
 
 impl RenderOnce for TreeViewItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let selected_bg = cx.theme().colors().element_active.opacity(0.5);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_focused = self
+            .focus_handle
+            .as_ref()
+            .is_none_or(|focus_handle| focus_handle.contains_focused(window, cx));
+        let selected_background = if is_focused {
+            cx.theme().colors().ghost_element_selected
+        } else {
+            inactive_selection_color(cx)
+        };
+        let hover_background = cx.theme().colors().ghost_element_hover;
 
         let transparent_border = cx.theme().colors().border.opacity(0.);
-        let selected_border = cx.theme().colors().border.opacity(0.4);
         let focused_border = cx.theme().colors().border_focused;
 
-        let item_size = rems_from_px(28_f32);
+        let item_size = rems(24. / 15.);
         let indentation_line = h_flex()
             .h(item_size)
-            .w(px(22.))
+            .w(rems(16. / 15.))
             .flex_none()
             .justify_center()
             .child(
                 div()
                     .w_px()
                     .h_full()
-                    .bg(cx.theme().colors().border.opacity(0.5)),
+                    .bg(cx.theme().colors().panel_indent_guide),
             );
 
         let aria_label = self.label.clone();
@@ -153,6 +163,7 @@ impl RenderOnce for TreeViewItem {
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
             .w_full()
+            .px(rems(6. / 15.))
             .child(
                 h_flex()
                     .id("inner_tree_view_item")
@@ -168,17 +179,19 @@ impl RenderOnce for TreeViewItem {
                     .cursor_pointer()
                     .size_full()
                     .h(item_size)
-                    .pl_0p5()
-                    .pr_1()
-                    .gap_2()
-                    .rounded_sm()
+                    .px(rems(8. / 15.))
+                    .gap(rems(4. / 15.))
+                    .rounded(px(4.))
                     .border_1()
                     .border_color(transparent_border)
                     .focus_visible(|s| s.border_color(focused_border))
-                    .when(self.selected, |this| {
-                        this.border_color(selected_border).bg(selected_bg)
+                    .map(|this| {
+                        if selected {
+                            this.bg(selected_background)
+                        } else {
+                            this.hover(|style| style.bg(hover_background))
+                        }
                     })
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
                     .map(|this| {
                         let label = self.label;
 
@@ -191,20 +204,14 @@ impl RenderOnce for TreeViewItem {
                                     .opened_icon(IconName::ChevronDown)
                                     .closed_icon(IconName::ChevronRight),
                             )
-                            .child(
-                                Label::new(label)
-                                    .when(!self.selected, |this| this.color(Color::Muted)),
-                            )
+                            .child(Label::new(label).color(Color::Default))
                         } else {
                             this.child(indentation_line).child(
                                 h_flex()
                                     .id("nested_inner_tree_view_item")
                                     .w_full()
                                     .flex_grow_1()
-                                    .child(
-                                        Label::new(label)
-                                            .when(!self.selected, |this| this.color(Color::Muted)),
-                                    ),
+                                    .child(Label::new(label).color(Color::Default)),
                             )
                         }
                     })
