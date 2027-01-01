@@ -36,6 +36,7 @@ use futures::{
     stream::{self, FuturesOrdered, FuturesUnordered},
 };
 use git::{
+    rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
     operation::{
@@ -10573,6 +10574,85 @@ impl Repository {
                 }
             }
         })
+    }
+
+    /// Cherry-picks or reverts several commits, in the given order.
+    pub fn apply_commits(
+        &mut self,
+        operation: CommitOperation,
+        commits: Vec<Oid>,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        let (description, command) = if operation == CommitOperation::Revert {
+            ("Git revert", "git revert")
+        } else {
+            ("Git cherry-pick", "git cherry-pick")
+        };
+        self.send_recorded_job(
+            "apply_commits",
+            description,
+            Vec::new(),
+            Some(command.into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        let commits = commits.iter().map(ToString::to_string).collect();
+                        backend
+                            .apply_commits(operation, commits, environment)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
+    pub fn rebase_range(
+        &mut self,
+        commits: Vec<Oid>,
+    ) -> oneshot::Receiver<Result<RebaseRange>> {
+        self.send_job("rebase_range", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    let commits = commits.iter().map(ToString::to_string).collect();
+                    backend.rebase_range(commits).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    pub fn interactive_rebase(
+        &mut self,
+        range: RebaseRange,
+        steps: Vec<RebaseStep>,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        self.send_recorded_job(
+            "interactive_rebase",
+            "Git rebase",
+            Vec::new(),
+            Some("git rebase --interactive".into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.interactive_rebase(range, steps, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
     }
 
     /// The files of the repository as `commit` has them.

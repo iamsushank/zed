@@ -1,3 +1,4 @@
+use crate::rebase;
 use crate::repository::{GitBinary, LITERAL_PATHSPECS, RepoPath};
 use crate::{REBASE_APPLY_DIR, REBASE_MERGE_DIR, REFTABLE_DIR, SEQUENCER_DIR};
 use anyhow::{Context as _, Result, bail};
@@ -58,7 +59,7 @@ pub enum OperationOutcome {
 }
 
 impl OperationKind {
-    fn command(self) -> &'static str {
+    pub(crate) fn command(self) -> &'static str {
         match self {
             Self::Merge => "merge",
             Self::Rebase => "rebase",
@@ -169,7 +170,7 @@ async fn paths(git: &GitBinary, arguments: &[&str]) -> Result<HashSet<String>> {
         .collect())
 }
 
-async fn unmerged_paths(git: &GitBinary) -> Result<Vec<String>> {
+pub(crate) async fn unmerged_paths(git: &GitBinary) -> Result<Vec<String>> {
     let unmerged = paths(git, &["diff", "--name-only", "--diff-filter=U", "-z"]).await?;
     let mut unmerged = unmerged.into_iter().collect::<Vec<_>>();
     unmerged.sort();
@@ -177,7 +178,7 @@ async fn unmerged_paths(git: &GitBinary) -> Result<Vec<String>> {
 }
 
 /// Compares with the index, or with `revision` if there is one.
-async fn changed_paths(git: &GitBinary, arguments: &[&str]) -> Result<HashSet<String>> {
+pub(crate) async fn changed_paths(git: &GitBinary, arguments: &[&str]) -> Result<HashSet<String>> {
     let mut command = vec![
         "diff",
         "--name-only",
@@ -235,6 +236,7 @@ pub(crate) async fn control_operation(
     let mut result = git.run(&[expected.command(), control.flag()]).await;
     if control == OperationControl::Abort {
         result?;
+        rebase::clean_up(git_dir)?;
         return Ok(OperationOutcome::Finished { skipped });
     }
     while result.is_err() && is_stopped_at_empty_commit(git, git_dir, expected).await? {
@@ -243,10 +245,14 @@ pub(crate) async fn control_operation(
             .run(&[expected.command(), OperationControl::Skip.flag()])
             .await;
     }
-    outcome(git, git_dir, expected, result, skipped).await
+    let outcome = outcome(git, git_dir, expected, result, skipped).await?;
+    if matches!(outcome, OperationOutcome::Finished { .. }) {
+        rebase::clean_up(git_dir)?;
+    }
+    Ok(outcome)
 }
 
-async fn outcome(
+pub(crate) async fn outcome(
     git: &GitBinary,
     git_dir: &Path,
     kind: OperationKind,
@@ -296,6 +302,39 @@ pub(crate) async fn run_commit_operation(
             outcome
         }
     }
+}
+
+/// Picks or reverts several commits in the given order, with one command of Git, so that it
+/// goes on with the remaining ones after a conflict.
+pub(crate) async fn apply_commits(
+    git: &GitBinary,
+    git_dir: &Path,
+    operation: CommitOperation,
+    commits: &[String],
+) -> Result<OperationOutcome> {
+    if let Some(current) = operation_in_progress(git, git_dir).await {
+        bail!(Refusal(format!(
+            "Finish or abort the current git {} first",
+            current.kind.command()
+        )));
+    }
+    let (kind, mut arguments) = match operation {
+        CommitOperation::CherryPick => (OperationKind::CherryPick, vec!["cherry-pick"]),
+        CommitOperation::Revert => (OperationKind::Revert, vec!["revert", "--no-edit"]),
+        CommitOperation::Undo | CommitOperation::Drop => {
+            bail!("only cherry-pick and revert take several commits")
+        }
+    };
+    arguments.extend(commits.iter().map(String::as_str));
+    let mut result = git.run(&arguments).await;
+    let mut skipped = 0;
+    while result.is_err() && is_stopped_at_empty_commit(git, git_dir, kind).await? {
+        skipped += 1;
+        result = git
+            .run(&[kind.command(), OperationControl::Skip.flag()])
+            .await;
+    }
+    outcome(git, git_dir, kind, result, skipped).await
 }
 
 async fn apply_commit(
@@ -418,7 +457,7 @@ async fn plan_without(git: &GitBinary, commit: &str) -> Result<String> {
     Ok(todo)
 }
 
-async fn first_parent(git: &GitBinary, commit: &str) -> Result<Option<String>> {
+pub(crate) async fn first_parent(git: &GitBinary, commit: &str) -> Result<Option<String>> {
     let commit_and_parents = git
         .run(&["rev-list", "--parents", "--max-count=1", commit])
         .await?;
@@ -604,7 +643,7 @@ pub(crate) async fn reword_commit(
 }
 
 /// Git runs its editor with a POSIX shell, on Windows too.
-fn quote_for_shell(path: &Path) -> String {
+pub(crate) fn quote_for_shell(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
     format!("'{}'", path.replace('\'', "'\\''"))
 }

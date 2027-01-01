@@ -7,10 +7,12 @@ use crate::{
     shelf_ui::{confirm_button, dialog_frame, resolve_conflicts, text_field},
 };
 use anyhow::Result;
+use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use git::{
     Oid, normalize_branch_name,
     operation::{CommitOperation, OperationOutcome, Refusal},
+    rebase::RebaseRange,
     repository::{Branch, CommitDetails, ResetMode},
 };
 use gpui::{
@@ -181,6 +183,27 @@ impl BranchOperations {
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
         let mut warnings = Vec::from_iter(warning);
+        let pushed_to = self.pushed_unprotected(commit, cx).await?;
+        if !pushed_to.is_empty() {
+            warnings.push(format!(
+                "The commit is already pushed to {}. {action} rewrites published history; \
+                 pushing afterwards needs a force push.",
+                pushed_to.join(", ")
+            ));
+        }
+        if warnings.is_empty() {
+            return Ok(true);
+        }
+        self.confirm(title, &warnings.join("\n\n"), button, cx)
+            .await
+    }
+
+    /// The branches of remotes that contain `commit`, which must not be a protected one.
+    pub(super) async fn pushed_unprotected(
+        &self,
+        commit: Oid,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Vec<SharedString>> {
         let pushed_to = self
             .repository
             .update(cx, |repository, _| {
@@ -198,17 +221,8 @@ impl BranchOperations {
                     "The commit has already been pushed to protected branch '{protected}'."
                 )));
             }
-            warnings.push(format!(
-                "The commit is already pushed to {}. {action} rewrites published history; \
-                 pushing afterwards needs a force push.",
-                pushed_to.join(", ")
-            ));
         }
-        if warnings.is_empty() {
-            return Ok(true);
-        }
-        self.confirm(title, &warnings.join("\n\n"), button, cx)
-            .await
+        Ok(pushed_to)
     }
 
     /// Puts the message of an undone commit into the Commit tool window.
@@ -782,9 +796,15 @@ impl Render for NewBranchDialog {
     }
 }
 
+/// What the message of the dialog is for.
+enum MessageUse {
+    Reword(Oid),
+    Squash(RebaseRange, HashSet<String>),
+}
+
 pub(crate) struct MessageDialog {
     operations: BranchOperations,
-    commit: Oid,
+    purpose: MessageUse,
     label: SharedString,
     initial_message: SharedString,
     pub(crate) message_editor: gpui::Entity<Editor>,
@@ -799,7 +819,47 @@ impl MessageDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_message = details.message;
+        let label = format!(
+            "Edit message for commit {} by {}",
+            commit.display_short(),
+            details.author_name
+        );
+        Self::with_purpose(
+            operations,
+            MessageUse::Reword(commit),
+            label.into(),
+            details.message,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn squash(
+        operations: BranchOperations,
+        range: RebaseRange,
+        selected: HashSet<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let message = range.combined_message(&selected).into();
+        Self::with_purpose(
+            operations,
+            MessageUse::Squash(range, selected),
+            "Edit message for squashed commit".into(),
+            message,
+            window,
+            cx,
+        )
+    }
+
+    fn with_purpose(
+        operations: BranchOperations,
+        purpose: MessageUse,
+        label: SharedString,
+        initial_message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let message_editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(8, 20, window, cx);
             editor.set_text(initial_message.trim(), window, cx);
@@ -813,13 +873,8 @@ impl MessageDialog {
         });
         Self {
             operations,
-            commit,
-            label: format!(
-                "Edit message for commit {} by {}",
-                commit.display_short(),
-                details.author_name
-            )
-            .into(),
+            purpose,
+            label,
             initial_message,
             message_editor,
             _subscription: subscription,
@@ -835,8 +890,16 @@ impl MessageDialog {
         if message.trim().is_empty() {
             return;
         }
-        if message.trim() != self.initial_message.trim() {
-            self.operations.reword(self.commit, message, window, cx);
+        match &self.purpose {
+            MessageUse::Reword(commit) => {
+                if message.trim() != self.initial_message.trim() {
+                    self.operations.reword(*commit, message, window, cx);
+                }
+            }
+            MessageUse::Squash(range, selected) => {
+                self.operations
+                    .squash(range.clone(), selected.clone(), message, window, cx);
+            }
         }
         cx.emit(DismissEvent);
     }
@@ -854,7 +917,11 @@ impl Focusable for MessageDialog {
 impl Render for MessageDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.message_editor.read(cx).text(cx).trim().is_empty();
-        dialog_frame("Edit Commit Message", false, cx)
+        let title = match self.purpose {
+            MessageUse::Reword(_) => "Edit Commit Message",
+            MessageUse::Squash(..) => "Squashed Commit Message",
+        };
+        dialog_frame(title, false, cx)
             // Has the keys of the editor for a commit message.
             .key_context("GitCommit")
             .on_action(cx.listener(Self::cancel))

@@ -1,4 +1,5 @@
 mod log_layout;
+mod several;
 
 pub use crate::commit_context_menu::{CopyCommitSha, CopyCommitTag, OpenCommitView};
 use crate::{
@@ -1678,6 +1679,8 @@ pub struct GitGraph {
     /// hidden regardless of whether the table is resizable. `true` means the column is hidden.
     column_visibility: TableRow<bool>,
     selected_entry_idx: Option<usize>,
+    /// All selected rows while there are several, and empty otherwise.
+    selected_commits: std::collections::BTreeSet<usize>,
     selected_commit_sha: Option<Oid>,
     hovered_entry_idx: Option<usize>,
     graph_canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -2093,6 +2096,7 @@ impl GitGraph {
             self.pending_select_sha = self.selected_commit_sha;
         }
         self.selected_entry_idx = None;
+        self.selected_commits.clear();
         self.hovered_entry_idx = None;
         self.graph_data.clear();
         self.search_state.matches.clear();
@@ -2109,6 +2113,7 @@ impl GitGraph {
     fn clear_selection(&mut self) {
         self.pending_select_sha = None;
         self.selected_entry_idx = None;
+        self.selected_commits.clear();
         self.selected_commit_sha = None;
         self.selected_commit_diff = None;
         self.selected_commit_diff_stats = None;
@@ -2436,6 +2441,7 @@ impl GitGraph {
             column_widths,
             column_visibility,
             selected_entry_idx: None,
+            selected_commits: Default::default(),
             selected_commit_sha: None,
             hovered_entry_idx: None,
             graph_canvas_bounds: Rc::new(Cell::new(None)),
@@ -2964,7 +2970,7 @@ impl GitGraph {
                     author_email = None;
                 }
 
-                let is_selected = self.selected_entry_idx == Some(idx);
+                let is_selected = self.is_row_selected(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
                 let column_label = |label: SharedString| {
                     Label::new(label)
@@ -3214,7 +3220,9 @@ impl GitGraph {
         }
 
         self.pending_select_sha = None;
+        self.selected_commits.clear();
         if self.selected_entry_idx == Some(idx) {
+            cx.notify();
             return;
         }
 
@@ -3713,6 +3721,9 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if ref_name.is_none() && self.deploy_several_menu(position, index, window, cx) {
+            return;
+        }
         let Some(commit) = self.graph_data.commits.get(index) else {
             return;
         };
@@ -5496,6 +5507,7 @@ impl GitGraph {
         let mut lines: BTreeMap<usize, Vec<_>> = BTreeMap::new();
 
         let hovered_entry_idx = self.hovered_entry_idx;
+        let selected_commits = self.selected_commits.clone();
         let selected_entry_idx = self.selected_entry_idx;
         let context_menu_target_index = self
             .context_menu
@@ -5526,7 +5538,8 @@ impl GitGraph {
                     for visible_row_idx in 0..rows.len() {
                         let absolute_row_idx = first_visible_row + visible_row_idx;
                         let is_hovered = hovered_entry_idx == Some(absolute_row_idx);
-                        let is_selected = selected_entry_idx == Some(absolute_row_idx);
+                        let is_selected = selected_entry_idx == Some(absolute_row_idx)
+                            || selected_commits.contains(&absolute_row_idx);
                         let is_context_menu_target =
                             context_menu_target_index == Some(absolute_row_idx);
 
@@ -5574,6 +5587,7 @@ impl GitGraph {
                         // Match the node halo to the row's effective background so
                         // the ring blends seamlessly on hovered/selected rows.
                         let node_background = if selected_entry_idx == Some(absolute_row_idx)
+                            || selected_commits.contains(&absolute_row_idx)
                             || context_menu_target_index == Some(absolute_row_idx)
                         {
                             background.blend(selected_bg)
@@ -5805,6 +5819,7 @@ impl GitGraph {
         // band painted behind the labels in the gutter lines up with the rest of
         // the row.
         let hovered_entry_idx = self.hovered_entry_idx;
+        let selected_commits = self.selected_commits.clone();
         let selected_entry_idx = self.selected_entry_idx;
         let context_menu_entry_idx = self
             .context_menu
@@ -5823,7 +5838,8 @@ impl GitGraph {
         // the labels render on top of them.
         let mut elements = Vec::with_capacity(viewport_range.len());
         for absolute_idx in viewport_range.clone() {
-            let is_selected = selected_entry_idx == Some(absolute_idx)
+            let is_selected = selected_commits.contains(&absolute_idx)
+                || selected_entry_idx == Some(absolute_idx)
                 || context_menu_entry_idx == Some(absolute_idx);
             let is_hovered = hovered_entry_idx == Some(absolute_idx);
             if !is_selected && !is_hovered {
@@ -5969,6 +5985,10 @@ impl GitGraph {
 
         if let Some(focus_handle) = focus_handle {
             focus_handle.focus(window, cx);
+        }
+
+        if self.add_to_selection(entry_idx, event.modifiers(), cx) {
+            return;
         }
 
         self.select_entry(entry_idx, scroll_strategy, cx);
@@ -6202,7 +6222,7 @@ impl GitGraph {
             .context_menu
             .as_ref()
             .is_some_and(|menu| menu.target_entry_index == Some(index));
-        if self.selected_entry_idx == Some(index) || is_context_menu_target {
+        if self.is_row_selected(index) || is_context_menu_target {
             Some(if is_focused {
                 colors.element_selected
             } else {

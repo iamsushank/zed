@@ -62,6 +62,7 @@ pub mod git_tool_window;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+mod rebase_dialog;
 pub(crate) mod remote_output;
 pub mod repository_selector;
 mod revision_browser;
