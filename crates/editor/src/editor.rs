@@ -38,6 +38,7 @@ mod indent_guides;
 mod inheritance_markers;
 mod inlays;
 mod inline_input;
+mod inspection_widget;
 pub mod items;
 mod jsx_tag_auto_close;
 mod linked_editing_ranges;
@@ -196,6 +197,7 @@ use hover_links::{HoverLink, HoveredLinkState, find_file};
 use hover_popover::{HoverState, hide_hover};
 use indent_guides::ActiveIndentGuidesState;
 use inlays::{InlaySplice, inlay_hints::InlayHintRefreshReason};
+use inspection_widget::ProblemCounter;
 use itertools::{Either, Itertools};
 use language::{
     AutoindentMode, BlockCommentConfig, BracketMatch, BracketPair, Buffer, BufferRow,
@@ -1223,6 +1225,7 @@ pub struct Editor {
     code_lens: Option<CodeLensState>,
     code_vision: CodeVisionState,
     spell_check: SpellCheck,
+    problem_counter: ProblemCounter,
     post_scroll_update: Task<()>,
     use_document_folding_ranges: bool,
     inlay_hints: Option<LspInlayHintData>,
@@ -2607,6 +2610,7 @@ impl Editor {
             code_lens: None,
             code_vision: CodeVisionState::default(),
             spell_check: SpellCheck::default(),
+            problem_counter: ProblemCounter::default(),
             use_document_folding_ranges: false,
             inlay_hints: None,
             next_color_inlay_id: 0,
@@ -2797,6 +2801,7 @@ impl Editor {
             if let Some(buffer) = multi_buffer.read(cx).as_singleton() {
                 editor.register_buffer(buffer.read(cx).remote_id(), cx);
             }
+            editor.refresh_problem_counts(cx);
             editor.report_editor_event(ReportEditorEvent::EditorOpened, None, cx);
         }
 
@@ -10287,6 +10292,7 @@ impl Editor {
                 self.active_indent_guides_state.dirty = true;
                 self.fit_gutter_line_number_width(false, cx);
                 self.refresh_active_diagnostics(cx);
+                self.refresh_problem_counts(cx);
                 self.refresh_code_actions_for_selection(window, cx);
                 self.refresh_single_line_folds(window, cx);
                 let snapshot = self.snapshot(window, cx);
@@ -10464,6 +10470,7 @@ impl Editor {
                     jsx_tag_auto_close::refresh_enabled_for_buffer(self, &buffer, cx);
                 }
 
+                self.refresh_problem_counts(cx);
                 cx.emit(EditorEvent::TitleChanged);
                 cx.emit(EditorEvent::FileHandleChanged);
             }
@@ -10476,6 +10483,7 @@ impl Editor {
             }
             multi_buffer::Event::DiagnosticsUpdated => {
                 self.update_diagnostics_state(window, cx);
+                self.refresh_problem_counts(cx);
             }
             _ => {}
         };

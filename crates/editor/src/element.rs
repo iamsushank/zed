@@ -32,6 +32,7 @@ use crate::{
         POPOVER_RIGHT_OFFSET,
     },
     inlay_hint_settings,
+    inspection_widget::layout_inspection_widget,
     scroll::{
         ActiveScrollbarState, ScrollOffset, ScrollPixelOffset, ScrollbarThumbState,
         scroll_amount::ScrollAmount,
@@ -10143,6 +10144,9 @@ impl Element for EditorElement {
                         )
                     });
 
+                    let inspection_widget =
+                        layout_inspection_widget(&self.editor, bounds, right_margin, window, cx);
+
                     let invisible_symbol_font_size = font_size / 2.;
                     let whitespace_map = &self
                         .editor
@@ -10293,6 +10297,7 @@ impl Element for EditorElement {
                         content_origin,
                         scrollbars_layout,
                         minimap,
+                        inspection_widget,
                         active_rows,
                         highlighted_rows,
                         highlighted_ranges,
@@ -10433,6 +10438,9 @@ impl Element for EditorElement {
                     self.paint_sticky_headers(layout, window, cx);
                     self.paint_minimap(layout, window, cx);
                     self.paint_scrollbars(layout, window, cx);
+                    if let Some(inspection_widget) = layout.inspection_widget.as_mut() {
+                        inspection_widget.paint(window, cx);
+                    }
                     self.paint_edit_prediction_popover(layout, window, cx);
                     self.paint_mouse_context_menu(layout, window, cx);
                 });
@@ -10502,6 +10510,7 @@ pub struct EditorLayout {
     content_origin: gpui::Point<Pixels>,
     scrollbars_layout: Option<EditorScrollbars>,
     minimap: Option<MinimapLayout>,
+    inspection_widget: Option<AnyElement>,
     mode: EditorMode,
     wrap_guides: SmallVec<[(Pixels, bool); 2]>,
     indent_guides: Option<Vec<IndentGuideLayout>>,
@@ -13065,6 +13074,9 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(*window, cx);
         let editor = window.root(cx).unwrap();
         cx.update(|window, cx| window.focus(&editor.read(cx).focus_handle(cx), cx));
+        // The element is drawn below without a view, which the hover styles of the inspection
+        // widget need.
+        editor.update(cx, |editor, cx| editor.disable_diagnostics(cx));
         editor.update(cx, |editor, cx| {
             editor
                 .blame()
