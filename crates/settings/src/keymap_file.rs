@@ -83,15 +83,23 @@ const REMOVED_ACTIONS: &[&str] = &[
     "feedback::RequestFeature",
     "git::ToggleFillCoAuthors",
     "livekit_client::Quit",
+    "onboarding::Finish",
+    "onboarding::OpenAccount",
+    "onboarding::ResetHints",
+    "onboarding::SignIn",
     "workspace::FollowNextCollaborator",
     "zed::GetMerch",
+    "zed::ImportCursorSettings",
+    "zed::ImportVsCodeSettings",
     "zed::OpenAccountSettings",
     "zed::OpenDocs",
+    "zed::OpenOnboarding",
     "zed::OpenStatusPage",
     "zed::OpenTelemetryLog",
     "zed::OpenZedRepo",
     "zed::OpenZedUrl",
     "zed::ShowUpdateNotification",
+    "zed::ToggleBaseKeymapSelector",
 ];
 
 // Note that the doc comments on these are shown by json-language-server when editing the keymap, so

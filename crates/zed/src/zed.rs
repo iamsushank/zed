@@ -62,7 +62,6 @@ use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use migrate::{MigrationBanner, MigrationEvent, MigrationNotification, MigrationType};
 use migrator::migrate_keymap;
 use notifications::NotificationsPanel;
-use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::{
@@ -110,6 +109,9 @@ use uuid::Uuid;
 use vim_mode_setting::VimModeSetting;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
 
+use db::kvp::KeyValueStore;
+use workspace::dock::DockPosition;
+use workspace::welcome::{ShowWelcome, WelcomePage};
 use workspace::{
     AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, OpenPathPromptMode, Panel, Toast,
     Workspace, WorkspaceSettings, create_and_open_local_file,
@@ -124,6 +126,8 @@ use zed_actions::{
 pub struct CrashHandler(pub Arc<crashes::Client>);
 
 impl gpui::Global for CrashHandler {}
+
+pub const FIRST_OPEN: &str = "first_open";
 
 actions!(
     zed,
@@ -954,6 +958,64 @@ fn format_installed_extensions_for_clipboard(cx: &mut App) -> String {
     )
 }
 
+pub fn init_welcome(cx: &mut App) {
+    cx.on_action(|_: &ShowWelcome, cx| {
+        with_active_or_new_workspace(cx, |workspace, window, cx| {
+            workspace
+                .with_local_workspace(window, cx, |workspace, window, cx| {
+                    let existing = workspace
+                        .active_pane()
+                        .read(cx)
+                        .items()
+                        .find_map(|item| item.downcast::<WelcomePage>());
+
+                    if let Some(existing) = existing {
+                        workspace.activate_item(&existing, true, true, window, cx);
+                    } else {
+                        let welcome_page = cx
+                            .new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx));
+                        workspace.add_item_to_active_pane(
+                            Box::new(welcome_page),
+                            None,
+                            true,
+                            window,
+                            cx,
+                        )
+                    }
+                })
+                .detach();
+        });
+    });
+
+    workspace::register_serializable_item::<WelcomePage>(cx);
+}
+
+pub fn show_welcome_on_first_open(
+    app_state: Arc<AppState>,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    open_new(
+        Default::default(),
+        app_state,
+        cx,
+        |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            let welcome_page =
+                cx.new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx));
+            workspace.add_item_to_center(Box::new(welcome_page.clone()), window, cx);
+            window.focus(&welcome_page.focus_handle(cx), cx);
+            cx.notify();
+
+            let store = KeyValueStore::global(cx);
+            db::write_and_log(cx, move || async move {
+                store
+                    .write_kvp(FIRST_OPEN.to_string(), "false".to_string())
+                    .await
+            });
+        },
+    )
+}
+
 fn register_actions(
     app_state: Arc<AppState>,
     workspace: &mut Workspace,
@@ -1528,8 +1590,6 @@ fn initialize_pane(
     let workspace_handle = cx.weak_entity();
     pane.update(cx, |pane, cx| {
         pane.toolbar().update(cx, |toolbar, cx| {
-            let multibuffer_hint = cx.new(|_| MultibufferHint::new());
-            toolbar.add_item(multibuffer_hint, window, cx);
             let solo_diff_style_toolbar = cx.new(SoloDiffStyleToolbar::new);
             toolbar.add_item(solo_diff_style_toolbar, window, cx);
             let file_diff_style_toolbar = cx.new(FileDiffStyleToolbar::new);
@@ -3033,6 +3093,25 @@ mod tests {
             .unwrap();
 
         futures::future::join_all(all_tasks).await;
+    }
+
+    #[gpui::test]
+    async fn test_first_open_shows_the_welcome_page(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| show_welcome_on_first_open(app_state, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(workspace.active_item_as::<WelcomePage>(cx).is_some());
+            })
+            .unwrap();
+        let first_open = cx.update(|cx| KeyValueStore::global(cx).read_kvp(FIRST_OPEN));
+        assert_eq!(first_open.unwrap().as_deref(), Some("false"));
     }
 
     #[gpui::test]
@@ -6035,7 +6114,7 @@ mod tests {
 
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             workspace::init(app_state.clone(), cx);
-            onboarding::init(cx);
+            init_welcome(cx);
             app_state
         })
     }
@@ -6562,7 +6641,6 @@ mod tests {
                 "new_process_modal",
                 "notebook",
                 "notifications",
-                "onboarding",
                 "outline",
                 "outline_panel",
                 "pane",
@@ -9007,7 +9085,7 @@ mod tests {
     async fn init_startup_test(cx: &mut TestAppContext) -> Arc<AppState> {
         let app_state = init_test(cx);
         cx.update(|cx| db::kvp::KeyValueStore::global(cx))
-            .write_kvp(onboarding::FIRST_OPEN.to_owned(), "false".to_owned())
+            .write_kvp(FIRST_OPEN.to_owned(), "false".to_owned())
             .await
             .unwrap();
         app_state

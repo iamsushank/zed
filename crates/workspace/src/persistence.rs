@@ -5895,6 +5895,42 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_saved_items_of_removed_kinds_are_skipped(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let saved = SerializedPane::new(
+            vec![
+                SerializedItem::new("OnboardingPage", 1, true, false),
+                SerializedItem::new("ChannelView", 2, false, false),
+            ],
+            true,
+            2,
+        );
+        let mut async_cx = cx.update(|window, cx| window.to_async(cx));
+        let items = saved
+            .deserialize_to(
+                &project,
+                &pane.downgrade(),
+                WorkspaceId(1),
+                workspace.downgrade(),
+                &mut async_cx,
+            )
+            .await
+            .unwrap();
+
+        assert!(items.iter().all(Option::is_none));
+        assert_eq!(pane.read_with(cx, |pane, _| pane.items_len()), 0);
+    }
+
+    #[gpui::test]
     async fn test_restoring_workspace_keeps_its_saved_breakpoints_until_they_are_loaded(
         cx: &mut gpui::TestAppContext,
     ) {

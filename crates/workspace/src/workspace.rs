@@ -12124,6 +12124,7 @@ mod tests {
         },
         persistence::model::DockData,
     };
+    use fs::Fs as _;
     use fs::{FakeFs, RemoveOptions};
     use gpui::{
         DismissEvent, Empty, EventEmitter, FocusHandle, Focusable, Modifiers, Render,

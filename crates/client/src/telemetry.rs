@@ -1,5 +1,4 @@
 use gpui::App;
-use regex::Regex;
 use release_channel::ReleaseChannel;
 use std::{env, sync::LazyLock};
 
@@ -88,6 +87,7 @@ pub fn os_version() -> String {
            "test binary".to_owned()
        }
        target_os = "macos" => {
+           use regex::Regex;
            static MACOS_VERSION_REGEX: LazyLock<Regex> = LazyLock::new(|| {
                Regex::new(r"(\s*\(Build [^)]*[0-9]\))").unwrap()
            });

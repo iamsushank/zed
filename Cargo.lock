@@ -11860,38 +11860,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "onboarding"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "client",
- "cloud_api_types",
- "collections",
- "component",
- "db",
- "documented",
- "fs",
- "fuzzy",
- "gpui",
- "menu",
- "notifications",
- "picker",
- "project",
- "schemars 1.0.4",
- "serde",
- "settings",
- "telemetry",
- "theme",
- "theme_settings",
- "ui",
- "util",
- "vim_mode_setting",
- "workspace",
- "zed_actions",
- "zlog",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22053,7 +22021,6 @@ dependencies = [
  "miniprofiler_ui",
  "nix",
  "notifications",
- "onboarding",
  "outline",
  "outline_panel",
  "parking_lot",

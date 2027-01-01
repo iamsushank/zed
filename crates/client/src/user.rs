@@ -684,7 +684,7 @@ mod tests {
     use super::*;
     use crate::test::make_get_authenticated_user_response;
     use clock::FakeSystemClock;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
     use http_client::FakeHttpClient;
     use settings::SettingsStore;
     use std::cell::Cell;
