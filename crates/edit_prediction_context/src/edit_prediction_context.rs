@@ -508,7 +508,6 @@ impl RelatedBuffer {
             path,
             excerpts: cached.excerpts.clone(),
             max_row: buffer.max_point().row,
-            in_open_source_repo: false,
         };
         return related_file;
     }

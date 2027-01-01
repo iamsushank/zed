@@ -7,7 +7,7 @@ use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{AgentProfileId, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT};
 use anyhow::Result;
-use client::{Client, RefreshLlmTokenListener, UserStore};
+use client::Client;
 use collections::IndexMap;
 use context_server::{ContextServer, ContextServerCommand, ContextServerId};
 use feature_flags::FeatureFlagAppExt as _;
@@ -4520,11 +4520,8 @@ async fn test_agent_connection(cx: &mut TestAppContext) {
         gpui_tokio::init(cx);
 
         let http_client = FakeHttpClient::with_404_response();
-        let clock = Arc::new(clock::FakeSystemClock::new());
-        let client = Client::new(clock, http_client, cx);
-        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
+        let client = Client::new(http_client, cx);
         language_model::init(cx);
-        RefreshLlmTokenListener::register(client.clone(), user_store, cx);
         language_models::init(client.clone(), cx);
     });
     let fake = cx.update(LanguageModelRegistry::test);
@@ -5307,9 +5304,7 @@ async fn setup(cx: &mut TestAppContext, model: TestModel) -> ThreadTest {
                 let http_client = ReqwestClient::user_agent("agent tests").unwrap();
                 cx.set_http_client(Arc::new(http_client));
                 let client = Client::production(cx);
-                let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
                 language_model::init(cx);
-                RefreshLlmTokenListener::register(client.clone(), user_store, cx);
                 language_models::init(client.clone(), cx);
                 Arc::new(FakeLanguageModelProvider::default())
             }

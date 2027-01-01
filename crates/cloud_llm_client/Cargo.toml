@@ -17,7 +17,6 @@ path = "src/cloud_llm_client.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 strum.workspace = true
 

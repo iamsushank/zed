@@ -6890,11 +6890,6 @@ mod tests {
             );
             image_viewer::init(cx);
             language_model::init(cx);
-            client::RefreshLlmTokenListener::register(
-                app_state.client.clone(),
-                app_state.user_store.clone(),
-                cx,
-            );
             language_models::init(app_state.client.clone(), cx);
             project::AgentRegistryStore::init_global(
                 cx,

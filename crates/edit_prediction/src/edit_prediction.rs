@@ -424,7 +424,6 @@ impl LastEvent {
                     diff,
                     old_range,
                     new_range: new_range.clone(),
-                    in_open_source_repo: false,
                     predicted: self.predicted,
                 }),
                 old_snapshot: self.old_snapshot.clone(),
@@ -1639,19 +1638,13 @@ fn merge_trailing_events_if_needed(
         &merged_edit_range,
     ) {
         let merged_event = match oldest_event.event.as_ref() {
-            zeta_prompt::Event::BufferChange {
-                old_path,
-                path,
-                in_open_source_repo,
-                ..
-            } => StoredEvent {
+            zeta_prompt::Event::BufferChange { old_path, path, .. } => StoredEvent {
                 event: Arc::new(zeta_prompt::Event::BufferChange {
                     old_path: old_path.clone(),
                     path: path.clone(),
                     diff,
                     old_range,
                     new_range: new_range.clone(),
-                    in_open_source_repo: *in_open_source_repo,
                     predicted: events.range(merge_start..).all(|event| {
                         matches!(
                             event.event.as_ref(),

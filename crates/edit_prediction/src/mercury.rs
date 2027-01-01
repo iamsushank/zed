@@ -117,9 +117,6 @@ impl Mercury {
                 excerpt_ranges,
                 syntax_ranges: Some(syntax_ranges),
                 active_buffer_diagnostics: vec![],
-                in_open_source_repo: false,
-                can_collect_data: false,
-                repo_url: None,
             };
 
             let prompt = build_prompt(&inputs);
