@@ -1,24 +1,7 @@
-use std::cmp::Ordering;
-
 use gpui::{AnyElement, IntoElement, Stateful};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
-
-/// The position of a [`Tab`] within a list of tabs.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum TabPosition {
-    /// The tab is first in the list.
-    First,
-
-    /// The tab is in the middle of the list (i.e., it is not the first or last tab).
-    ///
-    /// The [`Ordering`] is where this tab is positioned with respect to the selected tab.
-    Middle(Ordering),
-
-    /// The tab is last in the list.
-    Last,
-}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TabCloseSide {
@@ -51,11 +34,6 @@ impl Tab {
             end_slot: None,
             children: SmallVec::new(),
         }
-    }
-
-    /// Tabs look the same wherever they are in the list, so the position does not change them.
-    pub fn position(self, _position: TabPosition) -> Self {
-        self
     }
 
     /// Whether the part of the window holding this tab has the focus. Only then is the
@@ -192,7 +170,7 @@ impl Component for Tab {
 
     fn description() -> &'static str {
         "A tab component that can be used in a tabbed interface, \
-        supporting different positions and states."
+        supporting different states."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
@@ -210,27 +188,6 @@ impl Component for Tab {
                         Tab::new("selected")
                             .toggle_state(true)
                             .child("Selected Tab")
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "First",
-                        Tab::new("first")
-                            .position(TabPosition::First)
-                            .child("First Tab")
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Middle",
-                        Tab::new("middle")
-                            .position(TabPosition::Middle(Ordering::Equal))
-                            .child("Middle Tab")
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Last",
-                        Tab::new("last")
-                            .position(TabPosition::Last)
-                            .child("Last Tab")
                             .into_any_element(),
                     ),
                 ],
