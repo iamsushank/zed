@@ -9,14 +9,18 @@ use crate::{
 };
 use ::git::rebase::RebaseAction;
 use collections::HashSet;
-use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
+use gpui::{ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use merge_editor::ConflictsDialog;
 
 #[gpui::test]
 async fn a_patch_of_a_commit_is_copied(cx: &mut TestAppContext) {
     let (log, mut cx) = Log::open(three_files, cx).await;
     let cx = &mut cx;
-    for (reverse, mode) in [(false, "new file mode"), (true, "deleted file mode")] {
+    // A reversed patch names the new side first.
+    for (reverse, header, mode) in [
+        (false, "diff --git a/two b/two", "new file mode"),
+        (true, "diff --git b/two a/two", "deleted file mode"),
+    ] {
         cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
         log.choose(log.id("HEAD~1"), "Create Patch…", cx);
         let dialog = log.fixture.modal::<CreatePatchDialog>(cx).await;
@@ -30,7 +34,7 @@ async fn a_patch_of_a_commit_is_copied(cx: &mut TestAppContext) {
         wait_until("the patch", cx, |cx| {
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
-                .is_some_and(|text| text.contains("diff --git a/two b/two") && text.contains(mode))
+                .is_some_and(|text| text.contains(header) && text.contains(mode))
         })
         .await;
     }
@@ -57,6 +61,9 @@ async fn old_files_are_shown(cx: &mut TestAppContext) {
         browser.read_with(cx, |browser, _| browser.names() == ["folder"])
     })
     .await;
+    cx.update(|window, cx| {
+        assert!(browser.read(cx).search.focus_handle(cx).is_focused(window));
+    });
     browser.update_in(cx, |browser, window, cx| {
         browser.search.update(cx, |search, cx| {
             search.set_text("fil", window, cx);
@@ -286,14 +293,15 @@ async fn a_plan_is_made_and_carried_out(cx: &mut TestAppContext) {
     plan_action(&dialog, "three", RebaseAction::Drop, cx);
     plan_action(&dialog, "two", RebaseAction::Reword, cx);
     dialog.read_with(cx, |dialog, _| assert_eq!(dialog.rows().len(), 3));
-    cx.simulate_input("new ");
+    // The cursor is at the end of the message.
+    cx.simulate_input(" new");
     cx.run_until_parked();
     click("dialog-button-cancel", cx);
     log.answer("Discard changes and cancel rebase?", "Continue Editing", cx)
         .await;
     click("dialog-button-start-rebase", cx);
     log.fixture.wait_for_message("Rebase finished", cx).await;
-    assert_eq!(log.subjects(), "four new two one");
+    assert_eq!(log.subjects(), "four two new one");
     assert_eq!(log.fixture.read("one"), "changed\n");
 }
 

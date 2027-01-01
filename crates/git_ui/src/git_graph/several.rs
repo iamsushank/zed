@@ -2,6 +2,7 @@
 
 use super::GitGraph;
 use crate::commit_context_menu::{SelectedCommit, commits_context_menu};
+#[cfg(test)]
 use git::Oid;
 use gpui::{Context, Modifiers, Pixels, Point, ScrollStrategy, Window};
 
