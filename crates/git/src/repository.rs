@@ -1279,6 +1279,16 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    /// Cherry-picks or reverts several commits, in the given order.
+    fn apply_commits(
+        &self,
+        _operation: CommitOperation,
+        _commits: Vec<String>,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
     fn rebase_range(&self, _commits: Vec<String>) -> BoxFuture<'_, Result<RebaseRange>> {
         async { bail!("This is not supported by this repository") }.boxed()
@@ -1677,6 +1687,25 @@ impl GitRepository for RealGitRepository {
                     ensure_revision_is_not_an_option(commit)?;
                 }
                 operation::commits_patch(&git_binary?, &commits, reverse).await
+            })
+            .boxed()
+    }
+
+    fn apply_commits(
+        &self,
+        operation: CommitOperation,
+        commits: Vec<String>,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                for commit in &commits {
+                    ensure_revision_is_not_an_option(commit)?;
+                }
+                let git_binary = git_binary?.envs(operation::environment(&env));
+                operation::apply_commits(&git_binary, &git_dir, operation, &commits).await
             })
             .boxed()
     }

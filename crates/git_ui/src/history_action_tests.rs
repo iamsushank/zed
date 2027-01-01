@@ -1,7 +1,7 @@
 //! Patches, old files and rewrites of several commits with real files and the real Git.
 
 use crate::{
-    branch_operations::CreatePatchDialog,
+    branch_operations::{CreatePatchDialog, MessageDialog},
     commit_operation_tests::{Log, commit, three_files},
     revision_browser::RevisionBrowser,
     shelf_tests::{click, git, wait_until},
@@ -124,4 +124,116 @@ async fn staged_changes_are_squashed_into_an_older_commit(cx: &mut TestAppContex
     join_staged_changes(&log, "Squash Into…", "squash! two", cx).await;
     let message = git(log.root(), &["log", "-1", "--format=%B", "HEAD~1"]);
     assert!(message.starts_with("two"), "{message}");
+}
+
+/// Selects the commit with the first revision, adds the others and chooses `entry` in the menu.
+fn choose_for_several(
+    log: &Log,
+    revisions: &[&str],
+    entry: &'static str,
+    cx: &mut VisualTestContext,
+) {
+    let mut shift = gpui::Modifiers::none();
+    for (index, revision) in revisions.iter().enumerate() {
+        let commit = log.id(revision);
+        log.graph.update_in(cx, |graph, window, cx| {
+            graph.click_commit(commit, shift, window, cx);
+        });
+        if index == 0 {
+            shift = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        }
+    }
+    cx.run_until_parked();
+    log.choose(log.id(revisions[0]), entry, cx);
+}
+
+fn four_files(root: &std::path::Path) {
+    three_files(root);
+    commit(root, "four", "four\n", "four");
+}
+
+#[gpui::test]
+async fn several_commits_are_selected_with_the_mouse(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(four_files, cx).await;
+    let cx = &mut cx;
+    let ids = ["HEAD", "HEAD~1", "HEAD~2", "HEAD~3"].map(|revision| log.id(revision));
+    let click_commit = |index: usize, modifiers, cx: &mut VisualTestContext| {
+        log.graph.update_in(cx, |graph, window, cx| {
+            graph.click_commit(ids[index], modifiers, window, cx);
+            graph.selected_commit_ids()
+        })
+    };
+    let plain = gpui::Modifiers::none();
+    let shift = gpui::Modifiers::shift();
+    let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+    assert_eq!(click_commit(1, plain, cx), [ids[1]]);
+    assert_eq!(click_commit(3, shift, cx), [ids[1], ids[2], ids[3]]);
+    assert_eq!(click_commit(2, secondary, cx), [ids[1], ids[3]]);
+    assert_eq!(click_commit(1, secondary, cx), [ids[3]]);
+    assert_eq!(click_commit(0, secondary, cx), [ids[0], ids[3]]);
+    assert_eq!(click_commit(2, plain, cx), [ids[2]]);
+
+    click_commit(0, shift, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    log.choose(ids[1], "Copy Revision Number", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(format!("{} {} {}", ids[0], ids[1], ids[2]))
+    );
+    log.choose(ids[1], "Copy Commit Message", cx);
+    wait_until("the messages", cx, |cx| {
+        cx.read_from_clipboard().and_then(|item| item.text()) == Some("four\n\nthree\n\ntwo".into())
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn several_commits_are_dropped(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(four_files, cx).await;
+    let cx = &mut cx;
+    log.fixture.write("one", "changed\n");
+    choose_for_several(&log, &["HEAD~2", "HEAD"], "Drop Commits", cx);
+    log.answer("Their changes are removed.", "Cancel", cx).await;
+    assert_eq!(log.subjects(), "four three two one");
+    choose_for_several(&log, &["HEAD~2", "HEAD"], "Drop Commits", cx);
+    log.answer("Their changes are removed.", "Drop", cx).await;
+    log.fixture.wait_for_message("Dropped 2 commits", cx).await;
+    assert_eq!(log.subjects(), "three one");
+    assert_eq!(log.fixture.read("one"), "changed\n");
+}
+
+#[gpui::test]
+async fn several_commits_are_squashed(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(four_files, cx).await;
+    let cx = &mut cx;
+    choose_for_several(&log, &["HEAD~2", "HEAD"], "Squash Commits…", cx);
+    let dialog = log.fixture.modal::<MessageDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.message_editor.update(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), "two\n\n\nfour");
+            editor.set_text("both", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    click("dialog-button-edit-message", cx);
+    log.fixture.wait_for_message("Squashed 2 commits", cx).await;
+    assert_eq!(log.subjects(), "three both one");
+}
+
+#[gpui::test]
+async fn several_commits_are_reverted_and_picked(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(four_files, cx).await;
+    let cx = &mut cx;
+    choose_for_several(&log, &["HEAD", "HEAD~1"], "Revert Commit", cx);
+    log.fixture.wait_for_message("Reverted 2 commits", cx).await;
+    assert_eq!(
+        log.subjects(),
+        "Revert \"three\" Revert \"four\" four three two one"
+    );
+    log.settle(cx).await;
+    choose_for_several(&log, &["HEAD~2", "HEAD~3"], "Cherry-Pick", cx);
+    log.fixture
+        .wait_for_message("Cherry-picked 2 commits", cx)
+        .await;
+    assert!(log.subjects().starts_with("four three Revert"));
 }

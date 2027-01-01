@@ -304,6 +304,39 @@ pub(crate) async fn run_commit_operation(
     }
 }
 
+/// Picks or reverts several commits in the given order, with one command of Git, so that it
+/// goes on with the remaining ones after a conflict.
+pub(crate) async fn apply_commits(
+    git: &GitBinary,
+    git_dir: &Path,
+    operation: CommitOperation,
+    commits: &[String],
+) -> Result<OperationOutcome> {
+    if let Some(current) = operation_in_progress(git, git_dir).await {
+        bail!(Refusal(format!(
+            "Finish or abort the current git {} first",
+            current.kind.command()
+        )));
+    }
+    let (kind, mut arguments) = match operation {
+        CommitOperation::CherryPick => (OperationKind::CherryPick, vec!["cherry-pick"]),
+        CommitOperation::Revert => (OperationKind::Revert, vec!["revert", "--no-edit"]),
+        CommitOperation::Undo | CommitOperation::Drop => {
+            bail!("only cherry-pick and revert take several commits")
+        }
+    };
+    arguments.extend(commits.iter().map(String::as_str));
+    let mut result = git.run(&arguments).await;
+    let mut skipped = 0;
+    while result.is_err() && is_stopped_at_empty_commit(git, git_dir, kind).await? {
+        skipped += 1;
+        result = git
+            .run(&[kind.command(), OperationControl::Skip.flag()])
+            .await;
+    }
+    outcome(git, git_dir, kind, result, skipped).await
+}
+
 async fn apply_commit(
     git: &GitBinary,
     git_dir: &Path,

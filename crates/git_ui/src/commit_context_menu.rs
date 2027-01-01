@@ -162,6 +162,95 @@ fn is_local_project(workspace: &WeakEntity<Workspace>, cx: &App) -> bool {
         .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local())
 }
 
+pub(crate) struct SelectedCommit {
+    pub(crate) sha: Oid,
+    pub(crate) is_merge: bool,
+}
+
+/// The menu for several commits, newest first. What works on one commit only is disabled, and
+/// what edits one commit is left out.
+pub(crate) fn commits_context_menu(
+    commits: Vec<SelectedCommit>,
+    focus_handle: FocusHandle,
+    repository: Option<WeakEntity<Repository>>,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let is_local = is_local_project(&workspace, cx);
+    let operations = repository
+        .as_ref()
+        .and_then(WeakEntity::upgrade)
+        .map(|repository| BranchOperations {
+            workspace,
+            repository,
+        });
+    let has_merge = commits.iter().any(|commit| commit.is_merge);
+    let shas = commits.iter().map(|commit| commit.sha).collect::<Vec<_>>();
+
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let revisions = shas
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let menu = menu.context(focus_handle).entry(
+            "Copy Revision Number",
+            Some(CopyCommitSha.boxed_clone()),
+            move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(revisions.clone())),
+        );
+        let Some(operations) = operations.clone() else {
+            return menu;
+        };
+        let entry =
+            |label: &'static str, run: fn(&BranchOperations, Vec<Oid>, &mut Window, &mut App)| {
+                let shas = shas.clone();
+                operation_entry(label, &operations, move |operations, window, cx| {
+                    run(operations, shas.clone(), window, cx)
+                })
+            };
+        let unavailable = |label: &'static str| ContextMenuEntry::new(label).disabled(true);
+        menu.item(entry(
+            "Copy Commit Message",
+            BranchOperations::copy_messages,
+        ))
+        .when(is_local, |menu| {
+            menu.item(entry(
+                "Create Patch…",
+                BranchOperations::show_create_patch_dialog,
+            ))
+            .item(
+                entry("Cherry-Pick", |operations, commits, window, cx| {
+                    operations.apply_several(CommitOperation::CherryPick, commits, window, cx)
+                })
+                .icon(IconName::GitCherryPick)
+                .disabled(has_merge),
+            )
+            .separator()
+            .item(unavailable("Show Repository at Revision"))
+            .item(unavailable("Compare with Local"))
+            .separator()
+            .item(unavailable("Reset Current Branch to Here…"))
+            .item(
+                entry("Revert Commit", |operations, commits, window, cx| {
+                    operations.apply_several(CommitOperation::Revert, commits, window, cx)
+                })
+                .disabled(has_merge),
+            )
+            .separator()
+            .item(entry("Drop Commits", BranchOperations::drop_commits))
+            .item(entry(
+                "Squash Commits…",
+                BranchOperations::show_squash_dialog,
+            ))
+            .item(unavailable("Push All up to Here…"))
+        })
+        .separator()
+        .item(unavailable("New Branch…"))
+        .item(unavailable("New Tag…"))
+    })
+}
+
 pub(crate) fn commit_context_menu(
     commit: CommitContextMenuData,
     source: CommitContextMenuSource,
