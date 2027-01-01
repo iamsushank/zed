@@ -1,7 +1,5 @@
 mod application_menu;
 mod main_toolbar;
-mod onboarding_banner;
-mod update_version;
 
 use crate::application_menu::{ApplicationMenu, show_menus};
 use agent_settings::{AgentSettings, WindowLayout};
@@ -29,7 +27,6 @@ use gpui::{
     MouseButton, ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, actions,
     div,
 };
-use onboarding_banner::OnboardingBanner;
 use project::{
     Project, git_store::GitStoreEvent, project_settings::ProjectSettings,
     trusted_worktrees::TrustedWorktrees,
@@ -44,7 +41,6 @@ use ui::{
     ButtonLike, ContextMenu, IconWithIndicator, Indicator, PopoverMenu, TintColor, Tooltip,
     prelude::*,
 };
-use update_version::UpdateVersion;
 use util::ResultExt;
 use workspace::{AccessibleMode, MultiWorkspace, ToggleWorktreeSecurity, Workspace};
 
@@ -54,19 +50,10 @@ pub use main_toolbar::{
     ListedRunConfiguration, debug_labeled_configuration, list_run_configurations,
     run_labeled_configuration, stop_labeled_configuration,
 };
-pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
 const MAX_BRANCH_NAME_LENGTH: usize = 40;
 const MAX_SHORT_SHA_LENGTH: usize = 8;
-
-actions!(
-    collab,
-    [
-        /// A debug action to simulate an update being available to test the update banner UI.
-        SimulateUpdateAvailable
-    ]
-);
 
 actions!(
     workspace,
@@ -115,17 +102,6 @@ pub fn init(cx: &mut App) {
 
         workspace.register_action(|_workspace, _: &UseAgenticLayout, _window, cx| {
             set_window_layout(WindowLayout::Agent(None), cx);
-        });
-
-        workspace.register_action(|workspace, _: &SimulateUpdateAvailable, _window, cx| {
-            if let Some(titlebar) = workspace
-                .titlebar_item()
-                .and_then(|item| item.downcast::<TitleBar>().ok())
-            {
-                titlebar.update(cx, |titlebar, cx| {
-                    titlebar.toggle_update_simulation(cx);
-                });
-            }
         });
 
         workspace.register_action(|workspace, _: &RunSelectedConfiguration, window, cx| {
@@ -257,8 +233,6 @@ pub struct TitleBar {
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     application_menu: Option<Entity<ApplicationMenu>>,
     _subscriptions: Vec<Subscription>,
-    banner: Option<Entity<OnboardingBanner>>,
-    update_version: Entity<UpdateVersion>,
     run_configurations: Vec<SharedString>,
     run_configuration_display_labels: collections::HashMap<SharedString, SharedString>,
     run_configuration_types:
@@ -425,12 +399,6 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-        if title_bar_settings.show_onboarding_banner {
-            if let Some(banner) = &self.banner {
-                children.push(banner.clone().into_any_element())
-            }
-        }
-
         children.push(
             h_flex()
                 .pr_1()
@@ -439,7 +407,6 @@ impl Render for TitleBar {
                 .when(title_bar_settings.main_toolbar, |this| {
                     this.child(self.render_main_toolbar(cx))
                 })
-                .child(self.update_version.clone())
                 .into_any_element(),
         );
 
@@ -581,7 +548,6 @@ impl TitleBar {
             }));
         }
 
-        let update_version = cx.new(|cx| UpdateVersion::new(cx));
         let platform_titlebar = cx.new(|cx| {
             let mut titlebar = PlatformTitleBar::new(id, cx).without_system_window_tabs();
             if let Some(mw) = multi_workspace.clone() {
@@ -590,8 +556,6 @@ impl TitleBar {
             titlebar
         });
 
-        let banner = None;
-
         let mut this = Self {
             platform_titlebar,
             application_menu,
@@ -599,8 +563,6 @@ impl TitleBar {
             multi_workspace,
             project,
             _subscriptions: subscriptions,
-            banner,
-            update_version,
             run_configurations: Vec::new(),
             run_configuration_display_labels: collections::HashMap::default(),
             run_configuration_types: collections::HashMap::default(),
@@ -622,12 +584,6 @@ impl TitleBar {
 
     fn worktree_count(&self, cx: &App) -> usize {
         self.project.read(cx).visible_worktrees(cx).count()
-    }
-
-    fn toggle_update_simulation(&mut self, cx: &mut Context<Self>) {
-        self.update_version
-            .update(cx, |banner, cx| banner.update_simulation(cx));
-        cx.notify();
     }
 
     /// Returns the worktree to display in the title bar.

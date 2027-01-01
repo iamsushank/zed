@@ -8,7 +8,6 @@ const MAIN_TOOLBAR_HEIGHT: f32 = 40.;
 pub struct TitleBarSettings {
     pub show: TitleBarVisibility,
     pub show_branch_status_icon: bool,
-    pub show_onboarding_banner: bool,
     pub show_branch_name: bool,
     pub main_toolbar: bool,
     pub show_worktree_name: bool,
@@ -45,7 +44,6 @@ impl Settings for TitleBarSettings {
         TitleBarSettings {
             show: content.show.unwrap(),
             show_branch_status_icon: content.show_branch_status_icon.unwrap(),
-            show_onboarding_banner: content.show_onboarding_banner.unwrap(),
             show_branch_name: content.show_branch_name.unwrap(),
             main_toolbar: content.main_toolbar.unwrap(),
             show_worktree_name: content.show_worktree_name.unwrap(),

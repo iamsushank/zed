@@ -47,6 +47,10 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
 // Key maps written for earlier versions may still bind these. Their bindings are skipped
 // without an error.
 const REMOVED_ACTIONS: &[&str] = &[
+    "auto_update::Check",
+    "auto_update::DismissMessage",
+    "auto_update::ViewReleaseNotes",
+    "auto_update::ViewReleaseNotesLocally",
     "channel_modal::ToggleMode",
     "client::Reconnect",
     "client::SignIn",
@@ -61,6 +65,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "collab::ScreenShare",
     "collab::ShareProject",
     "collab::ShowCallStats",
+    "collab::SimulateUpdateAvailable",
     "collab_panel::CollapseSelectedChannel",
     "collab_panel::ExpandSelectedChannel",
     "collab_panel::InsertSpace",
@@ -78,6 +83,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "workspace::FollowNextCollaborator",
     "zed::OpenTelemetryLog",
     "zed::OpenZedUrl",
+    "zed::ShowUpdateNotification",
 ];
 
 // Note that the doc comments on these are shown by json-language-server when editing the keymap, so
