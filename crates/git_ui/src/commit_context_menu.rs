@@ -498,6 +498,15 @@ pub(crate) fn commit_context_menu(
                         ))
                     })
                     .item(run("Drop Commit", CommitOperation::Drop).disabled(is_merge))
+                    .when(is_local, |menu| {
+                        menu.item(operation_entry(
+                            "Interactively Rebase from Here…",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.show_rebase_dialog(sha, window, cx)
+                            },
+                        ))
+                    })
                     .item(operation_entry(
                         "Push All up to Here…",
                         &operations,

@@ -2,11 +2,15 @@
 
 use crate::{
     branch_operations::{CreatePatchDialog, MessageDialog},
-    commit_operation_tests::{Log, commit, three_files},
+    commit_operation_tests::{Log, commit, push, three_files},
+    rebase_dialog::RebasePlanDialog,
     revision_browser::RevisionBrowser,
     shelf_tests::{click, git, wait_until},
 };
-use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
+use ::git::rebase::RebaseAction;
+use collections::HashSet;
+use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
+use merge_editor::ConflictsDialog;
 
 #[gpui::test]
 async fn a_patch_of_a_commit_is_copied(cx: &mut TestAppContext) {
@@ -236,4 +240,105 @@ async fn several_commits_are_reverted_and_picked(cx: &mut TestAppContext) {
         .wait_for_message("Cherry-picked 2 commits", cx)
         .await;
     assert!(log.subjects().starts_with("four three Revert"));
+}
+
+/// Opens the plan of a rebase from `revision`.
+async fn plan_from(
+    log: &Log,
+    revision: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<RebasePlanDialog> {
+    log.choose(log.id(revision), "Interactively Rebase from Here…", cx);
+    log.fixture.modal::<RebasePlanDialog>(cx).await
+}
+
+/// Gives the commit with the subject `subject` an action in the plan.
+fn plan_action(
+    dialog: &Entity<RebasePlanDialog>,
+    subject: &str,
+    action: RebaseAction,
+    cx: &mut VisualTestContext,
+) {
+    dialog.update_in(cx, |dialog, window, cx| {
+        let commit = dialog
+            .rows()
+            .iter()
+            .find(|row| row.commit.subject() == subject)
+            .map(|row| row.commit.sha.clone())
+            .unwrap();
+        dialog.apply_action(HashSet::from_iter([commit]), action, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_plan_is_made_and_carried_out(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(four_files, cx).await;
+    let cx = &mut cx;
+    log.fixture.write("one", "changed\n");
+    let head = log.id("HEAD");
+    let dialog = plan_from(&log, "HEAD~2", cx).await;
+    // A plan that changes nothing cannot be started.
+    click("dialog-button-start-rebase", cx);
+    cx.run_until_parked();
+    assert_eq!(log.id("HEAD"), head);
+
+    plan_action(&dialog, "three", RebaseAction::Drop, cx);
+    plan_action(&dialog, "two", RebaseAction::Reword, cx);
+    dialog.read_with(cx, |dialog, _| assert_eq!(dialog.rows().len(), 3));
+    cx.simulate_input("new ");
+    cx.run_until_parked();
+    click("dialog-button-cancel", cx);
+    log.answer("Discard changes and cancel rebase?", "Continue Editing", cx)
+        .await;
+    click("dialog-button-start-rebase", cx);
+    log.fixture.wait_for_message("Rebase finished", cx).await;
+    assert_eq!(log.subjects(), "four new two one");
+    assert_eq!(log.fixture.read("one"), "changed\n");
+}
+
+#[gpui::test]
+async fn a_plan_with_a_conflict_stops_and_can_be_aborted(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(
+        |root| {
+            for content in ["one\n", "two\n", "three\n"] {
+                commit(root, "file", content, content.trim());
+            }
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let head = log.id("HEAD");
+    let dialog = plan_from(&log, "HEAD~1", cx).await;
+    plan_action(&dialog, "two", RebaseAction::Drop, cx);
+    click("dialog-button-start-rebase", cx);
+    log.fixture.modal::<ConflictsDialog>(cx).await;
+    git(log.root(), &["rebase", "--abort"]);
+    assert_eq!(log.id("HEAD"), head);
+}
+
+#[gpui::test]
+async fn pushed_history_is_guarded(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(
+        |root| {
+            three_files(root);
+            push(root, "main~1:refs/heads/main");
+            git(root, &["push", "-q", "origin", "main:refs/heads/work"]);
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    log.choose(log.id("HEAD~1"), "Interactively Rebase from Here…", cx);
+    log.fixture
+        .wait_for_message(
+            "The commit has already been pushed to protected branch 'origin/main'.",
+            cx,
+        )
+        .await;
+    log.choose(log.id("HEAD"), "Interactively Rebase from Here…", cx);
+    log.answer("The commit is already pushed to origin/work.", "Cancel", cx)
+        .await;
+    assert_eq!(log.subjects(), "three two one");
 }

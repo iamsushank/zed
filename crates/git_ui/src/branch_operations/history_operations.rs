@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     git_panel::{FixupTarget, GitPanel},
+    rebase_dialog::RebasePlanDialog,
     revision_browser::RevisionBrowser,
     shelf_ui::{confirm_button, copy_patch, dialog_frame, resolve_conflicts, save_patch},
 };
@@ -63,6 +64,47 @@ impl BranchOperations {
             })
             .await??;
         self.show_outcome(outcome, done, cx)
+    }
+
+    /// Interactively Rebase from Here…
+    pub fn show_rebase_dialog(&self, commit: Oid, window: &mut Window, cx: &mut App) {
+        self.run(
+            "rebase --interactive",
+            async move |this, cx| {
+                let Some(range) = this
+                    .rewrite_range(vec![commit], "Rebase", "Continue", "Rebasing", None, cx)
+                    .await?
+                else {
+                    return Ok(());
+                };
+                let operations = this.clone();
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        RebasePlanDialog::new(operations, range, window, cx)
+                    });
+                })
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn start_rebase(
+        &self,
+        range: RebaseRange,
+        steps: Vec<RebaseStep>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.run(
+            "rebase --interactive",
+            async move |this, cx| {
+                this.rebase(range, steps, "Rebase finished".into(), cx)
+                    .await
+            },
+            window,
+            cx,
+        );
     }
 
     pub fn copy_messages(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
