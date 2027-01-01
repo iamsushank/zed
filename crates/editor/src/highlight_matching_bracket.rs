@@ -1,5 +1,5 @@
 use crate::{Editor, HighlightKey, RangeToAnchorExt, display_map::DisplaySnapshot};
-use gpui::{AppContext, Context, HighlightStyle};
+use gpui::{AppContext, Context, FontWeight, HighlightStyle};
 use language::CursorShape;
 use multi_buffer::MultiBufferOffset;
 use theme::ActiveTheme;
@@ -62,6 +62,8 @@ impl Editor {
                     this.update(cx, |editor, cx| {
                         editor.clear_highlights(HighlightKey::MatchingBracket, cx);
                         if let Some(new_ranges) = new_ranges {
+                            let font_weight =
+                                (!cx.theme().appearance().is_light()).then_some(FontWeight::BOLD);
                             editor.highlight_text(
                                 HighlightKey::MatchingBracket,
                                 new_ranges,
@@ -71,6 +73,7 @@ impl Editor {
                                             .colors()
                                             .editor_document_highlight_bracket_background,
                                     ),
+                                    font_weight,
                                     ..Default::default()
                                 },
                                 cx,
@@ -182,6 +185,14 @@ mod tests {
             «}»
         "#},
         );
+
+        // The test theme is dark, where matched brackets are bold.
+        cx.update_editor(|editor, _, cx| {
+            let weights = editor
+                .text_highlights(HighlightKey::MatchingBracket, cx)
+                .map(|(style, _)| style.font_weight);
+            assert_eq!(weights, Some(Some(FontWeight::BOLD)));
+        });
 
         // positioning outside of brackets removes highlight
         cx.set_state(indoc! {r#"
