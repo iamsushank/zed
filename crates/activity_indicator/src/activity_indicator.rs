@@ -670,15 +670,15 @@ impl ActivityIndicator {
         {
             let (message, icon) = match operation {
                 ExtensionOperation::Install => (
-                    format!("Installing {extension_id} extension…"),
+                    format!("Installing {extension_id} plugin…"),
                     ActivityIcon::LoadingSpinner,
                 ),
                 ExtensionOperation::Upgrade => (
-                    format!("Updating {extension_id} extension…"),
+                    format!("Updating {extension_id} plugin…"),
                     ActivityIcon::Icon(IconName::Download),
                 ),
                 ExtensionOperation::Remove => (
-                    format!("Removing {extension_id} extension…"),
+                    format!("Removing {extension_id} plugin…"),
                     ActivityIcon::LoadingSpinner,
                 ),
             };

@@ -5,7 +5,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use project::{Project, ProjectItem as _};
-use ui::{ButtonLike, KeyBinding, prelude::*};
+use ui::{KeyBinding, prelude::*};
 use util::ResultExt as _;
 use workspace::item::ItemEvent;
 use workspace::{Workspace, item::Item};
@@ -238,27 +238,14 @@ impl Render for ReplSessionsPage {
             )
         });
 
-        // When there are no kernel specifications, show a link to the Zed docs explaining how to
-        // install kernels. It can be assumed they don't have a running kernel if we have no
+        // It can be assumed they don't have a running kernel if we have no
         // specifications.
         if kernel_specifications.is_empty() {
             let instructions = "To start interactively running code in your editor, you need to install and configure Jupyter kernels.";
 
             return ReplSessionsContainer::new("No Jupyter Kernels Available")
                 .child(Label::new(instructions))
-                .child(
-                    h_flex().w_full().p_4().justify_center().gap_2().child(
-                        ButtonLike::new("install-kernels")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Medium)
-                            .child(Label::new("Install Kernels"))
-                            .on_click(move |_, _, cx| {
-                                cx.open_url(
-                                    "https://zed.dev/docs/repl#language-specific-instructions",
-                                )
-                            }),
-                    ),
-                );
+                .child(h_flex().w_full().p_4().justify_center().gap_2());
         }
 
         // When there are no sessions, show the command to run code in an editor

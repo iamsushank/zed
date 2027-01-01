@@ -780,7 +780,7 @@ impl ManagedNodeRuntime {
                         Ok(true)
                     } else {
                         log::warn!(
-                            "Zed managed Node.js binary at {} failed check with output: {:?}",
+                            "One IDE managed Node.js binary at {} failed check with output: {:?}",
                             node_binary.display(),
                             output
                         );
@@ -789,7 +789,7 @@ impl ManagedNodeRuntime {
                 }
                 Err(err) => {
                     log::warn!(
-                        "Zed managed Node.js binary at {} failed check. Error: {}",
+                        "One IDE managed Node.js binary at {} failed check. Error: {}",
                         node_binary.display(),
                         err
                     );

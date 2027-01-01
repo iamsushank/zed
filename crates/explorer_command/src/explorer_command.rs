@@ -42,7 +42,7 @@ impl IExplorerCommand_Impl for ExplorerCommand_Impl {
         let title = windows_registry::CURRENT_USER
             .open(CONTEXT_MENU_KEY)
             .and_then(|key| key.get_hstring("Title"))
-            .unwrap_or_else(|_| HSTRING::from("Open with Zed"));
+            .unwrap_or_else(|_| HSTRING::from("Open with One IDE"));
         unsafe { SHStrDupW(&title) }
     }
 

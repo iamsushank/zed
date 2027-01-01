@@ -299,7 +299,7 @@ impl ResourcePermissions {
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ResourceAccessError {
-    #[error("permission for Zed to manage this binary was denied")]
+    #[error("permission for One IDE to manage this binary was denied")]
     Denied,
     #[error("permission denied: {}", .0.description())]
     CommandDenied(ResourceCommand),

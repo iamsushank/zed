@@ -47,6 +47,7 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
 // Key maps written for earlier versions may still bind these. Their bindings are skipped
 // without an error.
 const REMOVED_ACTIONS: &[&str] = &[
+    "agent::ResetOnboarding",
     "agent::ResetTrialEndUpsell",
     "agent::ResetTrialUpsell",
     "auto_update::Check",
@@ -93,6 +94,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "onboarding::ResetHints",
     "onboarding::SignIn",
     "workspace::FollowNextCollaborator",
+    "workspace::RestoreBanner",
     "workspace::UseAgenticLayout",
     "workspace::UseClassicLayout",
     "zed::GetMerch",

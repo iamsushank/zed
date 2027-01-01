@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{
     Appearance, AppearanceContent, ChevronIcons, DEFAULT_ICON_THEME_NAME, DirectoryIcons,
-    IconDefinition, IconTheme, Theme, ThemeFamily, default_icon_theme, deserialize_icon_theme,
+    IconDefinition, IconTheme, Theme, ThemeFamily, base_icon_associations, deserialize_icon_theme,
 };
 
 /// The metadata for a theme.
@@ -119,16 +119,9 @@ impl ThemeRegistry {
             assets,
         };
 
-        // We're loading the Zed default theme, as we need a theme to be loaded
-        // for tests.
-        registry.insert_theme_families([crate::fallback_themes::zed_default_themes()]);
+        // Tests need a theme before any asset is loaded.
+        registry.insert_theme_families([crate::fallback_themes::built_in_themes()]);
 
-        let default_icon_theme = crate::default_icon_theme();
-        registry
-            .state
-            .write()
-            .icon_themes
-            .insert(default_icon_theme.name.clone(), default_icon_theme);
         for icon_theme in crate::islands_icon_themes() {
             registry
                 .state
@@ -300,19 +293,20 @@ impl ThemeRegistry {
                 .into()
         };
 
-        let default_icon_theme = default_icon_theme();
+        let base_associations = base_icon_associations();
 
         let mut state = self.state.write();
         for icon_theme in icon_theme_family.themes {
-            let mut file_stems = default_icon_theme.file_stems.clone();
+            let mut file_stems = base_associations.file_stems.clone();
             file_stems.extend(icon_theme.file_stems);
 
-            let mut file_suffixes = default_icon_theme.file_suffixes.clone();
+            let mut file_suffixes = base_associations.file_suffixes.clone();
             file_suffixes.extend(icon_theme.file_suffixes);
 
-            let mut named_directory_icons = default_icon_theme.named_directory_icons.clone();
-            named_directory_icons.extend(icon_theme.named_directory_icons.into_iter().map(
-                |(key, value)| {
+            let named_directory_icons = icon_theme
+                .named_directory_icons
+                .into_iter()
+                .map(|(key, value)| {
                     (
                         key,
                         DirectoryIcons {
@@ -320,8 +314,8 @@ impl ThemeRegistry {
                             expanded: value.expanded.map(resolve_icon_path),
                         },
                     )
-                },
-            ));
+                })
+                .collect();
 
             let icon_theme = IconTheme {
                 id: uuid::Uuid::new_v4().to_string(),

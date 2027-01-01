@@ -779,16 +779,6 @@ impl DebugPanel {
                             window.dispatch_action(crate::Start.boxed_clone(), cx);
                         },
                     )
-                    .entry(
-                        "Edit debug.json",
-                        Some(zed_actions::OpenProjectDebugTasks.boxed_clone()),
-                        |window, cx| {
-                            window.dispatch_action(
-                                zed_actions::OpenProjectDebugTasks.boxed_clone(),
-                                cx,
-                            );
-                        },
-                    )
                     .entry("Open Documentation", None, |_, cx| {
                         cx.open_url("https://zed.dev/docs/debugger");
                     })
@@ -2220,36 +2210,24 @@ impl Render for DebugPanel {
                                 }),
                         )
                         .child(
-                            Button::new("open-debugger-docs", "Debugger Docs")
+                            Button::new("spawn-new-session-install-extensions", "Debugger Plugins")
                                 .start_icon(
-                                    Icon::new(IconName::Book)
+                                    Icon::new(IconName::Blocks)
                                         .size(IconSize::Small)
                                         .color(Color::Muted),
                                 )
-                                .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger")),
-                        )
-                        .child(
-                            Button::new(
-                                "spawn-new-session-install-extensions",
-                                "Debugger Extensions",
-                            )
-                            .start_icon(
-                                Icon::new(IconName::Blocks)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::Extensions {
-                                        category_filter: Some(
-                                            zed_actions::ExtensionCategoryFilter::DebugAdapters,
-                                        ),
-                                        id: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }),
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        zed_actions::Extensions {
+                                            category_filter: Some(
+                                                zed_actions::ExtensionCategoryFilter::DebugAdapters,
+                                            ),
+                                            id: None,
+                                        }
+                                        .boxed_clone(),
+                                        cx,
+                                    );
+                                }),
                         );
 
                     let has_breakpoints = self

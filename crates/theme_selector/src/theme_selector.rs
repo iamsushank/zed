@@ -695,17 +695,6 @@ impl PickerDelegate for ThemeSelectorDelegate {
                 .gap_2()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
-                .child(
-                    Button::new("docs", "View Theme Docs")
-                        .end_icon(
-                            Icon::new(IconName::ArrowUpRight)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://zed.dev/docs/themes");
-                        })),
-                )
                 .child(h_flex().gap_2().children(compare_button).child(
                     Button::new("more-themes", "Install Themes").on_click(cx.listener({
                         move |_, _, window, cx| {
@@ -749,7 +738,7 @@ mod tests {
     fn register_test_themes(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let registry = ThemeRegistry::global(cx);
-            let base_theme = registry.get("One Dark").unwrap();
+            let base_theme = registry.get(theme::DEFAULT_DARK_THEME).unwrap();
 
             let mut test_light = (*base_theme).clone();
             test_light.id = "test-light".to_string();

@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 pub use settings::{FontFamilyName, IconThemeName, ThemeAppearanceMode, ThemeName};
 use settings::{IntoGpui, RegisterSetting, Settings, SettingsContent};
 use std::sync::Arc;
-use theme::{Appearance, DEFAULT_ICON_THEME_NAME, SyntaxTheme, Theme, UiDensity};
+use theme::{
+    Appearance, DEFAULT_ICON_THEME_NAME, ISLANDS_LIGHT_ICON_THEME_NAME, SyntaxTheme, Theme,
+    UiDensity,
+};
 
 const MIN_FONT_SIZE: Pixels = px(6.0);
 const MAX_FONT_SIZE: Pixels = px(100.0);
@@ -358,9 +361,11 @@ pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
             } => *mode_to_update = mode,
         }
     } else {
-        theme.icon_theme = Some(settings::IconThemeSelection::Static(IconThemeName(
-            DEFAULT_ICON_THEME_NAME.into(),
-        )));
+        theme.icon_theme = Some(settings::IconThemeSelection::Dynamic {
+            mode,
+            light: IconThemeName(ISLANDS_LIGHT_ICON_THEME_NAME.into()),
+            dark: IconThemeName(DEFAULT_ICON_THEME_NAME.into()),
+        });
     }
 }
 

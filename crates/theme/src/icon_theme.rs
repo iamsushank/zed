@@ -298,102 +298,6 @@ const FILE_SUFFIXES_BY_ICON_KEY: &[(&str, &[&str])] = &[
     ("zig", &["zig"]),
 ];
 
-/// A mapping of a file type identifier to its corresponding icon.
-const FILE_ICONS: &[(&str, &str)] = &[
-    ("astro", "icons/file_icons/astro.svg"),
-    ("audio", "icons/file_icons/audio.svg"),
-    ("ballerina", "icons/file_icons/ballerina.svg"),
-    ("bicep", "icons/file_icons/file.svg"),
-    ("bun", "icons/file_icons/bun.svg"),
-    ("c", "icons/file_icons/c.svg"),
-    ("cairo", "icons/file_icons/cairo.svg"),
-    ("code", "icons/file_icons/code.svg"),
-    ("coffeescript", "icons/file_icons/coffeescript.svg"),
-    ("cpp", "icons/file_icons/cpp.svg"),
-    ("crystal", "icons/file_icons/file.svg"),
-    ("csharp", "icons/file_icons/file.svg"),
-    ("csproj", "icons/file_icons/file.svg"),
-    ("css", "icons/file_icons/css.svg"),
-    ("cue", "icons/file_icons/file.svg"),
-    ("dart", "icons/file_icons/dart.svg"),
-    ("default", "icons/file_icons/file.svg"),
-    ("diff", "icons/file_icons/diff.svg"),
-    ("docker", "icons/file_icons/docker.svg"),
-    ("document", "icons/file_icons/book.svg"),
-    ("editorconfig", "icons/file_icons/editorconfig.svg"),
-    ("elixir", "icons/file_icons/elixir.svg"),
-    ("elm", "icons/file_icons/elm.svg"),
-    ("erlang", "icons/file_icons/erlang.svg"),
-    ("eslint", "icons/file_icons/eslint.svg"),
-    ("font", "icons/file_icons/font.svg"),
-    ("fsharp", "icons/file_icons/fsharp.svg"),
-    ("fsproj", "icons/file_icons/file.svg"),
-    ("gitlab", "icons/file_icons/gitlab.svg"),
-    ("gleam", "icons/file_icons/gleam.svg"),
-    ("go", "icons/file_icons/go.svg"),
-    ("graphql", "icons/file_icons/graphql.svg"),
-    ("haskell", "icons/file_icons/haskell.svg"),
-    ("hcl", "icons/file_icons/hcl.svg"),
-    ("helm", "icons/file_icons/helm.svg"),
-    ("heroku", "icons/file_icons/heroku.svg"),
-    ("html", "icons/file_icons/html.svg"),
-    ("image", "icons/file_icons/image.svg"),
-    ("ipynb", "icons/file_icons/jupyter.svg"),
-    ("java", "icons/file_icons/java.svg"),
-    ("javascript", "icons/file_icons/javascript.svg"),
-    ("json", "icons/file_icons/code.svg"),
-    ("julia", "icons/file_icons/julia.svg"),
-    ("kdl", "icons/file_icons/kdl.svg"),
-    ("kotlin", "icons/file_icons/kotlin.svg"),
-    ("lock", "icons/file_icons/lock.svg"),
-    ("log", "icons/file_icons/info.svg"),
-    ("lua", "icons/file_icons/lua.svg"),
-    ("luau", "icons/file_icons/luau.svg"),
-    ("markdown", "icons/file_icons/book.svg"),
-    ("metal", "icons/file_icons/metal.svg"),
-    ("nim", "icons/file_icons/nim.svg"),
-    ("nix", "icons/file_icons/nix.svg"),
-    ("ocaml", "icons/file_icons/ocaml.svg"),
-    ("odin", "icons/file_icons/odin.svg"),
-    ("phoenix", "icons/file_icons/phoenix.svg"),
-    ("php", "icons/file_icons/php.svg"),
-    ("prettier", "icons/file_icons/prettier.svg"),
-    ("prisma", "icons/file_icons/prisma.svg"),
-    ("puppet", "icons/file_icons/puppet.svg"),
-    ("python", "icons/file_icons/python.svg"),
-    ("r", "icons/file_icons/r.svg"),
-    ("react", "icons/file_icons/react.svg"),
-    ("roc", "icons/file_icons/roc.svg"),
-    ("ruby", "icons/file_icons/ruby.svg"),
-    ("rust", "icons/file_icons/rust.svg"),
-    ("sass", "icons/file_icons/sass.svg"),
-    ("scala", "icons/file_icons/scala.svg"),
-    ("settings", "icons/file_icons/settings.svg"),
-    ("solidity", "icons/file_icons/file.svg"),
-    ("storage", "icons/file_icons/database.svg"),
-    ("stylelint", "icons/file_icons/javascript.svg"),
-    ("surrealql", "icons/file_icons/surrealql.svg"),
-    ("svelte", "icons/file_icons/html.svg"),
-    ("swift", "icons/file_icons/swift.svg"),
-    ("tcl", "icons/file_icons/tcl.svg"),
-    ("template", "icons/file_icons/html.svg"),
-    ("terminal", "icons/file_icons/terminal.svg"),
-    ("terraform", "icons/file_icons/terraform.svg"),
-    ("toml", "icons/file_icons/toml.svg"),
-    ("typescript", "icons/file_icons/typescript.svg"),
-    ("v", "icons/file_icons/v.svg"),
-    ("vbproj", "icons/file_icons/file.svg"),
-    ("vcs", "icons/file_icons/git.svg"),
-    ("video", "icons/file_icons/video.svg"),
-    ("vs_sln", "icons/file_icons/file.svg"),
-    ("vs_suo", "icons/file_icons/file.svg"),
-    ("vue", "icons/file_icons/vue.svg"),
-    ("vyper", "icons/file_icons/vyper.svg"),
-    ("wgsl", "icons/file_icons/wgsl.svg"),
-    ("yaml", "icons/file_icons/yaml.svg"),
-    ("zig", "icons/file_icons/zig.svg"),
-];
-
 /// Returns a mapping of file associations to icon keys.
 fn icon_keys_by_association(
     associations_by_icon_key: &[(&str, &[&str])],
@@ -408,45 +312,32 @@ fn icon_keys_by_association(
     icon_keys_by_association
 }
 
-/// The name of the default icon theme.
-pub const DEFAULT_ICON_THEME_NAME: &str = "Zed (Default)";
-
-static DEFAULT_ICON_THEME: LazyLock<Arc<IconTheme>> = LazyLock::new(|| {
-    Arc::new(IconTheme {
-        id: "zed".into(),
-        name: DEFAULT_ICON_THEME_NAME.into(),
-        appearance: Appearance::Dark,
-        directory_icons: DirectoryIcons {
-            collapsed: Some("icons/file_icons/folder.svg".into()),
-            expanded: Some("icons/file_icons/folder_open.svg".into()),
-        },
-        named_directory_icons: HashMap::default(),
-        chevron_icons: ChevronIcons {
-            collapsed: Some("icons/file_icons/chevron_right.svg".into()),
-            expanded: Some("icons/file_icons/chevron_down.svg".into()),
-        },
-        file_stems: icon_keys_by_association(FILE_STEMS_BY_ICON_KEY),
-        file_suffixes: icon_keys_by_association(FILE_SUFFIXES_BY_ICON_KEY),
-        file_icons: HashMap::from_iter(FILE_ICONS.iter().map(|(ty, path)| {
-            (
-                ty.to_string(),
-                IconDefinition {
-                    path: (*path).into(),
-                },
-            )
-        })),
-    })
-});
-
-/// Returns the default icon theme.
-pub fn default_icon_theme() -> Arc<IconTheme> {
-    DEFAULT_ICON_THEME.clone()
-}
-
 /// The name of the bundled coloured icon theme for dark appearances.
 pub const ISLANDS_ICON_THEME_NAME: &str = "Islands";
 /// The name of the bundled coloured icon theme for light appearances.
 pub const ISLANDS_LIGHT_ICON_THEME_NAME: &str = "Islands Light";
+
+/// The name of the default icon theme.
+pub const DEFAULT_ICON_THEME_NAME: &str = ISLANDS_ICON_THEME_NAME;
+
+/// Returns the default icon theme.
+pub fn default_icon_theme() -> Arc<IconTheme> {
+    let [dark, _] = islands_icon_themes();
+    dark
+}
+
+pub(crate) struct IconAssociations {
+    pub file_stems: HashMap<String, String>,
+    pub file_suffixes: HashMap<String, String>,
+}
+
+/// The associations every icon theme from an extension starts with.
+pub(crate) fn base_icon_associations() -> IconAssociations {
+    IconAssociations {
+        file_stems: icon_keys_by_association(FILE_STEMS_BY_ICON_KEY),
+        file_suffixes: icon_keys_by_association(FILE_SUFFIXES_BY_ICON_KEY),
+    }
+}
 
 const ISLANDS_FILE_ICONS: &[(&str, &str)] = &[
     ("archive", "archive"),

@@ -948,14 +948,10 @@ fn format_installed_extensions_for_clipboard(cx: &mut App) -> String {
     lines.sort();
 
     if lines.is_empty() {
-        return "No extensions installed.".to_string();
+        return "No plugins installed.".to_string();
     }
 
-    format!(
-        "Installed extensions ({}):\n{}",
-        lines.len(),
-        lines.join("\n")
-    )
+    format!("Installed plugins ({}):\n{}", lines.len(), lines.join("\n"))
 }
 
 pub fn init_welcome(cx: &mut App) {
@@ -6481,11 +6477,43 @@ mod tests {
         for theme_name in themes.list().into_iter().map(|meta| meta.name) {
             let theme = themes.get(&theme_name).unwrap();
             assert_eq!(theme.name, theme_name);
-            if theme.name.as_ref() == "One Dark" {
+            if theme.name.as_ref() == theme::DEFAULT_DARK_THEME {
                 has_default_theme = true;
             }
         }
         assert!(has_default_theme);
+    }
+
+    #[gpui::test]
+    async fn test_removed_theme_names_fall_back_to_the_default(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            settings::init(cx);
+            theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+        });
+
+        for user_settings in [
+            r#"{ "theme": "One Light", "icon_theme": "Zed (Default)" }"#,
+            r#"{
+                "theme": { "mode": "system", "light": "Gruvbox Light", "dark": "Ayu Mirage" },
+                "icon_theme": { "mode": "system", "light": "Zed (Default)", "dark": "Zed (Default)" }
+            }"#,
+        ] {
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.set_user_settings(user_settings, cx).unwrap();
+                });
+            });
+            cx.run_until_parked();
+
+            cx.update(|cx| {
+                let (theme_name, icon_theme_name) = match theme::SystemAppearance::global(cx).0 {
+                    theme::Appearance::Light => ("Islands Light", "Islands Light"),
+                    theme::Appearance::Dark => ("Islands Dark", "Islands"),
+                };
+                assert_eq!(theme::GlobalTheme::theme(cx).name, theme_name);
+                assert_eq!(theme::GlobalTheme::icon_theme(cx).name, icon_theme_name);
+            });
+        }
     }
 
     #[gpui::test]
