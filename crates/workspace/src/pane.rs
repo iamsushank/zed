@@ -47,8 +47,8 @@ use std::{
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, IconButtonShape, IconDecoration,
-    IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition,
-    Tooltip, prelude::*, right_click_menu,
+    IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar, Tooltip,
+    prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -2873,7 +2873,7 @@ impl Pane {
     ) -> Option<AnyElement> {
         let icon = item
             .tab_icon(window, cx)?
-            .size(IconSize::Small)
+            .size(IconSize::Custom(rems(16. / 15.)))
             .color(Color::Muted);
 
         let item_diagnostic = item
@@ -2884,10 +2884,10 @@ impl Pane {
             return Some(icon.into_any_element());
         };
 
-        let knockout_item_color = if is_active {
-            cx.theme().colors().tab_active_background
-        } else {
-            cx.theme().colors().tab_bar_background
+        let knockout_item_color = match (is_active, self.has_focus(window, cx)) {
+            (true, true) => cx.theme().colors().editor_highlighted_line_background,
+            (true, false) => cx.theme().colors().background,
+            (false, _) => cx.theme().colors().editor_background,
         };
 
         let (icon_decoration, icon_color) = if matches!(diagnostic, &DiagnosticSeverity::ERROR) {
@@ -2948,10 +2948,7 @@ impl Pane {
         let indicator = render_item_indicator(item.boxed_clone(), cx);
         let tab_tooltip_content = item.tab_tooltip_content(cx);
         let item_id = item.item_id();
-        let is_first_item = ix == 0;
-        let is_last_item = ix == self.items.len() - 1;
         let is_pinned = self.is_tab_pinned(ix);
-        let position_relative_to_active_item = ix.cmp(&self.active_item_index);
 
         let read_only_toggle = |toggleable: bool| {
             IconButton::new("toggle_read_only", IconName::FileLock)
@@ -2984,18 +2981,12 @@ impl Pane {
         let capability = item.capability(cx);
         let can_toggle_read_only = item.read_only_toggle_buffer(cx).is_some();
         let tab = Tab::new(ix)
-            .position(if is_first_item {
-                TabPosition::First
-            } else if is_last_item {
-                TabPosition::Last
-            } else {
-                TabPosition::Middle(position_relative_to_active_item)
-            })
             .close_side(match close_side {
                 ClosePosition::Left => ui::TabCloseSide::Start,
                 ClosePosition::Right => ui::TabCloseSide::End,
             })
             .toggle_state(is_active)
+            .focused(self.has_focus(window, cx))
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -3074,8 +3065,18 @@ impl Pane {
                 this.drag_split_direction = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
-            .start_slot::<Indicator>(indicator)
             .map(|this| {
+                // With a close button that shows on hover, the indicator takes its place until
+                // then, so that a tab keeps its width when it becomes dirty.
+                let indicator_in_close_slot =
+                    !is_pinned && *show_close_button == ShowCloseButton::Hover;
+                let (start_indicator, close_slot_indicator) = if indicator_in_close_slot {
+                    (None, indicator)
+                } else {
+                    (indicator, None)
+                };
+                let has_close_slot_indicator = close_slot_indicator.is_some();
+                let this = this.start_slot::<Indicator>(start_indicator);
                 let end_slot_action: &'static dyn Action;
                 let end_slot_tooltip_text: &'static str;
                 let end_slot = if is_pinned {
@@ -3097,9 +3098,10 @@ impl Pane {
                     end_slot_tooltip_text = "Close Tab";
                     match show_close_button {
                         ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
-                        ShowCloseButton::Hover => {
-                            IconButton::new("close tab", IconName::Close).visible_on_hover("")
-                        }
+                        ShowCloseButton::Hover => IconButton::new("close tab", IconName::Close)
+                            .when(!is_active || has_close_slot_indicator, |this| {
+                                this.visible_on_hover("")
+                            }),
                         ShowCloseButton::Hidden => return this,
                     }
                     .shape(IconButtonShape::Square)
@@ -3126,7 +3128,22 @@ impl Pane {
                         this.tooltip(Tooltip::text(end_slot_tooltip_text))
                     }
                 });
-                this.end_slot(end_slot)
+                match close_slot_indicator {
+                    Some(indicator) => this.end_slot(
+                        div()
+                            .relative()
+                            .child(
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .justify_center()
+                                    .group_hover("", |style| style.invisible())
+                                    .child(indicator),
+                            )
+                            .child(end_slot),
+                    ),
+                    None => this.end_slot(end_slot),
+                }
             })
             .child(
                 h_flex()
@@ -3702,13 +3719,14 @@ impl Pane {
                 // The border adds 1-2px which can push max_offset back to 0, creating a loop.
                 let is_scrollable = max_scroll > px(2.0);
                 let has_active_unpinned_tab = self.active_item_index >= self.pinned_tab_count;
-                h_flex()
-                    .children(pinned_tabs)
-                    .when(is_scrollable && is_scrolled, |this| {
+                h_flex().gap(rems(4. / 15.)).children(pinned_tabs).when(
+                    is_scrollable && is_scrolled,
+                    |this| {
                         this.when(has_active_unpinned_tab, |this| this.border_r_2())
                             .when(!has_active_unpinned_tab, |this| this.border_r_1())
                             .border_color(cx.theme().colors().border)
-                    })
+                    },
+                )
             }))
             .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx));
         tab_bar.into_any_element()
@@ -3738,6 +3756,7 @@ impl Pane {
                     .debug_selector(|| "pinned_tabs_row".into())
                     .overflow_x_scroll()
                     .w_full()
+                    .gap(rems(4. / 15.))
                     .children(pinned_tabs)
                     .child(self.render_pinned_tab_bar_drop_target(cx)),
             );
@@ -3765,6 +3784,7 @@ impl Pane {
             .id("unpinned tabs")
             .overflow_x_scroll()
             .w_full()
+            .gap(rems(4. / 15.))
             .track_scroll(&self.tab_bar_scroll_handle)
             .on_scroll(cx.listener(|this, _, _, _| {
                 this.suppress_scroll = true;
@@ -3781,7 +3801,7 @@ impl Pane {
         div()
             .id("tab_bar_drop_target")
             .min_w_6()
-            .h(Tab::container_height(cx))
+            .h(Tab::height())
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -3825,10 +3845,8 @@ impl Pane {
             .id("pinned_tabs_border")
             .debug_selector(|| "pinned_tabs_border".into())
             .min_w_6()
-            .h(Tab::container_height(cx))
+            .h(Tab::height())
             .flex_grow_1()
-            .border_l_1()
-            .border_color(cx.theme().colors().border)
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
             .child("")
@@ -4400,40 +4418,17 @@ fn default_render_tab_bar_buttons(
         Some(_) => (false, pane.items_len() > 1),
         None => (false, false),
     };
+    let zoomed = pane.is_zoomed();
     // Ideally we would return a vec of elements here to pass directly to the [TabBar]'s
     // `end_slot`, but due to needing a view here that isn't possible.
     let right_children = h_flex()
         // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
-        .gap(DynamicSpacing::Base04.rems(cx))
-        .child(
-            PopoverMenu::new("pane-tab-bar-popover-menu")
-                .trigger_with_tooltip(
-                    IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                    Tooltip::text("New…"),
-                )
-                .anchor(Anchor::TopRight)
-                .with_handle(pane.new_item_context_menu_handle.clone())
-                .menu(move |window, cx| {
-                    Some(ContextMenu::build(window, cx, |menu, _, _| {
-                        menu.action("New File", NewFile.boxed_clone())
-                            .action("Open File", ToggleFileFinder::default().boxed_clone())
-                            .separator()
-                            .action("Search Project", DeploySearch::default().boxed_clone())
-                            .action("Search Symbols", ToggleProjectSymbols.boxed_clone())
-                            .separator()
-                            .action("New Terminal", NewTerminal::default().boxed_clone())
-                            .action(
-                                "New Center Terminal",
-                                NewCenterTerminal::default().boxed_clone(),
-                            )
-                    }))
-                }),
-        )
+        .gap(rems(2. / 15.))
         .child(
             PopoverMenu::new("pane-tab-bar-split")
                 .trigger_with_tooltip(
                     IconButton::new("split", IconName::Split)
-                        .icon_size(IconSize::Small)
+                        .icon_size(IconSize::Custom(rems(16. / 15.)))
                         .disabled(!can_clone && !can_split_move),
                     Tooltip::text("Split Pane"),
                 )
@@ -4457,23 +4452,36 @@ fn default_render_tab_bar_buttons(
                     .into()
                 }),
         )
-        .child({
-            let zoomed = pane.is_zoomed();
-            IconButton::new("toggle_zoom", IconName::Maximize)
-                .icon_size(IconSize::Small)
-                .toggle_state(zoomed)
-                .selected_icon(IconName::Minimize)
-                .on_click(cx.listener(|pane, _, window, cx| {
-                    pane.toggle_zoom(&crate::ToggleZoom, window, cx);
-                }))
-                .tooltip(move |_window, cx| {
-                    Tooltip::for_action(
-                        if zoomed { "Zoom Out" } else { "Zoom In" },
-                        &ToggleZoom,
-                        cx,
-                    )
-                })
-        })
+        .child(
+            PopoverMenu::new("pane-tab-bar-popover-menu")
+                .trigger_with_tooltip(
+                    IconButton::new("more", IconName::EllipsisVertical)
+                        .icon_size(IconSize::Custom(rems(16. / 15.))),
+                    Tooltip::text("More"),
+                )
+                .anchor(Anchor::TopRight)
+                .with_handle(pane.new_item_context_menu_handle.clone())
+                .menu(move |window, cx| {
+                    Some(ContextMenu::build(window, cx, |menu, _, _| {
+                        menu.action("New File", NewFile.boxed_clone())
+                            .action("Open File", ToggleFileFinder::default().boxed_clone())
+                            .separator()
+                            .action("Search Project", DeploySearch::default().boxed_clone())
+                            .action("Search Symbols", ToggleProjectSymbols.boxed_clone())
+                            .separator()
+                            .action("New Terminal", NewTerminal::default().boxed_clone())
+                            .action(
+                                "New Center Terminal",
+                                NewCenterTerminal::default().boxed_clone(),
+                            )
+                            .separator()
+                            .action(
+                                if zoomed { "Zoom Out" } else { "Zoom In" },
+                                ToggleZoom.boxed_clone(),
+                            )
+                    }))
+                }),
+        )
         .into_any_element()
         .into();
     (None, right_children)
@@ -5182,6 +5190,9 @@ impl Render for DraggedTab {
             .children(icon)
             .child(label)
             .render(window, cx)
+            .when(!self.is_active, |tab| {
+                tab.bg(cx.theme().colors().editor_background)
+            })
             .font(ui_font)
     }
 }
@@ -8877,7 +8888,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
-        cx.simulate_resize(size(px(300.), px(300.)));
+        cx.simulate_resize(size(px(250.), px(300.)));
 
         add_labeled_item(&pane, "untitled", false, cx);
         add_labeled_item(&pane, "untitled", false, cx);
@@ -8890,7 +8901,7 @@ mod tests {
             pane.update_in(cx, |pane, _window, _cx| pane.tab_bar_scroll_handle.clone());
         assert_eq!(tab_bar_scroll_handle.children_count(), 6);
         let tab_bounds = cx.debug_bounds("TAB-4").unwrap();
-        let new_tab_button_bounds = cx.debug_bounds("ICON-Plus").unwrap();
+        let more_button_bounds = cx.debug_bounds("ICON-EllipsisVertical").unwrap();
         let scroll_bounds = tab_bar_scroll_handle.bounds();
         let scroll_offset = tab_bar_scroll_handle.offset();
         assert!(scroll_offset.x < px(0.));
@@ -8898,8 +8909,8 @@ mod tests {
         assert!(tab_bounds.left() >= scroll_bounds.left());
         assert!(tab_bounds.right() <= scroll_bounds.right());
         assert!(
-            !tab_bounds.intersects(&new_tab_button_bounds),
-            "Tab should not overlap with the new tab button, if this is failing check if there's been a redesign!"
+            !tab_bounds.intersects(&more_button_bounds),
+            "Tab should not overlap with the more button, if this is failing check if there's been a redesign!"
         );
     }
 

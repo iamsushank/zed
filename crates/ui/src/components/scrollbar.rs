@@ -27,7 +27,7 @@ const SCROLLBAR_HIDE_DURATION: Duration = Duration::from_millis(400);
 const SCROLLBAR_SHOW_DURATION: Duration = Duration::from_millis(50);
 
 pub const EDITOR_SCROLLBAR_WIDTH: Pixels = ScrollbarStyle::Editor.to_pixels();
-const SCROLLBAR_PADDING: Pixels = px(4.);
+const SCROLLBAR_PADDING: Pixels = px(2.);
 const BORDER_WIDTH: Pixels = px(1.);
 
 pub mod scrollbars {
@@ -424,7 +424,7 @@ impl ScrollbarStyle {
     pub const fn to_pixels(&self) -> Pixels {
         match self {
             ScrollbarStyle::Regular => px(6.),
-            ScrollbarStyle::Editor => px(15.),
+            ScrollbarStyle::Editor => px(16.),
         }
     }
 }
@@ -944,7 +944,7 @@ impl<T: ScrollableHandle> ScrollbarState<T> {
     fn thumb_ranges(
         &self,
     ) -> impl Iterator<Item = (ScrollbarAxis, Range<f32>, ReservedSpace)> + '_ {
-        const MINIMUM_THUMB_SIZE: Pixels = px(25.);
+        const MINIMUM_THUMB_SIZE: Pixels = px(32.);
         let max_offset = self.scroll_handle().max_offset();
         let viewport_size = self.scroll_handle().viewport().size;
         let current_offset = self.scroll_handle().offset();
@@ -1490,7 +1490,7 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                     const MAXIMUM_OPACITY: f32 = 0.7;
                     let (thumb_base_color, hovered) = match thumb_state {
                         ThumbState::Dragging(dragged_axis, _) if dragged_axis == axis => {
-                            (colors.scrollbar_thumb_active_background, false)
+                            (colors.scrollbar_thumb_hover_background, false)
                         }
                         ThumbState::Hover(hovered_axis) if hovered_axis == axis => {
                             (colors.scrollbar_thumb_hover_background, true)
