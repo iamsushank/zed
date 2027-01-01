@@ -3046,6 +3046,21 @@ impl Snapshot {
 }
 
 impl LocalSnapshot {
+    /// Every repository found so far, reported as newly added.
+    pub fn git_repositories_as_added(&self) -> UpdatedGitRepositoriesSet {
+        self.git_repositories
+            .iter()
+            .map(|(work_directory_id, repository)| UpdatedGitRepository {
+                work_directory_id: *work_directory_id,
+                old_work_directory_abs_path: None,
+                new_work_directory_abs_path: Some(repository.work_directory_abs_path.clone()),
+                dot_git_abs_path: Some(repository.dot_git_abs_path.clone()),
+                repository_dir_abs_path: Some(repository.repository_dir_abs_path.clone()),
+                common_dir_abs_path: Some(repository.common_dir_abs_path.clone()),
+            })
+            .collect()
+    }
+
     /// Maps an absolute path inside a scanned external (symlinked) directory,
     /// given by its canonical form, to its path within this worktree.
     pub fn relative_path_for_external_abs_path(&self, abs_path: &Path) -> Option<RelPathBuf> {
