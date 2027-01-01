@@ -12,7 +12,7 @@ You may also want to change your [theme](../themes.md), configure your [key bind
 # Settings
 
 The sections below document supported Zed settings.
-Open the Settings Editor with {#action zed::OpenSettings} and search for a setting, or add the JSON configuration to your `settings.json`.
+Open the Settings Editor with {#action one_ide::OpenSettings} and search for a setting, or add the JSON configuration to your `settings.json`.
 Defaults shown here are the top-level defaults; language, platform, and release-channel overrides can change them.
 
 ## Accessible Mode {#accessible-mode}
@@ -409,7 +409,7 @@ Add an extension here with `false` to pin it to its currently installed version.
 ```
 
 Selecting **Install Another Version…** from an extension's `⋯` menu on the Extensions
-page ({#action zed::Extensions}) does this automatically.
+page ({#action one_ide::Extensions}) does this automatically.
 
 ## Granted Extension Capabilities {#granted-extension-capabilities}
 
@@ -2316,7 +2316,7 @@ This setting enables integration with macOS's native window tabbing feature. Whe
 
 ## Fullscreen Mode
 
-- Description: Which fullscreen mode the `zed::ToggleFullScreen` action enters (macOS only).
+- Description: Which fullscreen mode the `one_ide::ToggleFullScreen` action enters (macOS only).
 - Setting: `fullscreen_mode`
 - Default: `native`
 
@@ -4244,7 +4244,7 @@ Edit-prediction providers are configured separately under `edit_predictions`.
 - Setting: `log`
 - Default: `{}`
 
-Use this to get more detail while troubleshooting a feature, or to silence noisy messages in the Zed log ({#action zed::OpenLog}).
+Use this to get more detail while troubleshooting a feature, or to silence noisy messages in the Zed log ({#action one_ide::OpenLog}).
 By default, Zed logs messages at `info` level and above.
 
 **Options**
@@ -4546,7 +4546,7 @@ If no matching README exists, Zed leaves the project's pane empty.
 
 ### Performance Profiler
 
-- Description: Collects timing data for foreground and background executor tasks so they can be inspected via the {#action zed::OpenPerformanceProfiler} action. Enabling this may lead to increased memory usage, hence it's disabled by default for regular builds.
+- Description: Collects timing data for foreground and background executor tasks so they can be inspected via the {#action one_ide::OpenPerformanceProfiler} action. Enabling this may lead to increased memory usage, hence it's disabled by default for regular builds.
 - Setting: `instrumentation.performance_profiler.enabled`
 - Default: `false`
 

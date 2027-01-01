@@ -24,7 +24,7 @@ Or manually download and install [OpenJDK 25](https://jdk.java.net/25/).
 
 ## Extension Install
 
-You can install by opening {#action zed::Extensions}({#kb zed::Extensions}) and searching for `java`.
+You can install by opening {#action one_ide::Extensions}({#kb one_ide::Extensions}) and searching for `java`.
 
 ## Quick start and configuration
 

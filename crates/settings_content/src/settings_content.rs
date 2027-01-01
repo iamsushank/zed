@@ -13,7 +13,10 @@ mod theme;
 mod title_bar;
 mod workspace;
 
-pub use action::{ActionName, ActionWithArguments, CommandAliasTarget};
+pub use action::{
+    ActionName, ActionWithArguments, CommandAliasTarget, LEGACY_ACTION_NAMESPACE_PATTERN,
+    current_action_name,
+};
 pub use agent::*;
 use anyhow::Context;
 pub use editor::*;

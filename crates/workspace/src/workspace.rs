@@ -10358,7 +10358,7 @@ pub fn restore_native_window_state(
 }
 
 actions!(
-    zed,
+    one_ide,
     [
         /// Opens the Zed log file.
         OpenLog,

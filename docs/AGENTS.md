@@ -38,8 +38,8 @@ npx prettier --check AGENTS.md
 ### Keybindings and actions
 
 For Zed action shortcuts, use `docs_preprocessor` syntax without backticks:
-`{#kb zed::OpenSettings}`. It renders the default macOS and Linux/Windows
-bindings from the keymaps. Use `{#action zed::OpenSettings}` for a command
+`{#kb one_ide::OpenSettings}`. It renders the default macOS and Linux/Windows
+bindings from the keymaps. Use `{#action one_ide::OpenSettings}` for a command
 reference. Verify action names against existing docs or code; namespaces use
 `snake_case` and actions use `PascalCase`.
 
@@ -136,7 +136,7 @@ with clear columns.
   announcements of honesty such as "to be frank."
 
 Good: "To format on save, open the Settings Editor
-({#kb zed::OpenSettings}), search for `format_on_save`, and set it to `on`."
+({#kb one_ide::OpenSettings}), search for `format_on_save`, and set it to `on`."
 
 Bad: "Zed provides a powerful and seamless formatting experience. Simply
 navigate to settings to unlock incredible auto-formatting capabilities."

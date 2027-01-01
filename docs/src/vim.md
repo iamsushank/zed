@@ -360,7 +360,7 @@ To configure command mnemonics, add the `command_aliases` key to your settings f
 ```json [settings]
 {
   "command_aliases": {
-    "zlog": "zed::OpenLog",
+    "zlog": "one_ide::OpenLog",
     "newf": "workspace::NewFile",
     "diffs": "editor::ToggleSelectedDiffHunks",
     "crp": "workspace::CopyRelativePath",

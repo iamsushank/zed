@@ -130,7 +130,7 @@ impl gpui::Global for CrashHandler {}
 pub const FIRST_OPEN: &str = "first_open";
 
 actions!(
-    zed,
+    one_ide,
     [
         /// Hides the application window.
         Hide,
@@ -6633,6 +6633,7 @@ mod tests {
                 "new_process_modal",
                 "notebook",
                 "notifications",
+                "one_ide",
                 "outline",
                 "outline_panel",
                 "pane",
