@@ -87,7 +87,7 @@ impl Editor {
 }
 
 /// The name alone, without the keywords which the outline writes before it.
-fn symbol_name(symbol: &OutlineItem<Anchor>) -> SharedString {
+pub fn symbol_name<T>(symbol: &OutlineItem<T>) -> SharedString {
     let name = symbol
         .name_ranges
         .iter()
