@@ -156,6 +156,12 @@ fn add_branch_menus(
     menu
 }
 
+fn is_local_project(workspace: &WeakEntity<Workspace>, cx: &App) -> bool {
+    workspace
+        .upgrade()
+        .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local())
+}
+
 pub(crate) fn commit_context_menu(
     commit: CommitContextMenuData,
     source: CommitContextMenuSource,
@@ -182,6 +188,8 @@ pub(crate) fn commit_context_menu(
             repository,
         });
     let is_merge = commit.parents.len() > 1;
+    // Rewriting history and reading old files are not sent to a remote host yet.
+    let is_local = is_local_project(&workspace, cx);
     let mut branches = Vec::new();
     let mut current_branch = None;
     let mut can_undo = false;
@@ -309,6 +317,15 @@ pub(crate) fn commit_context_menu(
                 let current = current_branch.clone().unwrap_or_else(|| "HEAD".to_string());
 
                 let menu = menu
+                    .when(is_local, |menu| {
+                        menu.item(operation_entry(
+                            "Create Patch…",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.show_create_patch_dialog(vec![sha], window, cx)
+                            },
+                        ))
+                    })
                     .item(
                         run("Cherry-Pick", CommitOperation::CherryPick)
                             .icon(IconName::GitCherryPick)

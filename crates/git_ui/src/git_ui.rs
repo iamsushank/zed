@@ -1746,6 +1746,9 @@ mod changes_tests;
 mod commit_operation_tests;
 
 #[cfg(test)]
+mod history_action_tests;
+
+#[cfg(test)]
 mod operation_tests;
 
 #[cfg(test)]

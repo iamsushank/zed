@@ -609,6 +609,51 @@ fn quote_for_shell(path: &Path) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
+/// The changes of `commits`, which come newest first, as one patch. A merge is compared with its
+/// first parent. In reverse the patch takes the changes back, the newest ones first.
+pub(crate) async fn commits_patch(
+    git: &GitBinary,
+    commits: &[String],
+    reverse: bool,
+) -> Result<Vec<u8>> {
+    let mut patch = Vec::new();
+    let mut ordered = commits.iter().collect::<Vec<_>>();
+    if !reverse {
+        ordered.reverse();
+    }
+    for commit in ordered {
+        let parent = first_parent(git, commit).await?;
+        let mut arguments = vec![
+            "diff-tree",
+            "-p",
+            "--binary",
+            "--full-index",
+            "-M",
+            "--no-commit-id",
+        ];
+        if reverse {
+            arguments.push("-R");
+        }
+        match &parent {
+            Some(parent) => arguments.push(parent),
+            None => arguments.push("--root"),
+        }
+        arguments.push(commit);
+        // The files in a patch need not be text in Unicode.
+        let output = git.build_command(&arguments).output().await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "git diff-tree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        patch.extend(output.stdout);
+    }
+    if patch.is_empty() {
+        bail!(Refusal("No changes to create a patch from".into()));
+    }
+    Ok(patch)
+}
+
 /// The branches of remotes, such as `origin/main`, that contain `commit`.
 pub(crate) async fn remote_branches_containing(
     git: &GitBinary,

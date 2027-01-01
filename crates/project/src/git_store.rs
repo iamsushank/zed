@@ -10556,6 +10556,25 @@ impl Repository {
         )
     }
 
+    /// The changes of `commits`, newest first, as one patch.
+    pub fn commits_patch(
+        &mut self,
+        commits: Vec<Oid>,
+        reverse: bool,
+    ) -> oneshot::Receiver<Result<Vec<u8>>> {
+        self.send_job("commits_patch", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    let commits = commits.iter().map(ToString::to_string).collect();
+                    backend.commits_patch(commits, reverse).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
     /// The branches of remotes, such as `origin/main`, that contain `commit`.
     pub fn remote_branches_containing(
         &mut self,

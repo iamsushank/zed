@@ -26,6 +26,10 @@ use workspace::{
 use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, SwitchWorktree};
 
 mod commit_operations;
+mod history_operations;
+
+#[cfg(test)]
+pub(crate) use history_operations::CreatePatchDialog;
 
 #[cfg(test)]
 pub(crate) use commit_operations::{MessageDialog, NewBranchDialog, ResetDialog};
