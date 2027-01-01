@@ -1,5 +1,7 @@
 use super::*;
+use crate::shelf_ui::show_problem;
 use db::kvp::KeyValueStore;
+use git::operation::CommitOperation;
 use gpui::{BorderStyle, FontWeight, canvas, fill, quad, size};
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +141,7 @@ pub(super) struct LogViewOptions {
     highlight_my_commits: bool,
     highlight_merge_commits: bool,
     highlight_current_branch: bool,
+    pub(super) group_branches_by_directory: bool,
     /// Widths that the user chose, in the order of `LogColumn`.
     column_widths: [Option<u16>; 3],
 }
@@ -155,6 +158,7 @@ impl Default for LogViewOptions {
             highlight_my_commits: true,
             highlight_merge_commits: true,
             highlight_current_branch: true,
+            group_branches_by_directory: true,
             column_widths: [None; 3],
         }
     }
@@ -643,7 +647,7 @@ impl GitGraph {
         });
     }
 
-    fn update_view_options(
+    pub(super) fn update_view_options(
         &mut self,
         change: impl FnOnce(&mut LogViewOptions),
         cx: &mut Context<Self>,
@@ -1096,7 +1100,8 @@ impl GitGraph {
             .children(labels)
     }
 
-    pub(super) fn render_log_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The buttons above the commits, in the order of the reference design.
+    pub(super) fn render_filter_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let graph = cx.weak_entity();
         let options_menu = |id: &'static str, icon: IconName, title: &'static str| {
             PopoverMenu::new(id)
@@ -1106,9 +1111,75 @@ impl GitGraph {
                 )
                 .anchor(Anchor::TopRight)
         };
+        let recent_graph = cx.weak_entity();
+        let tab_focus_handle = self.focus_handle.clone();
+        let button = |id: &'static str, icon: IconName, title: &'static str| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text(title))
+        };
+        let can_cherry_pick = self.cherry_pick_candidate().is_some();
         h_flex()
             .flex_none()
-            .gap_0p5()
+            .ml_auto()
+            .gap_1()
+            .child(
+                button(
+                    "git-log-bookmarks",
+                    IconName::Bookmark,
+                    "Bookmarked Commits",
+                )
+                .disabled(true),
+            )
+            .when(!self.is_comparison, |this| {
+                this.child(
+                    options_menu("git-log-new-tab", IconName::Plus, "Open Another Log Tab").menu(
+                        move |window, cx| {
+                            let focus_handle = tab_focus_handle.clone();
+                            Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                                menu.context(focus_handle)
+                                    .action("In Editor", Open.boxed_clone())
+                            }))
+                        },
+                    ),
+                )
+            })
+            .child(
+                options_menu("git-log-recent-filters", IconName::Clock, "Recent Filters").menu(
+                    move |window, cx| {
+                        let recent = recent_graph
+                            .read_with(cx, |graph, _| graph.recent_filters.clone())
+                            .ok()?;
+                        let graph = recent_graph.clone();
+                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                            for filters in recent {
+                                let graph = graph.clone();
+                                menu = menu.entry(filters.label(), None, move |window, cx| {
+                                    graph
+                                        .update(cx, |graph, cx| {
+                                            graph.apply_filters(filters.clone(), window, cx)
+                                        })
+                                        .log_err();
+                                });
+                            }
+                            menu
+                        }))
+                    },
+                ),
+            )
+            .child(
+                button("git-log-refresh", IconName::ArrowCircle, "Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                button(
+                    "git-log-cherry-pick",
+                    IconName::GitCherryPick,
+                    "Cherry-Pick",
+                )
+                .disabled(!can_cherry_pick)
+                .on_click(cx.listener(|this, _, window, cx| this.cherry_pick(window, cx))),
+            )
             .child(
                 options_menu(
                     "git-log-graph-options",
@@ -1185,6 +1256,14 @@ impl GitGraph {
                     },
                 ),
             )
+            .child(
+                button(
+                    "git-log-go-to",
+                    IconName::MagnifyingGlass,
+                    "Go to Hash/Branch/Tag",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_go_to_revision(window, cx))),
+            )
     }
 
     fn set_log_order(&mut self, log_order: LogOrder, cx: &mut Context<Self>) {
@@ -1192,6 +1271,197 @@ impl GitGraph {
             self.log_order = log_order;
             self.invalidate_state(cx);
         }
+    }
+}
+
+/// What the filter bar was set to.
+#[derive(Clone, PartialEq)]
+pub(super) struct RecentFilters {
+    log_source: LogSource,
+    user: Option<SharedString>,
+    date: Option<DateFilter>,
+    text: String,
+    regex: bool,
+}
+
+const RECENT_FILTERS_LIMIT: usize = 10;
+
+impl RecentFilters {
+    fn label(&self) -> String {
+        let source = match &self.log_source {
+            LogSource::Branch(name) if name.as_ref() != "HEAD" => Some(name.to_string()),
+            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+            _ => None,
+        };
+        let parts = [
+            source,
+            self.user.as_ref().map(ToString::to_string),
+            (!self.text.is_empty()).then(|| self.text.clone()),
+            self.date.map(|date| date.label().to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if parts.is_empty() {
+            "All commits".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// The commit that a branch, a tag or the start of a hash names, among the loaded ones.
+fn find_revision<'a>(
+    commits: impl Iterator<Item = (Oid, &'a [SharedString])> + Clone,
+    text: &str,
+) -> Option<Oid> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let named = commits.clone().find(|(_, decorations)| {
+        decorations.iter().any(|decoration| {
+            let name = decoration
+                .strip_prefix("tag: ")
+                .or_else(|| decoration.strip_prefix("HEAD -> "))
+                .unwrap_or(decoration);
+            name == text || (text == "HEAD" && decoration.starts_with("HEAD -> "))
+        })
+    });
+    if let Some((sha, _)) = named {
+        return Some(sha);
+    }
+    if text.len() < 4 || !text.chars().all(|character| character.is_ascii_hexdigit()) {
+        return None;
+    }
+    let prefix = text.to_ascii_lowercase();
+    commits
+        .map(|(sha, _)| sha)
+        .find(|sha| sha.to_string().starts_with(&prefix))
+}
+
+struct GoToRevisionModal {
+    editor: Entity<Editor>,
+    graph: WeakEntity<GitGraph>,
+}
+
+impl EventEmitter<DismissEvent> for GoToRevisionModal {}
+impl ModalView for GoToRevisionModal {}
+
+impl Focusable for GoToRevisionModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.focus_handle(cx)
+    }
+}
+
+impl Render for GoToRevisionModal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("GoToRevision")
+            .w(spec_rems(420.))
+            .elevation_2(cx)
+            .p_2()
+            .gap_1()
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
+                let text = this.editor.read(cx).text(cx);
+                this.graph
+                    .update(cx, |graph, cx| graph.go_to_revision(&text, cx))
+                    .log_err();
+                cx.emit(DismissEvent);
+            }))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(Label::new("Go to Hash/Branch/Tag"))
+            .child(self.editor.clone())
+    }
+}
+
+impl GitGraph {
+    fn current_filters(&self, cx: &App) -> RecentFilters {
+        RecentFilters {
+            log_source: self.log_source.clone(),
+            user: self.user_filter.clone(),
+            date: self.date_filter,
+            text: self.search_state.editor.read(cx).text(cx),
+            regex: self.search_regex,
+        }
+    }
+
+    pub(super) fn remember_filters(&mut self, cx: &App) {
+        if !self.embedded_mode {
+            return;
+        }
+        let filters = self.current_filters(cx);
+        self.recent_filters.retain(|recent| *recent != filters);
+        self.recent_filters.insert(0, filters);
+        self.recent_filters.truncate(RECENT_FILTERS_LIMIT);
+    }
+
+    fn apply_filters(
+        &mut self,
+        filters: RecentFilters,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_filter = filters.user;
+        self.date_filter = filters.date;
+        self.search_regex = filters.regex;
+        self.search_state.editor.update(cx, |editor, cx| {
+            editor.set_text(filters.text.clone(), window, cx)
+        });
+        self.set_log_source(filters.log_source, cx);
+        self.recompute_filtered_indices(cx);
+        if !filters.regex {
+            self.search(filters.text.into(), cx);
+        }
+        self.remember_filters(cx);
+        cx.notify();
+    }
+
+    /// The selected commit, if it can be picked: it is not in the current branch yet.
+    fn cherry_pick_candidate(&self) -> Option<Oid> {
+        let commit = self.graph_data.commits.get(self.selected_entry_idx?)?;
+        (!commit.on_head_branch && commit.data.parents.len() < 2).then_some(commit.data.sha)
+    }
+
+    fn cherry_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((sha, operations)) = self.cherry_pick_candidate().zip(self.operations(cx)) else {
+            return;
+        };
+        operations.run_on_commit(CommitOperation::CherryPick, sha, window, cx);
+    }
+
+    fn open_go_to_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    let editor = cx.new(|cx| {
+                        let mut editor = Editor::single_line(window, cx);
+                        editor.set_placeholder_text("Hash, branch or tag", window, cx);
+                        editor
+                    });
+                    GoToRevisionModal { editor, graph }
+                });
+            })
+            .log_err();
+    }
+
+    fn go_to_revision(&mut self, text: &str, cx: &mut Context<Self>) {
+        let found = find_revision(
+            self.graph_data
+                .commits
+                .iter()
+                .map(|commit| (commit.data.sha, commit.data.ref_names.as_slice())),
+            text,
+        );
+        if let Some(sha) = found {
+            self.select_commit_by_sha(sha, cx);
+            return;
+        }
+        let message = format!("'{}' was not found in the log", text.trim());
+        self.workspace
+            .update(cx, |workspace, cx| show_problem(workspace, message, cx))
+            .log_err();
     }
 }
 
@@ -1329,6 +1599,31 @@ mod tests {
             serde_json::from_str::<LogViewOptions>(&stored).expect("readable"),
             options
         );
+    }
+
+    #[test]
+    fn a_revision_is_found_by_name_or_hash() {
+        let first: Oid = "aaaa111100000000000000000000000000000000"
+            .parse()
+            .expect("hash");
+        let second: Oid = "bbbb222200000000000000000000000000000000"
+            .parse()
+            .expect("hash");
+        let first_names: Vec<SharedString> = vec!["HEAD -> main".into()];
+        let second_names: Vec<SharedString> = vec!["tag: v1".into(), "origin/cafe".into()];
+        let commits = [
+            (first, first_names.as_slice()),
+            (second, second_names.as_slice()),
+        ];
+        let find = |text| find_revision(commits.into_iter(), text);
+        assert_eq!(find("main"), Some(first));
+        assert_eq!(find("HEAD"), Some(first));
+        assert_eq!(find(" v1 "), Some(second));
+        assert_eq!(find("origin/cafe"), Some(second));
+        assert_eq!(find("BBBB2"), Some(second));
+        assert_eq!(find("bbb"), None);
+        assert_eq!(find("missing"), None);
+        assert_eq!(find(""), None);
     }
 
     #[test]
