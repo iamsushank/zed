@@ -11,7 +11,6 @@ mod open_listener;
 mod open_url_modal;
 mod quick_action_bar;
 pub mod remote_debug;
-pub mod telemetry_log;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
 #[cfg(target_os = "windows")]
@@ -22,9 +21,9 @@ use agent_ui::AgentDiffToolbar;
 use anyhow::Context as _;
 pub use app_menus::*;
 use assets::Assets;
+use system_specs::{CopySystemSpecsIntoClipboard, SystemSpecs};
 
 use breadcrumbs::Breadcrumbs;
-use client::zed_urls;
 use collections::VecDeque;
 use coverage::CoveragePanel;
 use database_ui::DatabasePanel;
@@ -63,7 +62,6 @@ use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use migrate::{MigrationBanner, MigrationEvent, MigrationNotification, MigrationType};
 use migrator::migrate_keymap;
 use notifications::NotificationsPanel;
-use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::{
@@ -111,25 +109,25 @@ use uuid::Uuid;
 use vim_mode_setting::VimModeSetting;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
 
+use db::kvp::KeyValueStore;
+use workspace::dock::DockPosition;
+use workspace::welcome::{ShowWelcome, WelcomePage};
 use workspace::{
     AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, OpenPathPromptMode, Panel, Toast,
     Workspace, WorkspaceSettings, create_and_open_local_file,
     notifications::simple_message_notification::MessageNotification, open_new,
 };
-use workspace::{CloseProject, CloseWindow, RestoreBanner, with_active_or_new_workspace};
+use workspace::{CloseProject, CloseWindow, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
 use zed_actions::{
-    About, GetMerch, OpenAccountSettings, OpenBrowser, OpenDocs, OpenProjectTasks,
-    OpenServerSettings, OpenSettingsFile, OpenStatusPage, OpenZedUrl, Quit,
+    About, OpenBrowser, OpenProjectTasks, OpenServerSettings, OpenSettingsFile, Quit,
 };
-
-const DOCS_URL: &str = "https://zed.dev/docs/";
-const STATUS_URL: &str = "https://status.zed.dev";
-const MERCH_URL: &str = "https://merch.zed.dev/";
 
 pub struct CrashHandler(pub Arc<crashes::Client>);
 
 impl gpui::Global for CrashHandler {}
+
+pub const FIRST_OPEN: &str = "first_open";
 
 actions!(
     zed,
@@ -140,6 +138,8 @@ actions!(
         HideOthers,
         /// Minimizes the current window.
         Minimize,
+        /// Copies installed extensions to the clipboard for bug reports.
+        CopyInstalledExtensionsIntoClipboard,
         /// Opens the default settings file.
         OpenDefaultSettings,
         /// Opens project-specific settings file.
@@ -235,8 +235,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(quit);
 
-    cx.on_action(|_: &RestoreBanner, cx| title_bar::restore_banner(cx));
-
     workspace::set_empty_pane_hints(empty_pane_hints(), cx);
 
     cx.observe_flag::<PanicFeatureFlag, _>({
@@ -303,11 +301,6 @@ pub fn init(cx: &mut App) {
                 window,
                 cx,
             );
-        });
-    })
-    .on_action(|_: &OpenAccountSettings, cx| {
-        with_active_or_new_workspace(cx, |_, _, cx| {
-            cx.open_url(&zed_urls::account_url(cx));
         });
     })
     .on_action(|_: &OpenTasks, cx| {
@@ -511,23 +504,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             .detach();
         }
 
-        cx.spawn_in(window, async move |_this, cx| {
-            const TELEMETRY_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
-            loop {
-                cx.background_executor().timer(TELEMETRY_INTERVAL).await;
-                if cx
-                    .update(|window, cx| {
-                        input_latency_ui::report_input_latency_telemetry(window, cx);
-                        input_latency_ui::report_frame_duration_telemetry(window, cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-
         let multi_workspace_handle = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             multi_workspace_handle
@@ -714,7 +690,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             inotify_init returned {}
 
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux
+            This may be due to system-wide limits on inotify instances.
             "#},
             e
         );
@@ -722,15 +698,12 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             PromptLevel::Critical,
             "Could not start inotify",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/linux#could-not-start-inotify");
-                    cx.quit();
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -745,7 +718,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             ReadDirectoryChangesW initialization failed: {}
 
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows
+            This may occur on network filesystems and WSL paths.
             "#},
             e
         );
@@ -753,15 +726,12 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             PromptLevel::Critical,
             "Could not start ReadDirectoryChangesW",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/windows");
-                    cx.quit()
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -774,44 +744,32 @@ fn show_software_emulation_warning_if_needed(
     cx: &mut Context<Workspace>,
 ) {
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
-        let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
-            (
-                "DirectX",
-                "https://zed.dev/docs/windows",
-                "https://zed.dev/docs/windows",
-            )
+        let graphics_api = if cfg!(target_os = "windows") {
+            "DirectX"
         } else {
-            (
-                "Vulkan",
-                "https://zed.dev/docs/linux",
-                "https://zed.dev/docs/linux#zed-fails-to-open-windows",
-            )
+            "Vulkan"
         };
         let message = format!(
             db::indoc! {r#"
-            Zed uses {} for rendering and requires a compatible GPU.
+            One IDE uses {} for rendering and requires a compatible GPU.
 
             Currently you are using a software emulated GPU ({}) which
             will result in awful performance.
 
-            For troubleshooting see: {}
             Set ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.
             "#},
-            graphics_api, specs.device_name, docs_url
+            graphics_api, specs.device_name
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
             "Unsupported GPU",
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &["Skip", "Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
-                cx.update(|cx| {
-                    cx.open_url(open_url);
-                    cx.quit();
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -834,8 +792,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let coverage_panel = CoveragePanel::load(workspace_handle.clone(), cx.clone());
         let database_panel = DatabasePanel::load(workspace_handle.clone(), cx.clone());
         let profiler_panel = ProfilerPanel::load(workspace_handle.clone(), cx.clone());
-        let channels_panel =
-            collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
@@ -868,7 +824,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(coverage_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(profiler_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
@@ -974,6 +929,93 @@ async fn initialize_agent_panel(
     anyhow::Ok(())
 }
 
+fn format_installed_extensions_for_clipboard(cx: &mut App) -> String {
+    let store = ExtensionStore::global(cx);
+    let store = store.read(cx);
+    let mut lines = Vec::with_capacity(store.extension_index.extensions.len());
+
+    for (extension_id, entry) in store.extension_index.extensions.iter() {
+        let line = format!(
+            "- {} ({}) v{}{}",
+            entry.manifest.name,
+            extension_id,
+            entry.manifest.version,
+            if entry.dev { " (dev)" } else { "" }
+        );
+        lines.push(line);
+    }
+
+    lines.sort();
+
+    if lines.is_empty() {
+        return "No extensions installed.".to_string();
+    }
+
+    format!(
+        "Installed extensions ({}):\n{}",
+        lines.len(),
+        lines.join("\n")
+    )
+}
+
+pub fn init_welcome(cx: &mut App) {
+    cx.on_action(|_: &ShowWelcome, cx| {
+        with_active_or_new_workspace(cx, |workspace, window, cx| {
+            workspace
+                .with_local_workspace(window, cx, |workspace, window, cx| {
+                    let existing = workspace
+                        .active_pane()
+                        .read(cx)
+                        .items()
+                        .find_map(|item| item.downcast::<WelcomePage>());
+
+                    if let Some(existing) = existing {
+                        workspace.activate_item(&existing, true, true, window, cx);
+                    } else {
+                        let welcome_page = cx
+                            .new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx));
+                        workspace.add_item_to_active_pane(
+                            Box::new(welcome_page),
+                            None,
+                            true,
+                            window,
+                            cx,
+                        )
+                    }
+                })
+                .detach();
+        });
+    });
+
+    workspace::register_serializable_item::<WelcomePage>(cx);
+}
+
+pub fn show_welcome_on_first_open(
+    app_state: Arc<AppState>,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    open_new(
+        Default::default(),
+        app_state,
+        cx,
+        |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Left, window, cx);
+            let welcome_page =
+                cx.new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx));
+            workspace.add_item_to_center(Box::new(welcome_page.clone()), window, cx);
+            window.focus(&welcome_page.focus_handle(cx), cx);
+            cx.notify();
+
+            let store = KeyValueStore::global(cx);
+            db::write_and_log(cx, move || async move {
+                store
+                    .write_kvp(FIRST_OPEN.to_string(), "false".to_string())
+                    .await
+            });
+        },
+    )
+}
+
 fn register_actions(
     app_state: Arc<AppState>,
     workspace: &mut Workspace,
@@ -981,9 +1023,39 @@ fn register_actions(
     cx: &mut Context<Workspace>,
 ) {
     workspace
-        .register_action(|_, _: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
-        .register_action(|_, _: &OpenStatusPage, _, cx| cx.open_url(STATUS_URL))
-        .register_action(|_, _: &GetMerch, _, cx| cx.open_url(MERCH_URL))
+        .register_action(|_, _: &CopySystemSpecsIntoClipboard, window, cx| {
+            let os_name = client::telemetry::os_name(cx);
+            let specs = SystemSpecs::new(window, cx, os_name, client::telemetry::os_version());
+
+            cx.spawn_in(window, async move |_, cx| {
+                let specs = specs.await.to_string();
+
+                cx.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(specs.clone()))
+                })
+                .log_err();
+
+                cx.prompt(
+                    PromptLevel::Info,
+                    "Copied into clipboard",
+                    Some(&specs),
+                    &["OK"],
+                )
+                .await
+            })
+            .detach();
+        })
+        .register_action(|_, _: &CopyInstalledExtensionsIntoClipboard, window, cx| {
+            let clipboard_text = format_installed_extensions_for_clipboard(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text.clone()));
+            drop(window.prompt(
+                PromptLevel::Info,
+                "Copied into clipboard",
+                Some(&clipboard_text),
+                &["OK"],
+                cx,
+            ));
+        })
         .register_action(
             |workspace: &mut Workspace,
              _: &input_latency_ui::DumpInputLatencyHistogram,
@@ -1110,12 +1182,6 @@ fn register_actions(
                 window.reset_debug_frame_overlay_stats();
             },
         )
-        .register_action(|_, action: &OpenZedUrl, _, cx| {
-            OpenListener::global(cx).open(RawOpenRequest {
-                urls: vec![String::from(&*action.url)],
-                ..Default::default()
-            })
-        })
         .register_action(|workspace, _: &OpenUrlPrompt, window, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
                 open_url_modal::OpenUrlModal::new(window, cx)
@@ -1386,14 +1452,6 @@ fn register_actions(
         )
         .register_action(
             |workspace: &mut Workspace,
-             _: &collab_ui::collab_panel::ToggleFocus,
-             window: &mut Window,
-             cx: &mut Context<Workspace>| {
-                workspace.toggle_panel_focus::<collab_ui::collab_panel::CollabPanel>(window, cx);
-            },
-        )
-        .register_action(
-            |workspace: &mut Workspace,
              _: &terminal_panel::ToggleFocus,
              window: &mut Window,
              cx: &mut Context<Workspace>| {
@@ -1532,8 +1590,6 @@ fn initialize_pane(
     let workspace_handle = cx.weak_entity();
     pane.update(cx, |pane, cx| {
         pane.toolbar().update(cx, |toolbar, cx| {
-            let multibuffer_hint = cx.new(|_| MultibufferHint::new());
-            toolbar.add_item(multibuffer_hint, window, cx);
             let solo_diff_style_toolbar = cx.new(SoloDiffStyleToolbar::new);
             toolbar.add_item(solo_diff_style_toolbar, window, cx);
             let file_diff_style_toolbar = cx.new(FileDiffStyleToolbar::new);
@@ -1561,9 +1617,6 @@ fn initialize_pane(
             toolbar.add_item(dap_log_item, window, cx);
             let acp_tools_item = cx.new(|_| acp_tools::AcpToolsToolbarItemView::new());
             toolbar.add_item(acp_tools_item, window, cx);
-            let telemetry_log_item =
-                cx.new(|cx| telemetry_log::TelemetryLogToolbarItemView::new(window, cx));
-            toolbar.add_item(telemetry_log_item, window, cx);
             let syntax_tree_item = cx.new(|_| language_tools::SyntaxTreeToolbarItemView::new());
             toolbar.add_item(syntax_tree_item, window, cx);
             let migration_banner =
@@ -3040,6 +3093,25 @@ mod tests {
             .unwrap();
 
         futures::future::join_all(all_tasks).await;
+    }
+
+    #[gpui::test]
+    async fn test_first_open_shows_the_welcome_page(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| show_welcome_on_first_open(app_state, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(workspace.active_item_as::<WelcomePage>(cx).is_some());
+            })
+            .unwrap();
+        let first_open = cx.update(|cx| KeyValueStore::global(cx).read_kvp(FIRST_OPEN));
+        assert_eq!(first_open.unwrap().as_deref(), Some("false"));
     }
 
     #[gpui::test]
@@ -6041,9 +6113,8 @@ mod tests {
             let app_state = AppState::test(cx);
 
             theme_settings::init(theme::LoadThemes::JustBase, cx);
-            client::init(&app_state.client, cx);
             workspace::init(app_state.clone(), cx);
-            onboarding::init(cx);
+            init_welcome(cx);
             app_state
         })
     }
@@ -6519,17 +6590,13 @@ mod tests {
                 "app_menu",
                 "assistant",
                 "assistant2",
-                "auto_update",
                 "branch_picker",
                 "bedrock",
                 "branches",
                 "buffer_search",
                 "call_hierarchy",
-                "channel_modal",
                 "cli",
-                "client",
                 "collab",
-                "collab_panel",
                 "command_palette",
                 "console",
                 "context_server",
@@ -6557,7 +6624,6 @@ mod tests {
                 "http_client",
                 "icon_theme_selector",
                 "image_viewer",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
@@ -6574,7 +6640,6 @@ mod tests {
                 "new_process_modal",
                 "notebook",
                 "notifications",
-                "onboarding",
                 "outline",
                 "outline_panel",
                 "pane",
@@ -6801,16 +6866,11 @@ mod tests {
             gpui_tokio::init(cx);
             AppState::set_global(app_state.clone(), cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
-            audio::init(cx);
-            channel::init(&app_state.client, app_state.user_store.clone(), cx);
-            call::init(app_state.client.clone(), app_state.user_store.clone(), cx);
-            notifications::init(app_state.client.clone(), app_state.user_store.clone(), cx);
             workspace::init(app_state.clone(), cx);
             release_channel::init(Version::new(0, 0, 0), cx);
             command_palette::init(cx);
             editor::init(cx);
             diagnostics::init(cx);
-            collab_ui::init(&app_state, cx);
             git_ui::init(cx);
             project_panel::init(cx);
             outline_panel::init(cx);
@@ -9021,7 +9081,7 @@ mod tests {
     async fn init_startup_test(cx: &mut TestAppContext) -> Arc<AppState> {
         let app_state = init_test(cx);
         cx.update(|cx| db::kvp::KeyValueStore::global(cx))
-            .write_kvp(onboarding::FIRST_OPEN.to_owned(), "false".to_owned())
+            .write_kvp(FIRST_OPEN.to_owned(), "false".to_owned())
             .await
             .unwrap();
         app_state

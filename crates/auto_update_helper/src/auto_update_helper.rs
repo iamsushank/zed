@@ -2,26 +2,12 @@
 
 #[cfg(target_os = "windows")]
 mod appx;
-#[cfg(target_os = "windows")]
-mod dialog;
-#[cfg(target_os = "windows")]
-mod updater;
 
 #[cfg(target_os = "windows")]
 fn main() -> std::process::ExitCode {
-    let mut arguments = std::env::args_os().skip(1).peekable();
-    let action = arguments
-        .peek()
-        .and_then(|arg| arg.to_str())
-        .and_then(appx::Action::parse);
-    if let Err(error) = windows_impl::run(action, arguments) {
-        if let Some(action) = action {
-            log::error!("Failed to {action:?} Explorer extension: {error:#}");
-            eprintln!("Failed to {action:?} Explorer extension: {error:#}");
-        } else {
-            log::error!("Zed update failed: {error:?}");
-            dialog::show_error(format!("Error: {error:?}"));
-        }
+    if let Err(error) = windows_impl::run(std::env::args_os().skip(1)) {
+        log::error!("Failed to change the Explorer extension: {error:#}");
+        eprintln!("Failed to change the Explorer extension: {error:#}");
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
@@ -32,49 +18,29 @@ fn main() {}
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use std::{
-        ffi::{OsStr, OsString},
-        path::Path,
-    };
+    use std::{ffi::OsString, path::Path};
 
-    use crate::{appx, dialog};
+    use crate::appx;
     use anyhow::{Context as _, Result, ensure};
 
-    #[derive(Debug, PartialEq, Eq)]
-    struct Args {
-        launch: bool,
-        launch_arguments: Vec<OsString>,
-    }
+    pub(crate) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<()> {
+        let action = arguments
+            .next()
+            .as_deref()
+            .and_then(|argument| argument.to_str())
+            .and_then(appx::Action::parse)
+            .context("Expected an Explorer extension command")?;
+        ensure!(
+            arguments.next().is_none(),
+            "Explorer extension commands take no arguments"
+        );
 
-    pub(crate) fn run(
-        action: Option<appx::Action>,
-        arguments: impl ExactSizeIterator<Item = OsString>,
-    ) -> Result<()> {
         let executable = std::env::current_exe()?;
         let helper_dir = executable.parent().context("No parent directory")?;
         if let Err(error) = init_log(helper_dir) {
-            if action.is_none() {
-                return Err(error);
-            }
-            eprintln!("Could not open the update log for Explorer integration: {error:#}");
+            eprintln!("Could not open the log for Explorer integration: {error:#}");
         }
-        let app_dir = helper_dir.parent().context("No parent directory")?;
-        if let Some(action) = action {
-            ensure!(
-                arguments.len() == 1,
-                "Explorer extension commands take no arguments"
-            );
-            return action.run(app_dir);
-        }
-
-        // Never move the live installation unless Setup has staged its replacement.
-        ensure!(
-            app_dir.join("install/Zed.exe").is_file(),
-            "No staged Zed update"
-        );
-        log::info!("======= Starting Zed update =======");
-        let args = parse_args(arguments);
-        dialog::run(app_dir.to_path_buf(), args.launch, args.launch_arguments)
+        action.run(helper_dir.parent().context("No parent directory")?)
     }
 
     fn init_log(helper_dir: &Path) -> Result<()> {
@@ -87,65 +53,5 @@ mod windows_impl {
                 .open(helper_dir.join("auto_update_helper.log"))?,
         )?;
         Ok(())
-    }
-
-    fn parse_args(input: impl IntoIterator<Item = OsString>) -> Args {
-        let mut args = Args {
-            launch: true,
-            launch_arguments: Vec::new(),
-        };
-
-        let mut input = input.into_iter();
-        if let Some(arg) = input.next() {
-            if arg == OsStr::new("--launch") {
-                args.launch = input.next().as_deref() != Some(OsStr::new("false"));
-            } else if let Some(launch) = arg.to_str().and_then(|arg| arg.strip_prefix("--launch="))
-            {
-                args.launch = launch != "false";
-            } else {
-                args.launch_arguments.push(arg);
-            }
-            args.launch_arguments.extend(input);
-        }
-
-        args
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use std::ffi::OsString;
-
-        use crate::windows_impl::parse_args;
-
-        #[test]
-        fn test_parse_args() {
-            // launch can be specified via two separate arguments
-            assert!(parse_args(["--launch".into(), "true".into()]).launch);
-            assert!(!parse_args(["--launch".into(), "false".into()]).launch);
-
-            // launch can be specified via one single argument
-            assert!(parse_args(["--launch=true".into()]).launch);
-            assert!(!parse_args(["--launch=false".into()]).launch);
-
-            // launch defaults to true on no arguments
-            assert!(parse_args([]).launch);
-
-            // launch defaults to true on invalid arguments
-            assert!(parse_args(["--launch".into()]).launch);
-            assert!(parse_args(["--launch=".into()]).launch);
-            assert!(parse_args(["--launch=invalid".into()]).launch);
-        }
-
-        #[test]
-        fn test_parse_args_preserves_launch_arguments() {
-            let launch_arguments = vec![
-                OsString::from("--user-data-dir"),
-                OsString::from(r"C:\Zed Data"),
-            ];
-            assert_eq!(
-                parse_args(launch_arguments.clone()).launch_arguments,
-                launch_arguments
-            );
-        }
     }
 }

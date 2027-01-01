@@ -646,13 +646,6 @@
     "space": "•",
     "tab": "→",
   },
-  // Settings related to calls in Zed
-  "calls": {
-    // Join calls with the microphone live by default
-    "mute_on_join": false,
-    // Share your project when you are the first to join a channel
-    "share_on_join": false,
-  },
   // Toolbar related settings
   "toolbar": {
     // Whether to show breadcrumbs.
@@ -691,30 +684,12 @@
     "show_worktree_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
-    // Whether to show onboarding banners in the titlebar.
-    "show_onboarding_banner": false,
-    // Whether to show user picture in the titlebar.
-    "show_user_picture": true,
-    // Whether to show the user menu in the titlebar.
-    "show_user_menu": true,
-    // Whether to show the sign in button in the titlebar.
-    "show_sign_in": false,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
     "open_menus_on_hover": false,
     // The layout of window control buttons in the title bar (Linux only).
     "button_layout": "platform_default",
-  },
-  "audio": {
-    // Select specific output audio device.
-    // `null` means use system default.
-    // Any unrecognized output device will fall back to system default.
-    "experimental.output_audio_device": null,
-    // Select specific input audio device.
-    // `null` means use system default.
-    // Any unrecognized input device will fall back to system default.
-    "experimental.input_audio_device": null,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -1140,13 +1115,9 @@
     // Does not affect single-file views.
     "multi_buffer_hide_symbols": false,
   },
+  // Only read by the panel layout presets, which still compare this dock.
   "collaboration_panel": {
-    // Whether to show the collaboration panel button in the status bar.
-    "button": true,
-    // Where to dock the collaboration panel. Can be 'left' or 'right'.
     "dock": "right",
-    // Default width of the collaboration panel.
-    "default_width": 240,
   },
   "git_graph": {
     // Show "absolute" or "relative" dates in graph rows.
@@ -1512,8 +1483,6 @@
     // Default: true
     "auto_generate_thread_titles": true,
   },
-  // Whether the screen sharing icon is shown in the os status bar.
-  "show_call_status_icon": true,
   // Whether to use language servers to provide code intelligence.
   "enable_language_server": true,
   // Whether to perform linked edits of associated ranges, if the language server supports it.
@@ -1695,8 +1664,6 @@
     //   * "indexed": Use only the files Zed had indexed
     //   * "smart": Be smart and search for ignored when called from a gitignored worktree
     "include_ignored": "smart",
-    // Whether to include text channels in file finder results.
-    "include_channels": false,
     // Whether to pre-fill the file finder's query with the text selected in the
     // focused item (e.g. an editor or a terminal) when it is opened.
     //
@@ -1806,12 +1773,8 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Control what info is collected by Zed.
+  // Control what may be shared with model providers.
   "telemetry": {
-    // Send debug info like crash reports.
-    "diagnostics": false,
-    // Send anonymized usage data like what languages you're using Zed with.
-    "metrics": false,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
@@ -1820,9 +1783,6 @@
   //
   // Default: false
   "disable_ai": false,
-  // Automatically update Zed. This setting may be ignored on Linux if
-  // installed through a package manager.
-  "auto_update": false,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -2130,16 +2090,6 @@
     //   - "yes": allow data collection for files in open-source projects.
     //   - "no": never allow data collection.
     "allow_data_collection": "default",
-  },
-  // Settings specific to journaling
-  "journal": {
-    // The path of the directory where journal entries are stored
-    "path": "~",
-    // What format to display the hours in
-    // May take 2 values:
-    // 1. hour12
-    // 2. hour24
-    "hour_format": "hour12",
   },
   // Local History keeps copies of changed files on this computer. Files that Git ignores, files that
   // match `private_files` or `file_scan_exclusions`, binary files and files over 2 MB are never copied.

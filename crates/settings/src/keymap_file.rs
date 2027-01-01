@@ -44,6 +44,65 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
         validators
     });
 
+// Key maps written for earlier versions may still bind these. Their bindings are skipped
+// without an error.
+const REMOVED_ACTIONS: &[&str] = &[
+    "auto_update::Check",
+    "auto_update::DismissMessage",
+    "auto_update::ViewReleaseNotes",
+    "auto_update::ViewReleaseNotesLocally",
+    "channel_modal::ToggleMode",
+    "client::Reconnect",
+    "client::SignIn",
+    "client::SignOut",
+    "collab::CopyLink",
+    "collab::CopyRoomId",
+    "collab::Deafen",
+    "collab::LeaveCall",
+    "collab::Mute",
+    "collab::OpenChannelNotes",
+    "collab::OpenChannelNotesById",
+    "collab::ScreenShare",
+    "collab::ShareProject",
+    "collab::ShowCallStats",
+    "collab::SimulateUpdateAvailable",
+    "collab_panel::CollapseSelectedChannel",
+    "collab_panel::ExpandSelectedChannel",
+    "collab_panel::InsertSpace",
+    "collab_panel::MoveChannelDown",
+    "collab_panel::MoveChannelUp",
+    "collab_panel::OpenSelectedChannelNotes",
+    "collab_panel::Remove",
+    "collab_panel::Secondary",
+    "collab_panel::StartMoveChannel",
+    "collab_panel::Toggle",
+    "collab_panel::ToggleFocus",
+    "collab_panel::ToggleSelectedChannelFavorite",
+    "feedback::EmailZed",
+    "feedback::FileBugReport",
+    "feedback::RequestFeature",
+    "git::ToggleFillCoAuthors",
+    "journal::NewJournalEntry",
+    "livekit_client::Quit",
+    "onboarding::Finish",
+    "onboarding::OpenAccount",
+    "onboarding::ResetHints",
+    "onboarding::SignIn",
+    "workspace::FollowNextCollaborator",
+    "zed::GetMerch",
+    "zed::ImportCursorSettings",
+    "zed::ImportVsCodeSettings",
+    "zed::OpenAccountSettings",
+    "zed::OpenDocs",
+    "zed::OpenOnboarding",
+    "zed::OpenStatusPage",
+    "zed::OpenTelemetryLog",
+    "zed::OpenZedRepo",
+    "zed::OpenZedUrl",
+    "zed::ShowUpdateNotification",
+    "zed::ToggleBaseKeymapSelector",
+];
+
 // Note that the doc comments on these are shown by json-language-server when editing the keymap, so
 // they should be considered user-facing documentation. Documentation is not handled well with
 // schemars-0.8 - when there are newlines, it is rendered as plaintext (see
@@ -309,6 +368,9 @@ impl KeymapFile {
 
             if let Some(unbind) = unbind {
                 for (keystrokes, action) in unbind {
+                    if Self::names_removed_action(&action.0) {
+                        continue;
+                    }
                     let result = Self::load_unbinding(
                         keystrokes,
                         action,
@@ -341,6 +403,9 @@ impl KeymapFile {
 
             if let Some(bindings) = bindings {
                 for (keystrokes, action) in bindings {
+                    if Self::names_removed_action(&action.0) {
+                        continue;
+                    }
                     let result = Self::load_keybinding(
                         keystrokes,
                         action,
@@ -399,6 +464,13 @@ impl KeymapFile {
                 error_message: MarkdownString(error_message),
             }
         }
+    }
+
+    fn names_removed_action(action: &Value) -> bool {
+        matches!(
+            Self::parse_action_value(action),
+            Ok(Some((name, _))) if REMOVED_ACTIONS.contains(&name.as_str())
+        )
     }
 
     fn load_keybinding(
@@ -1718,6 +1790,28 @@ mod tests {
                 );
             }
             other => panic!("expected SomeFailedToLoad, got {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn removed_actions_are_skipped_without_an_error(cx: &mut App) {
+        for removed_action in super::REMOVED_ACTIONS {
+            let keymap = format!(
+                r#"[{{
+                    "unbind": {{ "ctrl-a": "{removed_action}" }},
+                    "bindings": {{
+                        "ctrl-b": "{removed_action}",
+                        "ctrl-c": ["{removed_action}", {{}}],
+                        "ctrl-d": "test_keymap_file::StringAction"
+                    }}
+                }}]"#
+            );
+            match KeymapFile::load(&keymap, cx) {
+                crate::keymap_file::KeymapFileLoadResult::Success { key_bindings } => {
+                    assert_eq!(key_bindings.len(), 1, "{removed_action}");
+                }
+                other => panic!("expected Success for {removed_action}, got {other:?}"),
+            }
         }
     }
 

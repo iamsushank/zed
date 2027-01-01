@@ -34,7 +34,7 @@ use crate::editorconfig_store::EditorconfigStore;
 use crate::{
     ActiveSettingsProfileName, FileTypeMap, FontFamilyName, IconThemeName, LanguageSettingsContent,
     LanguageToSettingsMap, LspSettings, LspSettingsMap, SemanticTokenRules, ThemeName,
-    UserSettingsContentExt, VsCodeSettings, WorktreeId,
+    UserSettingsContentExt, WorktreeId,
     settings_content::{
         ExtendingSet, ExtensionsSettingsContent, ProfileBase, ProjectSettingsContent,
         RootUserSettings, SettingsContent, UserSettingsContent, merge_from::MergeFrom,
@@ -648,22 +648,6 @@ impl SettingsStore {
         )
     }
 
-    pub fn import_vscode_settings(
-        &self,
-        fs: Arc<dyn Fs>,
-        vscode_settings: VsCodeSettings,
-    ) -> oneshot::Receiver<Result<()>> {
-        self.update_settings_file_inner(
-            fs,
-            false,
-            Box::new(move |old_text: String, cx: AsyncApp| {
-                cx.read_global(|store: &SettingsStore, _cx| {
-                    store.get_vscode_edits(old_text, &vscode_settings)
-                })
-            }),
-        )
-    }
-
     /// Writes this host's settings file and applies it to the server settings layer.
     pub fn update_server_settings_file(
         &self,
@@ -886,12 +870,6 @@ impl SettingsStore {
             new_text.replace_range(range, &replacement);
         }
         Ok(new_text)
-    }
-
-    pub fn get_vscode_edits(&self, old_text: String, vscode: &VsCodeSettings) -> Result<String> {
-        self.new_text_for_update(old_text, |content| {
-            content.merge_from(&vscode.settings_content())
-        })
     }
 
     /// Updates the value of a setting in a JSON file, returning a list
@@ -1748,7 +1726,7 @@ mod tests {
     use std::{cell::RefCell, num::NonZeroU32};
 
     use crate::{
-        ClosePosition, IntoGpui, ItemSettingsContent, VsCodeSettingsSource, default_settings,
+        ClosePosition, IntoGpui, ItemSettingsContent, default_settings,
         settings_content::LanguageSettingsContent, test_settings,
     };
 
@@ -1758,14 +1736,14 @@ mod tests {
     use util::rel_path::rel_path;
 
     #[derive(Debug, PartialEq)]
-    struct AutoUpdateSetting {
-        auto_update: bool,
+    struct VimModeSetting {
+        vim_mode: bool,
     }
 
-    impl Settings for AutoUpdateSetting {
+    impl Settings for VimModeSetting {
         fn from_settings(content: &SettingsContent) -> Self {
-            AutoUpdateSetting {
-                auto_update: content.auto_update.unwrap(),
+            VimModeSetting {
+                vim_mode: content.vim_mode.unwrap(),
             }
         }
     }
@@ -1798,22 +1776,6 @@ mod tests {
             DefaultLanguageSettings {
                 tab_size: content.tab_size.unwrap(),
                 preferred_line_length: content.preferred_line_length.unwrap(),
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    struct ThemeSettings {
-        buffer_font_family: FontFamilyName,
-        buffer_font_fallbacks: Vec<FontFamilyName>,
-    }
-
-    impl Settings for ThemeSettings {
-        fn from_settings(content: &SettingsContent) -> Self {
-            let content = content.theme.clone();
-            ThemeSettings {
-                buffer_font_family: content.buffer_font_family.unwrap(),
-                buffer_font_fallbacks: content.buffer_font_fallbacks.unwrap(),
             }
         }
     }
@@ -1914,16 +1876,16 @@ mod tests {
         let root = defaults
             .as_object_mut()
             .expect("default settings must be a JSON object");
-        root.insert("dev".into(), serde_json::json!({ "auto_update": false }));
-        root.insert("stable".into(), serde_json::json!({ "auto_update": true }));
+        root.insert("dev".into(), serde_json::json!({ "vim_mode": false }));
+        root.insert("stable".into(), serde_json::json!({ "vim_mode": true }));
         let defaults_with_overrides = serde_json::to_string(&defaults).unwrap();
 
         let mut store = SettingsStore::new(cx, &defaults_with_overrides);
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<VimModeSetting>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false },
+            store.get::<VimModeSetting>(None),
+            &VimModeSetting { vim_mode: false },
             "dev override from default settings should apply",
         );
     }
@@ -1931,13 +1893,13 @@ mod tests {
     #[gpui::test]
     fn test_settings_store_basic(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &default_settings());
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<VimModeSetting>();
         store.register_setting::<ItemSettings>();
         store.register_setting::<DefaultLanguageSettings>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
+            store.get::<VimModeSetting>(None),
+            &VimModeSetting { vim_mode: false }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1947,7 +1909,7 @@ mod tests {
         store
             .set_user_settings(
                 r#"{
-                    "auto_update": true,
+                    "vim_mode": true,
                     "tabs": {
                       "close_position": "left"
                     }
@@ -1957,8 +1919,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: true }
+            store.get::<VimModeSetting>(None),
+            &VimModeSetting { vim_mode: true }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1989,7 +1951,7 @@ mod tests {
                 WorktreeId::from_usize(1),
                 LocalSettingsPath::InWorktree(rel_path("root2").into()),
                 LocalSettingsKind::Settings,
-                Some(r#"{ "tab_size": 9, "auto_update": false}"#),
+                Some(r#"{ "tab_size": 9, "vim_mode": false}"#),
                 cx,
             )
             .unwrap();
@@ -2025,11 +1987,11 @@ mod tests {
             }
         );
         assert_eq!(
-            store.get::<AutoUpdateSetting>(Some(SettingsLocation {
+            store.get::<VimModeSetting>(Some(SettingsLocation {
                 worktree_id: WorktreeId::from_usize(1),
                 path: rel_path("root2/something")
             })),
-            &AutoUpdateSetting { auto_update: true }
+            &VimModeSetting { vim_mode: true }
         );
     }
 
@@ -2037,13 +1999,13 @@ mod tests {
     fn test_setting_store_assign_json_before_register(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
         store
-            .set_user_settings(r#"{ "auto_update": false }"#, cx)
+            .set_user_settings(r#"{ "vim_mode": false }"#, cx)
             .unwrap();
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<VimModeSetting>();
 
         assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
+            store.get::<VimModeSetting>(None),
+            &VimModeSetting { vim_mode: false }
         );
     }
 
@@ -2301,8 +2263,8 @@ mod tests {
         check_settings_update(
             &mut store,
             r#"{ "one": 1, "two": 2 }"#.to_owned(),
-            |settings| settings.auto_update = Some(true),
-            r#"{ "auto_update": true, "one": 1, "two": 2 }"#.to_owned(),
+            |settings| settings.vim_mode = Some(true),
+            r#"{ "vim_mode": true, "one": 1, "two": 2 }"#.to_owned(),
             cx,
         );
 
@@ -2364,21 +2326,21 @@ mod tests {
     #[gpui::test]
     fn test_edits_for_update_preserves_unknown_keys(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<VimModeSetting>();
 
         let old_json = r#"{
             "some_unknown_key": "should_be_preserved",
-            "auto_update": false
+            "vim_mode": false
         }"#
         .unindent();
 
         check_settings_update(
             &mut store,
             old_json,
-            |settings| settings.auto_update = Some(true),
+            |settings| settings.vim_mode = Some(true),
             r#"{
             "some_unknown_key": "should_be_preserved",
-            "auto_update": true
+            "vim_mode": true
         }"#
             .unindent(),
             cx,
@@ -2392,529 +2354,6 @@ mod tests {
         let invalid_json = r#"{ this is not valid json at all !!!"#;
         let result = store.edits_for_update(invalid_json, |_| {});
         assert!(result.is_err());
-    }
-
-    #[gpui::test]
-    fn test_vscode_import(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<DefaultLanguageSettings>();
-        store.register_setting::<ItemSettings>();
-        store.register_setting::<AutoUpdateSetting>();
-        store.register_setting::<ThemeSettings>();
-
-        // create settings that werent present
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#" { "editor.tabSize": 37 } "#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "tab_size": 37
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // persist settings that were present
-        check_vscode_import(
-            &mut store,
-            r#"{
-                "preferred_line_length": 99,
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.tabSize": 42 }"#.to_owned(),
-            r#"{
-                "base_keymap": "VSCode",
-                "minimap": {
-                    "show": "always"
-                },
-                "tab_size": 42,
-                "preferred_line_length": 99,
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // don't clobber settings that aren't present in vscode
-        check_vscode_import(
-            &mut store,
-            r#"{
-                "preferred_line_length": 99,
-                "tab_size": 42
-            }
-            "#
-            .unindent(),
-            r#"{}"#.to_owned(),
-            r#"{
-                "base_keymap": "VSCode",
-                "minimap": {
-                    "show": "always"
-                },
-                "preferred_line_length": 99,
-                "tab_size": 42
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // custom enum
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "git.decorations.enabled": true }"#.to_owned(),
-            r#"{
-              "project_panel": {
-                "git_status": true
-              },
-              "outline_panel": {
-                "git_status": true
-              },
-              "base_keymap": "VSCode",
-              "tabs": {
-                "git_status": true
-              },
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // explorer sort settings
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{
-              "explorer.sortOrder": "mixed",
-              "explorer.sortOrderLexicographicOptions": "lower"
-            }"#
-            .unindent(),
-            r#"{
-              "project_panel": {
-                "sort_mode": "mixed",
-                "sort_order": "lower"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // font-family
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.fontFamily": "Cascadia Code, 'Consolas', Courier New" }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "buffer_font_fallbacks": [
-                "Consolas",
-                "Courier New"
-              ],
-              "buffer_font_family": "Cascadia Code"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // terminal bell settings - newer accessibility setting
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "accessibility.signals.terminalBell": { "sound": "on" } }"#.to_owned(),
-            r#"{
-              "terminal": {
-                "bell": "system"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // terminal bell settings - newer accessibility setting disabled
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "accessibility.signals.terminalBell": { "sound": "off" } }"#.to_owned(),
-            r#"{
-              "terminal": {
-                "bell": "off"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // terminal bell settings - older enableBell setting (true)
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "terminal.integrated.enableBell": true }"#.to_owned(),
-            r#"{
-              "terminal": {
-                "bell": "system"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // terminal bell settings - older enableBell setting (false)
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "terminal.integrated.enableBell": false }"#.to_owned(),
-            r#"{
-              "terminal": {
-                "bell": "off"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // newer accessibility setting takes precedence over older enableBell
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{
-              "accessibility.signals.terminalBell": { "sound": "off" },
-              "terminal.integrated.enableBell": true
-            }"#
-            .to_owned(),
-            r#"{
-              "terminal": {
-                "bell": "off"
-              },
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // hover sticky settings
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{
-              "editor.hover.sticky": false,
-              "editor.hover.hidingDelay": 500
-            }"#
-            .to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "hover_popover_hiding_delay": 500,
-              "hover_popover_sticky": false
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSave: true with formatOnSaveMode: modificationsIfAvailable
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modificationsIfAvailable" }"#
-                .to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "modifications_if_available"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSave: true with formatOnSaveMode: modifications
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modifications" }"#
-                .to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "modifications"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSave: true with formatOnSaveMode: file
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "file" }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "on"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSaveMode is ignored when formatOnSave is disabled, as in VS Code
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": false, "editor.formatOnSaveMode": "modifications" }"#
-                .to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "off"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSaveMode alone does nothing, as formatOnSave defaults to false in VS Code
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSaveMode": "modifications" }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSaveMode not set, formatOnSave: true
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": true }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "on"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // formatOnSaveMode not set, formatOnSave: false
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.formatOnSave": false }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "format_on_save": "off"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // re-importing a file association that is already present should be
-        // idempotent rather than appending a duplicate extension (#56536)
-        check_vscode_import(
-            &mut store,
-            r#"{
-              "file_types": {
-                "c": ["*.keymap"]
-              }
-            }
-            "#
-            .unindent(),
-            r#"{ "files.associations": { "*.keymap": "c" } }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "file_types": {
-                "c": ["*.keymap"]
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{
-              "window.title": "${activeEditorShort}${separator}${rootName}${separator}${appName}",
-              "window.titleSeparator": " - "
-            }"#
-            .unindent(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              },
-              "window_title_separator": " - ",
-              "window_title_format": "${fileName}${separator}${projectName}${separator}${appName}"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{
-              "window.title": "${unsupportedVariable}"
-            }"#
-            .unindent(),
-            r#"{
-              "base_keymap": "VSCode",
-              "minimap": {
-                "show": "always"
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-    }
-
-    #[track_caller]
-    fn check_vscode_import(
-        store: &mut SettingsStore,
-        old: String,
-        vscode: String,
-        expected: String,
-        cx: &mut App,
-    ) {
-        store.set_user_settings(&old, cx).ok();
-        let new = store
-            .get_vscode_edits(
-                old,
-                &VsCodeSettings::from_str(&vscode, VsCodeSettingsSource::VsCode).unwrap(),
-            )
-            .unwrap();
-        pretty_assertions::assert_eq!(new, expected);
     }
 
     #[gpui::test]
@@ -3060,7 +2499,7 @@ mod tests {
     fn test_get_value_for_field_local_worktrees_dont_interfere(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &test_settings());
         store.register_setting::<DefaultLanguageSettings>();
-        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<VimModeSetting>();
 
         let local_1 = (WorktreeId::from_usize(0), RelPath::empty_arc());
 
@@ -3613,6 +3052,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_removed_settings_are_ignored_without_an_error(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<VimModeSetting>();
+
+        for removed_setting in [
+            r#""calls": { "mute_on_join": true, "share_on_join": true }"#,
+            r#""audio": { "experimental.output_audio_device": "speakers" }"#,
+            r#""collaboration_panel": { "button": false, "default_width": 300 }"#,
+            r#""show_call_status_icon": false"#,
+            r#""telemetry": { "diagnostics": true, "metrics": true }"#,
+            r#""file_finder": { "include_channels": true }"#,
+            r#""title_bar": { "show_user_picture": false, "show_user_menu": false, "show_sign_in": true }"#,
+            r#""auto_update": true"#,
+            r#""journal": { "path": "~/notes", "hour_format": "hour24" }"#,
+            r#""title_bar": { "show_onboarding_banner": true }"#,
+        ] {
+            let result = store.set_user_settings(
+                &format!(r#"{{ {removed_setting}, "vim_mode": false }}"#),
+                cx,
+            );
+            assert_eq!(
+                result.parse_status,
+                ParseStatus::Success,
+                "{removed_setting}"
+            );
+            assert_eq!(
+                store.get::<VimModeSetting>(None),
+                &VimModeSetting { vim_mode: false }
+            );
+        }
+    }
+
+    #[gpui::test]
     fn test_project_json_schema_differs_from_user_schema(cx: &mut App) {
         SettingsStore::test(cx);
 
@@ -3636,7 +3108,7 @@ mod tests {
         let user_schema_str = serde_json::to_string(&user_schema).unwrap();
         let project_schema_str = serde_json::to_string(&project_schema).unwrap();
 
-        assert!(user_schema_str.contains("\"auto_update\""));
-        assert!(!project_schema_str.contains("\"auto_update\""));
+        assert!(user_schema_str.contains("\"vim_mode\""));
+        assert!(!project_schema_str.contains("\"vim_mode\""));
     }
 }

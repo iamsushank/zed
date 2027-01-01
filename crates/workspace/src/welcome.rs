@@ -27,7 +27,7 @@ use ui::{
 };
 use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditorEvent, InputField};
 use util::{ResultExt, paths::PathExt};
-use zed_actions::{OpenOnboarding, OpenSettings};
+use zed_actions::OpenSettings;
 
 #[derive(PartialEq, Clone, Debug, Deserialize, Serialize, JsonSchema, Action)]
 #[action(namespace = welcome)]
@@ -1010,18 +1010,6 @@ impl WelcomePage {
                     )
                     .child(open_binding.size(rems_from_px(11_f32))),
             )
-            .when(!self.fallback_to_recent_projects, |this| {
-                this.child(
-                    div().mt_4().child(
-                        Button::new("welcome-return-onboarding", "Return to Onboarding")
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::XSmall)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(OpenOnboarding.boxed_clone(), cx);
-                            }),
-                    ),
-                )
-            })
     }
 
     fn render_projects_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
