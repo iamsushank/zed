@@ -1,18 +1,14 @@
 name: zed
-title: Zed
+title: One IDE
 base: core26
 version: "$RELEASE_VERSION"
-summary: The editor for what's next
+summary: A fast code editor with the tools of an IDE
 description: |
-  Zed is a modern open-source code editor, built from the ground up in Rust with
-  a GPU-accelerated renderer. We help you build software faster than ever before.
+  One IDE is an open-source code editor, written in Rust with a GPU-accelerated
+  renderer.
 grade: "$SNAP_GRADE"
 confinement: classic
 compression: lzo
-website: https://zed.dev/
-source-code: https://github.com/zed-industries/zed
-issues: https://github.com/zed-industries/zed/issues
-contact: https://zed.dev/community-links#support-and-feedback
 
 parts:
   zed:
@@ -30,19 +26,19 @@ parts:
 
     stage-packages:
       - libasound2t64
-      # snapcraft has a lint that this is unused, but without it Zed exits with
+      # snapcraft has a lint that this is unused, but without it One IDE exits with
       # "Missing Vulkan entry points: LibraryLoadFailure" in wgpu.
       - libvulkan1
-      # snapcraft has a lint that this is unused, but without it Zed exits with
+      # snapcraft has a lint that this is unused, but without it One IDE exits with
       # "NoWaylandLib" when run with Wayland.
       - libwayland-client0
-      # Zed fails to start with "error while loading shared libraries:
+      # One IDE fails to start with "error while loading shared libraries:
       # libX11-xcb.so.1" without this.
       - libx11-xcb1
       - libxcb1
       - libxkbcommon-x11-0
       - libxkbcommon0
-      # Ship the entire Mesa stack under enable-patchelf so Zed never mixes
+      # Ship the entire Mesa stack under enable-patchelf so One IDE never mixes
       # snap and host Mesa builds (zed#68017) and keeps lavapipe available in
       # containers/headless hosts. Keeping these under enable-patchelf (rather
       # than a no-patchelf part) gives them RPATHs into the snap/base instead
@@ -129,4 +125,4 @@ apps:
     # ZED_SNAP_* variables mapped only inside zed-editor.real by the shim.
     environment:
       ZED_BUNDLE_TYPE: snap
-      ZED_UPDATE_EXPLANATION: "Please use snap to update Zed."
+      ZED_UPDATE_EXPLANATION: "Please use snap to update One IDE."

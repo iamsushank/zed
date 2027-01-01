@@ -68,41 +68,41 @@ switch ($channel) {
     "stable" {
         $appId = "{{2DB0DA96-CA55-49BB-AF4F-64AF36A86712}"
         $appIconName = "app-icon"
-        $appName = "Zed"
+        $appName = "One IDE"
         $appMutex = "Zed-Stable-Instance-Mutex"
         $regValueName = "Zed"
         $appUserId = "ZedIndustries.Zed"
-        $appShellNameShort = "&Zed"
+        $appShellNameShort = "&One IDE"
         $explorerCommandClsid = "6a1f6b13-3b82-48a1-9e06-7bb0a6d0bffd"
     }
     "preview" {
         $appId = "{{F70E4811-D0E2-4D88-AC99-D63752799F95}"
         $appIconName = "app-icon-preview"
-        $appName = "Zed Preview"
+        $appName = "One IDE Preview"
         $appMutex = "Zed-Preview-Instance-Mutex"
         $regValueName = "ZedPreview"
         $appUserId = "ZedIndustries.Zed.Preview"
-        $appShellNameShort = "&Zed Preview"
+        $appShellNameShort = "&One IDE Preview"
         $explorerCommandClsid = "af8e85ea-fb20-4db2-93cf-56513c1ec697"
     }
     "nightly" {
         $appId = "{{1BDB21D3-14E7-433C-843C-9C97382B2FE0}"
         $appIconName = "app-icon-nightly"
-        $appName = "Zed Nightly"
+        $appName = "One IDE Nightly"
         $appMutex = "Zed-Nightly-Instance-Mutex"
         $regValueName = "ZedNightly"
         $appUserId = "ZedIndustries.Zed.Nightly"
-        $appShellNameShort = "&Zed Nightly"
+        $appShellNameShort = "&One IDE Nightly"
         $explorerCommandClsid = "266f2cfe-1653-42af-b55c-fe3590c83871"
     }
     "dev" {
         $appId = "{{8357632E-24A4-4F32-BA97-E575B4D1FE5D}"
         $appIconName = "app-icon-dev"
-        $appName = "Zed Dev"
+        $appName = "One IDE Dev"
         $appMutex = "Zed-Dev-Instance-Mutex"
         $regValueName = "ZedDev"
         $appUserId = "ZedIndustries.Zed.Dev"
-        $appShellNameShort = "&Zed Dev"
+        $appShellNameShort = "&One IDE Dev"
         $explorerCommandClsid = $null
     }
     default { throw "Can't bundle installer for $channel." }
@@ -158,7 +158,7 @@ function GenerateLicenses {
 }
 
 function BuildZedAndItsFriends {
-    Write-Output "Building Zed and its friends, for channel: $channel"
+    Write-Output "Building One IDE and its friends, for channel: $channel"
     # Build zed.exe, cli.exe and auto-update-helper.exe
     cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
     Copy-Item -Path ".\$CargoOutDir\oneide.exe" -Destination "$innoDir\Zed.exe" -Force
@@ -372,7 +372,7 @@ if($env:CI) {
 if ($buildSuccess) {
     Write-Output "Build successful"
     if ($Install) {
-        Write-Output "Installing Zed..."
+        Write-Output "Installing One IDE..."
         Start-Process -FilePath "$env:ZED_WORKSPACE/target/ZedEditorUserSetup-x64-$env:RELEASE_VERSION.exe"
     }
     exit 0
