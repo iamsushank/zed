@@ -8676,9 +8676,7 @@ mod internal_tests {
                     id: AgentModelId::new("fake/fake"),
                     name: "Fake".into(),
                     description: None,
-                    icon: Some(acp_thread::AgentModelIcon::Named(
-                        ui::IconName::ZedAssistant
-                    )),
+                    icon: Some(acp_thread::AgentModelIcon::Named(ui::IconName::Agent)),
                     is_latest: false,
                     disabled: None,
                     cost: None,

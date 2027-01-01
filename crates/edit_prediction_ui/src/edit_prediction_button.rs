@@ -763,7 +763,7 @@ impl EditPredictionButton {
                 .as_ref()
                 .map(|p| p.icons(cx))
                 .unwrap_or_else(|| {
-                    edit_prediction_types::EditPredictionIconSet::new(IconName::ZedPredict)
+                    edit_prediction_types::EditPredictionIconSet::new(IconName::EditPrediction)
                 });
             menu = menu.item(
                 ContextMenuEntry::new("This file is excluded.")

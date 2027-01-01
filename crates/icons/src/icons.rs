@@ -9,6 +9,8 @@ use strum::{EnumIter, EnumString, IntoStaticStr};
 #[strum(serialize_all = "snake_case")]
 pub enum IconName {
     AcpRegistry,
+    Agent,
+    AgentPanel,
     AiAnthropic,
     AiAnthropicCompat,
     AiBedrock,
@@ -28,7 +30,6 @@ pub enum IconName {
     AiOpenRouter,
     AiVercel,
     AiXAi,
-    AiZed,
     Archive,
     ArrowCircle,
     ArrowDown,
@@ -114,6 +115,11 @@ pub enum IconName {
     DiffUnified,
     Disconnected,
     Download,
+    EditPrediction,
+    EditPredictionDisabled,
+    EditPredictionDown,
+    EditPredictionError,
+    EditPredictionUp,
     EditorAtom,
     EditorCursor,
     EditorEmacs,
@@ -231,6 +237,7 @@ pub enum IconName {
     Pin,
     PlayFilled,
     PlayOutlined,
+    Plugin,
     Plus,
     Power,
     Profiler,
@@ -318,16 +325,6 @@ pub enum IconName {
     WholeWord,
     XCircle,
     XCircleFilled,
-    ZedAgent,
-    ZedAgentTwo,
-    ZedAssistant,
-    ZedPredict,
-    ZedPredictDisabled,
-    ZedPredictDown,
-    ZedPredictError,
-    ZedPredictUp,
-    ZedSrcCustom,
-    ZedSrcExtension,
 }
 
 impl IconName {
