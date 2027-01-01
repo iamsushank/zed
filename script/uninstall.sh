@@ -1,27 +1,27 @@
 #!/usr/bin/env sh
 set -eu
 
-# Uninstalls Zed that was installed using the install.sh script
+# Uninstalls One IDE that was installed using the install.sh script
 
 check_remaining_installations() {
     platform="$(uname -s)"
     if [ "$platform" = "Darwin" ]; then
-        # Check for any Zed variants in /Applications
-        remaining=$(ls -d /Applications/Zed*.app 2>/dev/null | wc -l)
+        # Check for any One IDE variants in /Applications
+        remaining=$(ls -d "/Applications/One IDE"*.app 2>/dev/null | wc -l)
         [ "$remaining" -eq 0 ]
     else
-        # Check for any Zed variants in ~/.local
+        # Check for any One IDE variants in ~/.local
         remaining=$(ls -d "$HOME/.local/zed"*.app 2>/dev/null | wc -l)
         [ "$remaining" -eq 0 ]
     fi
 }
 
 prompt_remove_preferences() {
-    printf "Do you want to keep your Zed preferences? [Y/n] "
+    printf "Do you want to keep your One IDE preferences? [Y/n] "
     read -r response
     case "$response" in
         [nN]|[nN][oO])
-            rm -rf "$HOME/.config/zed"
+            rm -rf "$HOME/.config/oneide"
             echo "Preferences removed."
             ;;
         *)
@@ -45,7 +45,7 @@ main() {
 
     "$platform"
 
-    echo "Zed has been uninstalled"
+    echo "One IDE has been uninstalled"
 }
 
 linux() {
@@ -90,14 +90,14 @@ linux() {
     rm -f "$HOME/.local/share/applications/${appid}.desktop"
 
     # Remove the database directory for this channel
-    rm -rf "$HOME/.local/share/zed/db/0-$db_suffix"
+    rm -rf "$HOME/.local/share/oneide/db/0-$db_suffix"
 
     # Remove socket file
-    rm -f "$HOME/.local/share/zed/zed-$db_suffix.sock"
+    rm -f "$HOME/.local/share/oneide/zed-$db_suffix.sock"
 
-    # Remove the entire Zed directory if no installations remain
+    # Remove the entire One IDE directory if no installations remain
     if check_remaining_installations; then
-        rm -rf "$HOME/.local/share/zed"
+        rm -rf "$HOME/.local/share/oneide"
         prompt_remove_preferences
     fi
 
@@ -105,24 +105,24 @@ linux() {
 }
 
 macos() {
-    app="Zed.app"
+    app="One IDE.app"
     db_suffix="stable"
-    app_id="dev.zed.Zed"
+    app_id="dev.oneide.OneIDE"
     case "$channel" in
       nightly)
-        app="Zed Nightly.app"
+        app="One IDE Nightly.app"
         db_suffix="nightly"
-        app_id="dev.zed.Zed-Nightly"
+        app_id="dev.oneide.OneIDE-Nightly"
         ;;
       preview)
-        app="Zed Preview.app"
+        app="One IDE Preview.app"
         db_suffix="preview"
-        app_id="dev.zed.Zed-Preview"
+        app_id="dev.oneide.OneIDE-Preview"
         ;;
       dev)
-        app="Zed Dev.app"
+        app="One IDE Dev.app"
         db_suffix="dev"
-        app_id="dev.zed.Zed-Dev"
+        app_id="dev.oneide.OneIDE-Dev"
         ;;
     esac
 
@@ -131,11 +131,13 @@ macos() {
         rm -rf "/Applications/$app"
     fi
 
-    # Remove the binary symlink
-    rm -f "$HOME/.local/bin/zed"
+    # Remove the binary symlink, unless another editor owns that name
+    case "$(readlink "$HOME/.local/bin/zed" 2>/dev/null)" in
+        "/Applications/$app/"*) rm -f "$HOME/.local/bin/zed" ;;
+    esac
 
     # Remove the database directory for this channel
-    rm -rf "$HOME/Library/Application Support/Zed/db/0-$db_suffix"
+    rm -rf "$HOME/Library/Application Support/OneIDE/db/0-$db_suffix"
 
     # Remove app-specific files and directories
     rm -rf "$HOME/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/$app_id.sfl"*
@@ -144,10 +146,10 @@ macos() {
     rm -rf "$HOME/Library/Preferences/$app_id.plist"
     rm -rf "$HOME/Library/Saved Application State/$app_id.savedState"
 
-    # Remove the entire Zed directory if no installations remain
+    # Remove the entire One IDE directory if no installations remain
     if check_remaining_installations; then
-        rm -rf "$HOME/Library/Application Support/Zed"
-        rm -rf "$HOME/Library/Logs/Zed"
+        rm -rf "$HOME/Library/Application Support/OneIDE"
+        rm -rf "$HOME/Library/Logs/OneIDE"
 
         prompt_remove_preferences
     fi
