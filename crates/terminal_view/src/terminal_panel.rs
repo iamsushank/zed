@@ -7,13 +7,13 @@ use crate::{
     },
 };
 use breadcrumbs::Breadcrumbs;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use futures::{channel::oneshot, future::join_all};
 use gpui::{
-    Action, Anchor, App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, ParentElement, Pixels, Render, Styled, Task, TaskExt, WeakEntity,
-    Window, actions,
+    Action, Anchor, AnyElement, App, AsyncApp, AsyncWindowContext, Axis, Context, Empty, Entity,
+    EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Render, SharedString,
+    Styled, Task, TaskExt, WeakEntity, Window, actions,
 };
 use itertools::Itertools;
 use project::{Fs, Project};
@@ -23,16 +23,16 @@ use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, T
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
     ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, PopoverMenu,
-    SplitButton, Toggleable, Tooltip, prelude::*,
+    SplitButton, Tooltip, prelude::*,
 };
 use util::{ResultExt, TryFutureExt, defer};
 use workspace::{
     ActivateNextPane, ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight,
-    ActivatePaneUp, ActivatePreviousPane, DraggedTab, ItemId, MoveItemToPane,
+    ActivatePaneUp, ActivatePreviousPane, DraggedTab, ItemId, Member, MoveItemToPane,
     MoveItemToPaneInDirection, MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, Pane,
     PaneGroup, SplitDirection, SplitDown, SplitLeft, SplitMode, SplitRight, SplitUp, SwapPaneDown,
     SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, PanelHandle},
+    dock::{DockPosition, Panel, PanelEvent, PanelHandle, tool_window_header, tool_window_tab},
     item::SerializableItem,
     move_active_item, pane,
 };
@@ -40,6 +40,18 @@ use workspace::{
 use anyhow::{Result, anyhow};
 
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
+
+/// The header shows its window buttons while the pointer is anywhere in the panel.
+const HOVER_GROUP: &str = "terminal-panel";
+
+const LOCAL_TAB_NAME: &str = "Local";
+
+/// The shells offered besides the default one, as far as they are installed.
+const OFFERED_SHELLS: &[&str] = if cfg!(windows) {
+    &["pwsh.exe", "powershell.exe", "cmd.exe"]
+} else {
+    &["zsh", "bash", "fish", "nu", "pwsh"]
+};
 
 actions!(
     terminal_panel,
@@ -85,6 +97,15 @@ pub struct TerminalPanel {
     _restoration: Task<()>,
     deferred_tasks: HashMap<TaskId, Task<()>>,
     active: bool,
+    /// The terminals of this panel that have a tab name, to keep the names apart.
+    named_terminals: Vec<WeakEntity<TerminalView>>,
+    shells: Vec<PredefinedShell>,
+}
+
+#[derive(Clone)]
+struct PredefinedShell {
+    label: SharedString,
+    program: String,
 }
 
 impl TerminalPanel {
@@ -104,110 +125,17 @@ impl TerminalPanel {
             _restoration: Task::ready(()),
             deferred_tasks: HashMap::default(),
             active: false,
+            named_terminals: Vec::new(),
+            shells: Vec::new(),
         };
-        terminal_panel.apply_tab_bar_buttons(&terminal_panel.active_pane, cx);
+        cx.spawn(async move |terminal_panel, cx| {
+            let shells = cx.background_spawn(async { installed_shells() }).await;
+            terminal_panel
+                .update(cx, |terminal_panel, _| terminal_panel.shells = shells)
+                .log_err();
+        })
+        .detach();
         terminal_panel
-    }
-
-    pub(crate) fn apply_tab_bar_buttons(
-        &self,
-        terminal_pane: &Entity<Pane>,
-        cx: &mut Context<Self>,
-    ) {
-        terminal_pane.update(cx, |pane, cx| {
-            pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
-                let split_context = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .map(|terminal_view| terminal_view.read(cx).focus_handle.clone());
-                let has_focused_rename_editor = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .is_some_and(|view| view.read(cx).rename_editor_is_focused(window, cx));
-                if !pane.has_focus(window, cx)
-                    && !pane.context_menu_focused(window, cx)
-                    && !has_focused_rename_editor
-                {
-                    return (None, None);
-                }
-                let focus_handle = pane.focus_handle(cx);
-                let right_children = h_flex()
-                    .gap(DynamicSpacing::Base02.rems(cx))
-                    .child(
-                        PopoverMenu::new("terminal-tab-bar-popover-menu")
-                            .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                                Tooltip::text("New…"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.new_item_context_menu_handle.clone())
-                            .menu(move |window, cx| {
-                                let focus_handle = focus_handle.clone();
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zed_actions::Spawn::modal().boxed_clone(),
-                                        )
-                                });
-
-                                Some(menu)
-                            }),
-                    )
-                    .child(
-                        PopoverMenu::new("terminal-pane-tab-bar-split")
-                            .trigger_with_tooltip(
-                                IconButton::new("terminal-pane-split", IconName::Split)
-                                    .icon_size(IconSize::Small),
-                                Tooltip::text("Split Pane"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.split_item_context_menu_handle.clone())
-                            .menu({
-                                move |window, cx| {
-                                    ContextMenu::build(window, cx, |menu, _, _| {
-                                        menu.when_some(
-                                            split_context.clone(),
-                                            |menu, split_context| menu.context(split_context),
-                                        )
-                                        .action("Split Right", SplitRight::default().boxed_clone())
-                                        .action("Split Left", SplitLeft::default().boxed_clone())
-                                        .action("Split Up", SplitUp::default().boxed_clone())
-                                        .action("Split Down", SplitDown::default().boxed_clone())
-                                    })
-                                    .into()
-                                }
-                            }),
-                    )
-                    .child({
-                        let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
-                    })
-                    .into_any_element()
-                    .into();
-                (None, right_children)
-            });
-        });
     }
 
     fn serialization_key(workspace: &Workspace) -> Option<String> {
@@ -274,6 +202,7 @@ impl TerminalPanel {
             self.serialize(cx);
         }
         cx.notify();
+        self.notify_panes(cx);
         if self.active && self.has_no_terminals(cx) {
             let working_directory = self
                 .workspace
@@ -282,6 +211,7 @@ impl TerminalPanel {
                 .flatten();
             Some(self.add_terminal_shell(
                 false,
+                None,
                 working_directory,
                 RevealStrategy::Always,
                 window,
@@ -429,6 +359,18 @@ impl TerminalPanel {
                         })
                     });
                 }
+                if let Some(terminal_view) = item.downcast::<TerminalView>() {
+                    let moved_within_panel = self.center.panes().into_iter().any(|pane| {
+                        pane.read(cx)
+                            .items()
+                            .any(|other| other.item_id() == item.item_id())
+                    });
+                    if !moved_within_panel {
+                        terminal_view.update(cx, |terminal_view, cx| {
+                            terminal_view.set_panel_tab_name(None, cx)
+                        });
+                    }
+                }
                 self.serialize(cx);
             }
             pane::Event::Remove { focus_on_pane } => {
@@ -471,6 +413,9 @@ impl TerminalPanel {
                             item: item.boxed_clone(),
                         });
                     })
+                }
+                if let Some(terminal_view) = item.downcast::<TerminalView>() {
+                    self.name_terminal(terminal_view, cx);
                 }
                 self.serialize(cx);
             }
@@ -582,7 +527,7 @@ impl TerminalPanel {
                 .log_err()?;
 
             panel
-                .update_in(cx, move |terminal_panel, window, cx| {
+                .update_in(cx, move |_, window, cx| {
                     let terminal_view = Box::new(cx.new(|cx| {
                         TerminalView::new(
                             terminal.clone(),
@@ -594,7 +539,6 @@ impl TerminalPanel {
                         )
                     }));
                     let pane = new_terminal_pane(weak_workspace, project, is_zoomed, window, cx);
-                    terminal_panel.apply_tab_bar_buttons(&pane, cx);
                     pane.update(cx, |pane, cx| {
                         pane.add_item(terminal_view, true, true, None, window, cx);
                     });
@@ -619,6 +563,7 @@ impl TerminalPanel {
             .update(cx, |panel, cx| {
                 panel.add_terminal_shell(
                     action.local,
+                    None,
                     Some(action.working_directory.clone()),
                     RevealStrategy::Always,
                     window,
@@ -767,6 +712,7 @@ impl TerminalPanel {
             .update(cx, |this, cx| {
                 this.add_terminal_shell(
                     action.local,
+                    None,
                     default_working_directory(workspace, cx),
                     RevealStrategy::Always,
                     window,
@@ -1021,6 +967,7 @@ impl TerminalPanel {
     fn add_terminal_shell(
         &mut self,
         force_local: bool,
+        program: Option<String>,
         cwd: Option<PathBuf>,
         reveal_strategy: RevealStrategy,
         window: &mut Window,
@@ -1038,7 +985,10 @@ impl TerminalPanel {
                     .await
             } else {
                 project
-                    .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
+                    .update(cx, |project, cx| match program {
+                        Some(program) => project.create_terminal_with_program(program, cwd, cx),
+                        None => project.create_terminal_shell(cwd, cx),
+                    })
                     .await
             };
 
@@ -1102,6 +1052,7 @@ impl TerminalPanel {
     ) -> Task<Result<WeakEntity<Terminal>>> {
         self.pending_terminals_to_add += 1;
         cx.notify();
+        self.notify_panes(cx);
         let decrement_when_cancelled = defer({
             let terminal_panel = cx.weak_entity();
             let cx = cx.to_async();
@@ -1134,6 +1085,98 @@ impl TerminalPanel {
     fn finish_pending_terminal(&mut self, cx: &mut Context<Self>) {
         self.pending_terminals_to_add = self.pending_terminals_to_add.saturating_sub(1);
         cx.notify();
+        self.notify_panes(cx);
+    }
+
+    /// The panes are cached, so their headers must be told when the panel changes.
+    fn notify_panes(&self, cx: &mut Context<Self>) {
+        let panes = self.center.panes().into_iter().cloned().collect::<Vec<_>>();
+        cx.defer(move |cx| {
+            for pane in panes {
+                pane.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+
+    fn name_terminal(&mut self, terminal_view: Entity<TerminalView>, cx: &mut Context<Self>) {
+        self.named_terminals.retain(|named| {
+            named
+                .upgrade()
+                .is_some_and(|named| named.read(cx).panel_tab_name().is_some())
+        });
+        if terminal_view.read(cx).panel_tab_name().is_some() {
+            return;
+        }
+        let is_remote = terminal_view
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .is_remote_terminal();
+        let name = self.next_tab_name(&self.base_tab_name(is_remote, cx), cx);
+        terminal_view.update(cx, |terminal_view, cx| {
+            terminal_view.set_panel_tab_name(Some(name), cx)
+        });
+        self.named_terminals.push(terminal_view.downgrade());
+    }
+
+    /// "Local", or the name of the host for a terminal that runs there.
+    fn base_tab_name(&self, is_remote: bool, cx: &App) -> String {
+        is_remote
+            .then(|| self.workspace.upgrade())
+            .flatten()
+            .and_then(|workspace| {
+                let project = workspace.read(cx).project().read(cx);
+                project
+                    .remote_connection_options(cx)
+                    .map(|options| options.display_name())
+            })
+            .unwrap_or_else(|| LOCAL_TAB_NAME.to_string())
+    }
+
+    fn next_tab_name(&self, base: &str, cx: &App) -> SharedString {
+        let taken = self
+            .named_terminals
+            .iter()
+            .filter_map(|named| named.upgrade())
+            .filter_map(|named| {
+                let named = named.read(cx);
+                if named.terminal().read(cx).task().is_some() {
+                    return None;
+                }
+                named.panel_tab_name().cloned()
+            })
+            .collect::<HashSet<_>>();
+        let mut name = SharedString::from(base.to_string());
+        let mut number = 1;
+        while taken.contains(&name) {
+            number += 1;
+            name = format!("{base} ({number})").into();
+        }
+        name
+    }
+
+    fn new_terminal_in(
+        &mut self,
+        pane: Entity<Pane>,
+        program: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_pane = pane;
+        let working_directory = self
+            .workspace
+            .update(cx, |workspace, cx| default_working_directory(workspace, cx))
+            .log_err()
+            .flatten();
+        self.add_terminal_shell(
+            false,
+            program,
+            working_directory,
+            RevealStrategy::Always,
+            window,
+            cx,
+        )
+        .detach_and_log_err(cx);
     }
 
     fn serialize(&mut self, cx: &mut Context<Self>) {
@@ -1415,6 +1458,11 @@ pub fn new_terminal_pane(
         pane.set_zoomed(zoomed, cx);
         pane.display_nav_history_buttons(None);
         pane.set_should_display_tab_bar(|_, _| true);
+        pane.set_in_tool_window();
+        pane.set_render_tab_bar(cx, {
+            let terminal_panel = terminal_panel.downgrade();
+            move |pane, window, cx| render_header(&terminal_panel, pane, window, cx)
+        });
         pane.set_zoom_out_on_close(false);
 
         let split_closure_terminal_panel = terminal_panel.downgrade();
@@ -1464,6 +1512,317 @@ pub fn new_terminal_pane(
     cx.observe(&pane, |_, _, cx| cx.notify()).detach();
 
     pane
+}
+
+/// The pane whose header is at the right end of the panel's top edge.
+fn top_right_pane(member: &Member) -> Option<&Entity<Pane>> {
+    match member {
+        Member::Pane(pane) => Some(pane),
+        Member::Axis(axis) => match axis.axis {
+            Axis::Horizontal => axis.members.last(),
+            Axis::Vertical => axis.members.first(),
+        }
+        .and_then(top_right_pane),
+    }
+}
+
+/// The header of the tool window. While the panel is split, each part has one with its own tabs,
+/// the first with the title and the top right one with the window buttons.
+fn render_header(
+    terminal_panel: &WeakEntity<TerminalPanel>,
+    pane: &mut Pane,
+    window: &mut Window,
+    cx: &mut Context<Pane>,
+) -> AnyElement {
+    let Some(terminal_panel) = terminal_panel.upgrade() else {
+        return Empty.into_any_element();
+    };
+    let this_pane = cx.entity();
+    let (shows_title, shows_window_buttons, starting_tab, panel_focus_handle) = {
+        let panel = terminal_panel.read(cx);
+        let waiting = panel.restoring || panel.pending_terminals_to_add > 0;
+        let starting_tab = (waiting && pane.items_len() == 0 && panel.active_pane == this_pane)
+            .then(|| {
+                let project_is_remote = panel.workspace.upgrade().is_some_and(|workspace| {
+                    workspace.read(cx).project().read(cx).is_via_remote_server()
+                });
+                panel.next_tab_name(&panel.base_tab_name(project_is_remote, cx), cx)
+            });
+        (
+            panel.center.first_pane() == this_pane,
+            top_right_pane(&panel.center.root) == Some(&this_pane),
+            starting_tab,
+            panel.focus_handle.clone(),
+        )
+    };
+    let focused = panel_focus_handle.contains_focused(window, cx);
+    let tabs = pane.render_tabs(window, cx);
+    let tab_strip = pane
+        .render_tab_strip("terminal-tabs", tabs, cx)
+        .min_w_0()
+        .gap(spec_rems(2.));
+    let drop_target = pane.render_tab_bar_drop_target(pane.items_len(), cx);
+
+    let new_terminal_button = IconButton::new("terminal-header-new", IconName::Plus)
+        .icon_size(IconSize::Medium)
+        .tooltip(Tooltip::for_action_title(
+            "New Terminal",
+            &workspace::NewTerminal::default(),
+        ))
+        .on_click({
+            let terminal_panel = terminal_panel.downgrade();
+            let this_pane = this_pane.clone();
+            move |_, window, cx| {
+                terminal_panel
+                    .update(cx, |terminal_panel, cx| {
+                        terminal_panel.new_terminal_in(this_pane.clone(), None, window, cx)
+                    })
+                    .log_err();
+            }
+        });
+    let sessions_button = PopoverMenu::new("terminal-header-sessions")
+        .trigger_with_tooltip(
+            IconButton::new("terminal-header-sessions-trigger", IconName::ChevronDown)
+                .icon_size(IconSize::Medium),
+            Tooltip::text("New Predefined Session"),
+        )
+        .anchor(Anchor::TopLeft)
+        .with_handle(pane.new_item_context_menu_handle.clone())
+        .menu({
+            let terminal_panel = terminal_panel.downgrade();
+            let this_pane = this_pane.downgrade();
+            move |window, cx| sessions_menu(&terminal_panel, &this_pane, window, cx)
+        });
+
+    let window_buttons = shows_window_buttons.then(|| {
+        let menu_handle = pane.split_item_context_menu_handle.clone();
+        h_flex()
+            .flex_none()
+            .gap(spec_rems(2.))
+            .when(!focused && !menu_handle.is_deployed(), |this| {
+                this.invisible()
+                    .group_hover(HOVER_GROUP, |style| style.visible())
+            })
+            .child(
+                PopoverMenu::new("terminal-header-more")
+                    .trigger_with_tooltip(
+                        IconButton::new("terminal-header-more-trigger", IconName::EllipsisVertical)
+                            .icon_size(IconSize::Medium),
+                        Tooltip::text("More Actions"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .with_handle(menu_handle)
+                    .menu({
+                        let terminal_panel = terminal_panel.downgrade();
+                        move |window, cx| more_menu(&terminal_panel, window, cx)
+                    }),
+            )
+            .child(
+                IconButton::new("terminal-header-hide", IconName::Dash)
+                    .icon_size(IconSize::Medium)
+                    .tooltip(Tooltip::text("Hide"))
+                    .on_click({
+                        let terminal_panel = terminal_panel.downgrade();
+                        move |_, _, cx| {
+                            terminal_panel
+                                .update(cx, |_, cx| cx.emit(PanelEvent::Close))
+                                .log_err();
+                        }
+                    }),
+            )
+    });
+
+    tool_window_header()
+        .debug_selector(|| "terminal-header".into())
+        .justify_start()
+        .border_b_1()
+        .border_color(cx.theme().colors().border_variant)
+        .when(shows_title, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "terminal-header-title".into())
+                    .flex_none()
+                    .px(spec_rems(4.))
+                    .mr(spec_rems(2.))
+                    .child(Label::new("Terminal")),
+            )
+        })
+        .child(tab_strip)
+        .when_some(starting_tab, |this, name| {
+            this.child(
+                tool_window_tab("terminal-starting-tab", name, true, focused, cx)
+                    .debug_selector(|| "terminal-starting-tab".into())
+                    .child(
+                        Icon::new(IconName::ArrowCircle)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted)
+                            .with_rotate_animation(2),
+                    ),
+            )
+        })
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(spec_rems(2.))
+                .child(new_terminal_button)
+                .child(sessions_button),
+        )
+        .child(drop_target)
+        .children(window_buttons)
+        .into_any_element()
+}
+
+fn sessions_menu(
+    terminal_panel: &WeakEntity<TerminalPanel>,
+    pane: &WeakEntity<Pane>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ContextMenu>> {
+    let panel = terminal_panel.upgrade()?;
+    let panel = panel.read(cx);
+    // The shells found on this computer say nothing about the host of a remote project.
+    let project_is_local = panel
+        .workspace
+        .upgrade()
+        .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local());
+    let shells = if project_is_local {
+        panel.shells.clone()
+    } else {
+        Vec::new()
+    };
+    let terminal_panel = terminal_panel.clone();
+    let pane = pane.clone();
+    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+        let has_shells = !shells.is_empty();
+        for shell in shells {
+            let terminal_panel = terminal_panel.clone();
+            let pane = pane.clone();
+            menu = menu.entry(shell.label, None, move |window, cx| {
+                let Some(pane) = pane.upgrade() else {
+                    return;
+                };
+                terminal_panel
+                    .update(cx, |terminal_panel, cx| {
+                        let program = Some(shell.program.clone());
+                        terminal_panel.new_terminal_in(pane, program, window, cx)
+                    })
+                    .log_err();
+            });
+        }
+        if has_shells {
+            menu = menu.separator();
+        }
+        menu.action("Settings", terminal_settings_action())
+    }))
+}
+
+fn terminal_settings_action() -> Box<dyn Action> {
+    zed_actions::OpenSettingsPage {
+        page: "Terminal".to_string(),
+        target: None,
+    }
+    .boxed_clone()
+}
+
+fn more_menu(
+    terminal_panel: &WeakEntity<TerminalPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ContextMenu>> {
+    let panel = terminal_panel.upgrade()?;
+    let pane = panel.read(cx).active_pane.clone();
+    let pane = pane.read(cx);
+    let terminal_view = pane
+        .active_item()
+        .and_then(|item| item.downcast::<TerminalView>());
+    let can_rename = terminal_view
+        .as_ref()
+        .is_some_and(|view| view.read(cx).terminal().read(cx).task().is_none());
+    let focus_handle = terminal_view
+        .map(|view| view.focus_handle(cx))
+        .unwrap_or_else(|| pane.focus_handle(cx));
+    let zoomed = pane.is_zoomed();
+    let terminal_panel = terminal_panel.clone();
+    Some(ContextMenu::build(window, cx, move |menu, _, _| {
+        menu.context(focus_handle)
+            .action("Split Right", SplitRight::default().boxed_clone())
+            .action("Split Left", SplitLeft::default().boxed_clone())
+            .action("Split Up", SplitUp::default().boxed_clone())
+            .action("Split Down", SplitDown::default().boxed_clone())
+            .separator()
+            .action(
+                "Find in Terminal",
+                zed_actions::buffer_search::Deploy::find().boxed_clone(),
+            )
+            .when(can_rename, |menu| {
+                menu.action("Rename", crate::RenameTerminal.boxed_clone())
+            })
+            .action(
+                if zoomed { "Zoom Out" } else { "Zoom In" },
+                ToggleZoom.boxed_clone(),
+            )
+            .action("Spawn Task", zed_actions::Spawn::modal().boxed_clone())
+            .separator()
+            .action("Settings", terminal_settings_action())
+            .entry("Hide", None, move |_, cx| {
+                terminal_panel
+                    .update(cx, |_, cx| cx.emit(PanelEvent::Close))
+                    .log_err();
+            })
+    }))
+}
+
+fn installed_shells() -> Vec<PredefinedShell> {
+    let listed = if cfg!(unix) {
+        std::fs::read_to_string("/etc/shells")
+            .log_err()
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![PathBuf::from(util::get_system_shell())];
+    for name in OFFERED_SHELLS {
+        paths.extend(
+            listed
+                .lines()
+                .map(|line| PathBuf::from(line.trim()))
+                .filter(|path| path.file_name().is_some_and(|file| file == *name)),
+        );
+        paths.extend(std::env::split_paths(&search_path).map(|directory| directory.join(name)));
+    }
+    paths.retain(|path| path.is_absolute() && path.is_file());
+    predefined_shells(paths)
+}
+
+/// One entry for each shell, named after its program, or with its path where two share a name.
+fn predefined_shells(paths: Vec<PathBuf>) -> Vec<PredefinedShell> {
+    let paths = paths
+        .into_iter()
+        .unique_by(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect::<Vec<_>>();
+    let name = |path: &PathBuf| {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    paths
+        .iter()
+        .map(|path| {
+            let program = path.to_string_lossy().into_owned();
+            let label = name(path);
+            let shared = paths.iter().filter(|other| name(other) == label).count() > 1;
+            let label = if shared {
+                format!("{label} ({program})")
+            } else {
+                label
+            };
+            PredefinedShell {
+                label: label.into(),
+                program,
+            }
+        })
+        .collect()
 }
 
 async fn wait_for_terminals_tasks(
@@ -1566,37 +1925,13 @@ impl Render for TerminalPanel {
                 (callbacks.wrap_div_with_search_actions)(div(), self.active_pane.clone())
             })
             .unwrap_or_else(div);
-        let no_items_in_panes = self
-            .center
-            .panes()
-            .into_iter()
-            .all(|pane| pane.read(cx).items_len() == 0);
-        let waiting_for_terminals = self.restoring || self.pending_terminals_to_add > 0;
-        let restoring_placeholder = (waiting_for_terminals && no_items_in_panes).then(|| {
-            let label = if self.restoring {
-                "Restoring terminals…"
-            } else {
-                "Starting terminal…"
-            };
-            h_flex()
-                .absolute()
-                .inset_0()
-                .justify_center()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .color(Color::Muted)
-                        .size(IconSize::Small)
-                        .with_rotate_animation(2),
-                )
-                .child(Label::new(label).color(Color::Muted))
-        });
         self.workspace
             .update(cx, |workspace, cx| {
                 registrar
                     .track_focus(&self.focus_handle)
                     .size_full()
                     .relative()
+                    .group(HOVER_GROUP)
                     .child(self.center.render(
                         workspace.zoomed_item(),
                         None,
@@ -1610,7 +1945,6 @@ impl Render for TerminalPanel {
                         window,
                         cx,
                     ))
-                    .children(restoring_placeholder)
             })
             .ok()
             .map(|div| {
@@ -1842,7 +2176,7 @@ impl Panel for TerminalPanel {
                 return;
             };
 
-            this.add_terminal_shell(false, kind, RevealStrategy::Always, window, cx)
+            this.add_terminal_shell(false, None, kind, RevealStrategy::Always, window, cx)
                 .detach_and_log_err(cx)
         })
     }
@@ -1995,7 +2329,14 @@ mod tests {
             let task = window_handle
                 .update(cx, |_, window, cx| {
                     terminal_panel.update(cx, |panel, cx| {
-                        panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                        panel.add_terminal_shell(
+                            false,
+                            None,
+                            None,
+                            RevealStrategy::Always,
+                            window,
+                            cx,
+                        )
                     })
                 })
                 .unwrap();
@@ -2094,6 +2435,7 @@ mod tests {
                     terminal_panel.add_terminal_shell(
                         false,
                         None,
+                        None,
                         RevealStrategy::Always,
                         window,
                         cx,
@@ -2186,7 +2528,7 @@ mod tests {
             .update(cx, |_, window, cx| {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     let task =
-                        terminal_panel.add_terminal_shell(false, None, RevealStrategy::Never, window, cx);
+                        terminal_panel.add_terminal_shell(false, None, None, RevealStrategy::Never, window, cx);
                     assert_eq!(
                         terminal_panel.pending_terminals_to_add, 1,
                         "pending count should be incremented synchronously to avoid double default terminal spawns"
@@ -2228,6 +2570,7 @@ mod tests {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     let task = terminal_panel.add_terminal_shell(
                         false,
+                        None,
                         None,
                         RevealStrategy::Never,
                         window,
@@ -2321,6 +2664,7 @@ mod tests {
                     terminal_panel.add_terminal_shell(
                         false,
                         None,
+                        None,
                         RevealStrategy::Never,
                         window,
                         cx,
@@ -2389,6 +2733,7 @@ mod tests {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     terminal_panel.add_terminal_shell(
                         false,
+                        None,
                         None,
                         RevealStrategy::Never,
                         window,
@@ -2462,6 +2807,7 @@ mod tests {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     terminal_panel.add_terminal_shell(
                         false,
+                        None,
                         None,
                         RevealStrategy::Never,
                         window,
@@ -2548,6 +2894,7 @@ mod tests {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     terminal_panel.add_terminal_shell(
                         true,
+                        None,
                         None,
                         RevealStrategy::Always,
                         window,
@@ -2706,7 +3053,14 @@ mod tests {
 
         terminal_panel
             .update_in(cx, |terminal_panel, window, cx| {
-                terminal_panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                terminal_panel.add_terminal_shell(
+                    false,
+                    None,
+                    None,
+                    RevealStrategy::Always,
+                    window,
+                    cx,
+                )
             })
             .await
             .expect("Failed to spawn a panel terminal");
@@ -2757,7 +3111,14 @@ mod tests {
 
         terminal_panel
             .update_in(cx, |terminal_panel, window, cx| {
-                terminal_panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                terminal_panel.add_terminal_shell(
+                    false,
+                    None,
+                    None,
+                    RevealStrategy::Always,
+                    window,
+                    cx,
+                )
             })
             .await
             .expect("Failed to spawn a panel terminal");
@@ -2887,7 +3248,14 @@ mod tests {
 
         terminal_panel
             .update_in(cx, |terminal_panel, window, cx| {
-                terminal_panel.add_terminal_shell(false, None, RevealStrategy::Never, window, cx)
+                terminal_panel.add_terminal_shell(
+                    false,
+                    None,
+                    None,
+                    RevealStrategy::Never,
+                    window,
+                    cx,
+                )
             })
             .await
             .expect("Failed to spawn a panel terminal");
@@ -3006,7 +3374,14 @@ mod tests {
             window_handle
                 .update(cx, |_, window, cx| {
                     terminal_panel.update(cx, |panel, cx| {
-                        panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                        panel.add_terminal_shell(
+                            false,
+                            None,
+                            None,
+                            RevealStrategy::Always,
+                            window,
+                            cx,
+                        )
                     })
                 })
                 .expect("Failed to update workspace")
@@ -3233,7 +3608,7 @@ mod tests {
         window_handle
             .update(cx, |_, window, cx| {
                 terminal_panel.update(cx, |panel, cx| {
-                    panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                    panel.add_terminal_shell(false, None, None, RevealStrategy::Always, window, cx)
                 })
             })
             .expect("Failed to update workspace")
@@ -3415,7 +3790,7 @@ mod tests {
         window_handle
             .update(cx, |_, window, cx| {
                 terminal_panel.update(cx, |panel, cx| {
-                    panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                    panel.add_terminal_shell(false, None, None, RevealStrategy::Always, window, cx)
                 })
             })
             .expect("Failed to update workspace")
@@ -3487,6 +3862,362 @@ mod tests {
                 settings.workspace.max_tabs = value.map(|v| NonZero::new(v).unwrap())
             });
         });
+    }
+
+    /// A window with a folder, since one without shows the Welcome screen instead of the docks.
+    async fn init_project_window_with_panel(
+        cx: &mut TestAppContext,
+    ) -> (gpui::WindowHandle<MultiWorkspace>, Entity<TerminalPanel>) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", serde_json::json!({ "file.txt": "" }))
+            .await;
+        let project = Project::test(fs, ["/project".as_ref()], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let terminal_panel = window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+                    workspace.add_panel(panel.clone(), window, cx);
+                    panel
+                })
+            })
+            .expect("failed to add the terminal panel");
+        (window_handle, terminal_panel)
+    }
+
+    fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds(selector).is_some()
+    }
+
+    fn center_of(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<Pixels> {
+        assert!(shows(cx, selector), "{selector} is not drawn");
+        cx.debug_bounds(selector)
+            .expect("checked to be drawn")
+            .center()
+    }
+
+    async fn add_shell(
+        terminal_panel: &Entity<TerminalPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<TerminalView> {
+        terminal_panel
+            .update_in(cx, |terminal_panel, window, cx| {
+                terminal_panel.add_terminal_shell(
+                    false,
+                    None,
+                    None,
+                    RevealStrategy::Always,
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("failed to start a shell");
+        cx.run_until_parked();
+        terminal_panel.read_with(cx, |terminal_panel, cx| {
+            terminal_panel
+                .active_pane
+                .read(cx)
+                .active_item()
+                .and_then(|item| item.downcast::<TerminalView>())
+                .expect("the new terminal is the active one")
+        })
+    }
+
+    fn rename(terminal_view: &Entity<TerminalView>, name: &str, cx: &mut VisualTestContext) {
+        terminal_view.update(cx, |terminal_view, cx| {
+            terminal_view.set_custom_title(Some(name.to_string()), cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// For each part of the panel, the custom titles and else the tab names of its terminals.
+    fn tabs_of_panes(
+        terminal_panel: &Entity<TerminalPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<Vec<String>> {
+        terminal_panel.read_with(cx, |terminal_panel, cx| {
+            terminal_panel
+                .center
+                .panes()
+                .into_iter()
+                .map(|pane| {
+                    pane.read(cx)
+                        .items()
+                        .filter_map(|item| item.downcast::<TerminalView>())
+                        .map(|view| {
+                            let view = view.read(cx);
+                            view.custom_title()
+                                .map(str::to_string)
+                                .or_else(|| view.panel_tab_name().map(ToString::to_string))
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_header_tabs_follow_the_panes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_project_window_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        let first = add_shell(&terminal_panel, cx).await;
+        let second = add_shell(&terminal_panel, cx).await;
+        assert_eq!(tabs_of_panes(&terminal_panel, cx), [["Local", "Local (2)"]]);
+        assert!(shows(cx, "terminal-header"));
+        assert!(shows(cx, "terminal-header-title"));
+
+        rename(&first, "one", cx);
+        rename(&second, "two", cx);
+        assert!(shows(cx, "TERMINAL-TAB-one"));
+        assert!(shows(cx, "TERMINAL-TAB-two"));
+
+        let position = center_of(cx, "TERMINAL-TAB-one");
+        cx.simulate_click(position, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let pane =
+            terminal_panel.read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone());
+        assert_eq!(pane.read_with(cx, |pane, _| pane.active_item_index()), 0);
+
+        let third = add_shell(&terminal_panel, cx).await;
+        rename(&third, "three", cx);
+        assert!(shows(cx, "TERMINAL-TAB-three"));
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(third.entity_id(), SaveIntent::Skip, window, cx)
+        })
+        .await
+        .expect("failed to close the terminal");
+        cx.run_until_parked();
+        assert!(!shows(cx, "TERMINAL-TAB-three"));
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.split(SplitDirection::Right, SplitMode::MovePane, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs_of_panes(&terminal_panel, cx), [["two"], ["one"]]);
+        terminal_panel.read_with(cx, |terminal_panel, _| {
+            assert_eq!(
+                top_right_pane(&terminal_panel.center.root),
+                terminal_panel.center.panes().last().copied()
+            );
+        });
+        assert!(shows(cx, "TERMINAL-TAB-one"));
+        assert!(shows(cx, "TERMINAL-TAB-two"));
+        let first_position = center_of(cx, "TERMINAL-TAB-two");
+        let second_position = center_of(cx, "TERMINAL-TAB-one");
+        assert!(first_position.x < second_position.x);
+
+        cx.simulate_mouse_down(
+            second_position,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            first_position,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            first_position,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(tabs_of_panes(&terminal_panel, cx), [["one", "two"]]);
+        assert!(shows(cx, "terminal-header-title"));
+        first.read_with(cx, |first, _| {
+            assert_eq!(
+                first.panel_tab_name().map(ToString::to_string),
+                Some("Local".to_string()),
+                "a terminal keeps its name while it moves within the panel"
+            );
+        });
+
+        rename(&first, "", cx);
+        let pane =
+            terminal_panel.read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(first.entity_id(), SaveIntent::Skip, window, cx)
+        })
+        .await
+        .expect("failed to close the terminal");
+        cx.run_until_parked();
+        let replacement = add_shell(&terminal_panel, cx).await;
+        assert_eq!(
+            tabs_of_panes(&terminal_panel, cx),
+            [["two", "Local"]],
+            "the name of a closed terminal is free again"
+        );
+
+        let center_pane = window_handle
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().read(cx).active_pane().clone()
+            })
+            .expect("failed to read the editor area");
+        cx.update(|window, cx| {
+            workspace::move_item(
+                &pane,
+                &center_pane,
+                replacement.entity_id(),
+                0,
+                true,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs_of_panes(&terminal_panel, cx), [["two"]]);
+        replacement.read_with(cx, |replacement, _| {
+            assert_eq!(replacement.panel_tab_name(), None);
+        });
+        cx.update(|window, cx| {
+            workspace::move_item(
+                &center_pane,
+                &pane,
+                replacement.entity_id(),
+                1,
+                true,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs_of_panes(&terminal_panel, cx), [["two", "Local"]]);
+    }
+
+    #[gpui::test]
+    async fn test_header_tabs_are_restored_after_a_restart(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        window_handle
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.set_random_database_id(cx)
+            })
+            .expect("failed to set the database id");
+        let workspace = window_handle
+            .update(cx, |multi_workspace, _, _| {
+                multi_workspace.workspace().clone()
+            })
+            .expect("failed to read the workspace");
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        // Renamed tabs are stored in a table that refers to the saved workspace.
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        cx.run_until_parked();
+
+        let first = add_shell(&terminal_panel, cx).await;
+        add_shell(&terminal_panel, cx).await;
+        let third = add_shell(&terminal_panel, cx).await;
+        rename(&first, "server", cx);
+        let pane =
+            terminal_panel.read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone());
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.active_item().map(|item| item.item_id())),
+            Some(third.entity_id())
+        );
+        pane.update_in(cx, |pane, window, cx| {
+            pane.split(SplitDirection::Right, SplitMode::MovePane, window, cx)
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let before = tabs_of_panes(&terminal_panel, cx);
+        assert_eq!(before, [vec!["server", "Local (2)"], vec!["Local (3)"]]);
+
+        let restored_panel = cx
+            .update(|window, cx| {
+                let workspace = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(workspace, cx.clone()).await
+                })
+            })
+            .await
+            .expect("failed to load the panel");
+        let restoration = restored_panel.update(cx, |restored_panel, _| {
+            std::mem::replace(&mut restored_panel._restoration, Task::ready(()))
+        });
+        restoration.await;
+        cx.run_until_parked();
+
+        assert_eq!(tabs_of_panes(&restored_panel, cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_starting_terminal_shows_a_tab_and_no_editor_hints(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        cx.update(|cx| {
+            workspace::set_empty_pane_hints(
+                vec![workspace::EmptyPaneHint {
+                    label: "Go to File".into(),
+                    action: None,
+                }],
+                cx,
+            )
+        });
+        let (window_handle, terminal_panel) = init_project_window_with_panel(cx).await;
+        window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                terminal_panel.update(cx, |terminal_panel, _| terminal_panel.restoring = true);
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_panel::<TerminalPanel>(window, cx);
+                })
+            })
+            .expect("failed to open the terminal panel");
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        // The empty editor area offers its hints. With a file open there, only the panel could.
+        assert!(shows(cx, "empty-pane-hints"));
+        window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let item = cx.new(workspace::item::test::TestItem::new);
+                    workspace.add_item_to_active_pane(Box::new(item), None, false, window, cx);
+                })
+            })
+            .expect("failed to open an item in the editor area");
+
+        assert!(shows(cx, "terminal-header-title"));
+        assert!(shows(cx, "terminal-starting-tab"));
+        assert!(!shows(cx, "empty-pane-hints"));
+
+        terminal_panel.update(cx, |terminal_panel, cx| {
+            terminal_panel.restoring = false;
+            terminal_panel.notify_panes(cx);
+        });
+        cx.run_until_parked();
+        assert!(shows(cx, "terminal-header"));
+        assert!(!shows(cx, "terminal-starting-tab"));
+    }
+
+    #[test]
+    fn test_shells_that_share_a_name_are_told_apart() {
+        let shells = predefined_shells(vec![
+            PathBuf::from("/bin/zsh"),
+            PathBuf::from("/bin/bash"),
+            PathBuf::from("/opt/tools/bin/bash"),
+            PathBuf::from("/bin/zsh"),
+        ]);
+        let labels = shells
+            .iter()
+            .map(|shell| shell.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["zsh", "bash (/bin/bash)", "bash (/opt/tools/bin/bash)"]
+        );
     }
 
     pub fn init_test(cx: &mut TestAppContext) {

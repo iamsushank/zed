@@ -47,7 +47,7 @@ use ui::{
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
-use util::ResultExt;
+use util::{ResultExt, truncate_and_trailoff};
 use workspace::{
     CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, Pane,
     ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
@@ -66,6 +66,22 @@ struct ImeState {
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+
+const MAX_TAB_TITLE_CHARS: usize = 25;
+
+/// While one of these is in the foreground, the terminal is waiting at its prompt.
+const SHELL_NAMES: [&str; 10] = [
+    "bash",
+    "cmd",
+    "dash",
+    "fish",
+    "ksh",
+    "nu",
+    "powershell",
+    "pwsh",
+    "tcsh",
+    "zsh",
+];
 
 /// Sends the specified text directly to the terminal.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Action)]
@@ -133,6 +149,10 @@ pub struct TerminalView {
     blinking_terminal_enabled: bool,
     needs_serialize: bool,
     custom_title: Option<String>,
+    /// The name of the tab while the terminal is in the terminal panel, such as "Local (2)".
+    panel_tab_name: Option<SharedString>,
+    /// What a program running in the shell calls itself.
+    program_title: Option<String>,
     hover: Option<HoverTarget>,
     hover_tooltip_update: Task<()>,
     workspace_id: Option<WorkspaceId>,
@@ -277,6 +297,8 @@ impl TerminalView {
             scroll_handle,
             needs_serialize: false,
             custom_title: None,
+            panel_tab_name: None,
+            program_title: None,
             ime_state: None,
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
@@ -472,6 +494,57 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn panel_tab_name(&self) -> Option<&SharedString> {
+        self.panel_tab_name.as_ref()
+    }
+
+    pub(crate) fn set_panel_tab_name(
+        &mut self,
+        name: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel_tab_name != name {
+            self.panel_tab_name = name;
+            cx.emit(ItemEvent::UpdateTab);
+            cx.notify();
+        }
+    }
+
+    /// The label of the tab: the name the user gave, else the one it has on its own.
+    fn displayed_title(&self, cx: &App) -> String {
+        self.custom_title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| self.default_title(cx))
+    }
+
+    /// In the terminal panel the title of the running program or else the name of the tab,
+    /// elsewhere the title of the terminal.
+    fn default_title(&self, cx: &App) -> String {
+        let terminal = self.terminal.read(cx);
+        match &self.panel_tab_name {
+            Some(name) if terminal.task().is_none() => terminal
+                .title_override()
+                .map(str::to_owned)
+                .or_else(|| self.program_title.clone())
+                .unwrap_or_else(|| name.to_string()),
+            _ => terminal.title(true),
+        }
+    }
+
+    fn update_program_title(&mut self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.read(cx);
+        let runs_a_program = terminal
+            .foreground_process_command_name()
+            .is_some_and(|command| !SHELL_NAMES.contains(&command.trim_start_matches('-')));
+        let program_title = (runs_a_program && !terminal.breadcrumb_text.trim().is_empty())
+            .then(|| truncate_and_trailoff(terminal.breadcrumb_text.trim(), MAX_TAB_TITLE_CHARS));
+        if self.program_title != program_title {
+            self.program_title = program_title;
+            cx.emit(ItemEvent::UpdateTab);
+        }
+    }
+
     pub(crate) fn mark_needs_serialize(&mut self, cx: &mut Context<Self>) {
         self.needs_serialize = true;
         cx.emit(ItemEvent::UpdateTab);
@@ -499,8 +572,7 @@ impl TerminalView {
             } else {
                 // Only set custom_title if the text differs from the terminal's dynamic title.
                 // This prevents subtle layout changes when clicking away without making changes.
-                let terminal_title = self.terminal.read(cx).title(true);
-                if new_label == terminal_title {
+                if new_label == self.default_title(cx) {
                     None
                 } else {
                     Some(new_label)
@@ -522,10 +594,7 @@ impl TerminalView {
             return;
         }
 
-        let current_label = self
-            .custom_title
-            .clone()
-            .unwrap_or_else(|| self.terminal.read(cx).title(true));
+        let current_label = self.displayed_title(cx);
 
         let rename_editor = cx.new(|cx| Editor::single_line(window, cx));
         let rename_editor_subscription = cx.subscribe_in(&rename_editor, window, {
@@ -1117,6 +1186,7 @@ impl TerminalView {
     ) {
         self._terminal_subscriptions =
             subscribe_for_terminal_events(&terminal, self.workspace.clone(), window, cx);
+        self.program_title = None;
         self.terminal = terminal;
     }
 
@@ -1218,6 +1288,7 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::TitleChanged => {
+                    terminal_view.update_program_title(cx);
                     cx.emit(ItemEvent::UpdateTab);
                 }
 
@@ -1278,7 +1349,10 @@ fn subscribe_for_terminal_events(
                         cx,
                     ),
                 },
-                Event::BreadcrumbsChanged => cx.emit(ItemEvent::UpdateBreadcrumbs),
+                Event::BreadcrumbsChanged => {
+                    terminal_view.update_program_title(cx);
+                    cx.emit(ItemEvent::UpdateBreadcrumbs);
+                }
                 Event::CloseTerminal => cx.emit(ItemEvent::CloseItem),
                 Event::SelectionsChanged => {
                     window.invalidate_character_coordinates();
@@ -1549,12 +1623,8 @@ impl Item for TerminalView {
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         let terminal = self.terminal().read(cx);
-        let title = self
-            .custom_title
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| terminal.title(true));
+        let title = self.displayed_title(cx);
+        let in_panel = self.panel_tab_name.is_some();
 
         let (icon, icon_color, rerun_button) = match terminal.task() {
             Some(terminal_task) => match &terminal_task.status {
@@ -1580,6 +1650,12 @@ impl Item for TerminalView {
             },
             None => (IconName::Terminal, Color::Muted, None),
         };
+        let shows_icon = !in_panel || terminal.task().is_some();
+        let text_color = if in_panel {
+            Color::Default
+        } else {
+            params.text_color()
+        };
 
         let self_handle = self.self_handle.clone();
         h_flex()
@@ -1593,32 +1669,38 @@ impl Item for TerminalView {
                     .update(cx, |this, cx| this.rename_terminal(action, window, cx))
                     .ok();
             })
-            .child(
-                h_flex()
-                    .group("term-tab-icon")
-                    .child(
-                        div()
-                            .when(rerun_button.is_some(), |this| {
-                                this.hover(|style| style.invisible().w_0())
-                            })
-                            .child(Icon::new(icon).color(icon_color)),
-                    )
-                    .when_some(rerun_button, |this, rerun_button| {
-                        this.child(
+            .when(shows_icon, |this| {
+                this.child(
+                    h_flex()
+                        .group("term-tab-icon")
+                        .child(
                             div()
-                                .absolute()
-                                .visible_on_hover("term-tab-icon")
-                                .child(rerun_button),
+                                .when(rerun_button.is_some(), |this| {
+                                    this.hover(|style| style.invisible().w_0())
+                                })
+                                .child(Icon::new(icon).color(icon_color)),
                         )
-                    }),
-            )
+                        .when_some(rerun_button, |this, rerun_button| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .visible_on_hover("term-tab-icon")
+                                    .child(rerun_button),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .relative()
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("TERMINAL-TAB-{title}")
+                    })
                     .child(
                         Label::new(title)
                             .single_line()
-                            .color(params.text_color())
+                            .color(text_color)
                             .when(self.is_renaming(), |this| this.alpha(0.)),
                     )
                     .when_some(self.rename_editor.clone(), |this, editor| {
@@ -1744,7 +1826,6 @@ impl Item for TerminalView {
                                 let new_pane = terminal_panel::new_terminal_pane(
                                     workspace, project, is_zoomed, window, cx,
                                 );
-                                terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
                                 terminal_panel
                                     .center
                                     .split(&this_pane, &new_pane, split_direction);
