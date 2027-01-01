@@ -1074,6 +1074,18 @@ impl WorktreeStore {
         cx.emit(WorktreeStoreEvent::WorktreeAdded(worktree.clone()));
         self.send_project_updates(cx);
 
+        // The first scan runs in the background and can finish before this store listens, in
+        // which case the event that announced the repositories is gone.
+        if let Some(local_worktree) = worktree.read(cx).as_local() {
+            let repositories = local_worktree.snapshot().git_repositories_as_added();
+            if !repositories.is_empty() {
+                cx.emit(WorktreeStoreEvent::WorktreeUpdatedGitRepositories(
+                    worktree_id,
+                    repositories,
+                ));
+            }
+        }
+
         let handle_id = worktree.entity_id();
         cx.subscribe(worktree, |_, worktree, event, cx| {
             let worktree_id = worktree.read(cx).id();
