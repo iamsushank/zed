@@ -24,7 +24,7 @@ use futures::{
 };
 use gpui::{
     BackgroundExecutor, DismissEvent, Task, TaskExt, TestAppContext, UpdateGlobal,
-    VisualTestContext, WindowBounds, WindowOptions, div,
+    VisualTestContext, div,
 };
 use indoc::{formatdoc, indoc};
 use language::{
@@ -77,8 +77,8 @@ use util::{
 };
 use workspace::{
     CloseActiveItem, CloseAllItems, CloseOtherItems, MultiWorkspace, NavigationEntry, OpenOptions,
-    Pane, SplitDirection, ToolbarItemLocation, ViewId, Workspace,
-    item::{FollowEvent, FollowableItem, Item, ItemHandle, SaveOptions},
+    Pane, SplitDirection, ToolbarItemLocation, Workspace,
+    item::{Item, ItemHandle, SaveOptions},
     register_project_item,
     security_modal::SecurityModal,
 };
