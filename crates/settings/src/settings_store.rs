@@ -3622,6 +3622,7 @@ mod tests {
             r#""collaboration_panel": { "button": false, "default_width": 300 }"#,
             r#""show_call_status_icon": false"#,
             r#""file_finder": { "include_channels": true }"#,
+            r#""title_bar": { "show_user_picture": false, "show_user_menu": false, "show_sign_in": true }"#,
         ] {
             let result = store.set_user_settings(
                 &format!(r#"{{ {removed_setting}, "auto_update": false }}"#),

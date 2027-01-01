@@ -18189,8 +18189,6 @@ dependencies = [
  "arrayvec",
  "auto_update",
  "chrono",
- "client",
- "cloud_api_types",
  "collections",
  "command_palette_hooks",
  "db",

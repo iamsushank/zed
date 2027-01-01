@@ -1502,7 +1502,6 @@ impl AppState {
         let workspace_store = cx.new(|_| WorkspaceStore::default());
 
         theme_settings::init(theme::LoadThemes::JustBase, cx);
-        client::init(&client, cx);
 
         Arc::new(Self {
             client,

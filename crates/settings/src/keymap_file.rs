@@ -48,6 +48,9 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
 // without an error.
 const REMOVED_ACTIONS: &[&str] = &[
     "channel_modal::ToggleMode",
+    "client::Reconnect",
+    "client::SignIn",
+    "client::SignOut",
     "collab::CopyLink",
     "collab::CopyRoomId",
     "collab::Deafen",
