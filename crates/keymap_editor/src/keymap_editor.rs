@@ -738,8 +738,24 @@ impl KeymapEditor {
         cx: &mut AsyncApp,
     ) -> anyhow::Result<()> {
         let action_query = command_palette::normalize_action_query(&action_query);
+        // A query naming a namespace means the code name, not the title.
+        let by_code_name = action_query.contains(':');
         let (string_match_candidates, keybind_count) = this.read_with(cx, |this, _| {
-            (this.string_match_candidates.clone(), this.keybindings.len())
+            let candidates = if by_code_name {
+                Arc::new(
+                    this.keybindings
+                        .iter()
+                        .enumerate()
+                        .map(|(index, binding)| {
+                            let name = command_palette::humanize_action_name(binding.action().name);
+                            StringMatchCandidate::new(index, &name)
+                        })
+                        .collect(),
+                )
+            } else {
+                this.string_match_candidates.clone()
+            };
+            (candidates, this.keybindings.len())
         })?;
         let executor = cx.background_executor().clone();
         let mut matches = fuzzy::match_strings(
@@ -914,6 +930,10 @@ impl KeymapEditor {
         }
 
         for action_name in unmapped_action_names.into_iter() {
+            if !cfg!(debug_assertions) && command_palette_hooks::is_developer_action(action_name) {
+                continue;
+            }
+
             let index = processed_bindings.len();
             let action_information = ActionInformation::new(
                 action_name,
@@ -1752,7 +1772,7 @@ impl HumanizedActionNameCache {
         let cache = HashMap::from_iter(cx.all_action_names().iter().map(|&action_name| {
             (
                 action_name,
-                command_palette::humanize_action_name(action_name).into(),
+                command_palette::action_title(action_name).into(),
             )
         }));
         Self { cache }
@@ -1818,7 +1838,13 @@ impl ActionInformation {
         action_name_cache: &HumanizedActionNameCache,
     ) -> Self {
         Self {
-            humanized_name: action_name_cache.get(action_name),
+            humanized_name: action_arguments
+                .as_ref()
+                .and_then(|arguments| {
+                    command_palette::action_title_with_arguments(action_name, &arguments.text)
+                })
+                .map(SharedString::new_static)
+                .unwrap_or_else(|| action_name_cache.get(action_name)),
             has_schema: actions_with_schemas.contains(action_name),
             arguments: action_arguments,
             documentation: action_documentation.get(action_name).copied(),
@@ -2574,7 +2600,7 @@ impl KeybindingEditorModal {
 
             let humanized_names: HashMap<&'static str, SharedString> = actions
                 .iter()
-                .map(|&name| (name, command_palette::humanize_action_name(name).into()))
+                .map(|&name| (name, command_palette::action_title(name).into()))
                 .collect();
 
             let action_name_to_static: HashMap<String, &'static str> = actions
@@ -2876,8 +2902,7 @@ impl KeybindingEditorModal {
             .get_selected_action_name(cx)
             .map_err(InputError::error)?;
 
-        let humanized_action_name: SharedString =
-            command_palette::humanize_action_name(action_name).into();
+        let humanized_action_name: SharedString = command_palette::action_title(action_name).into();
 
         let action_information = ActionInformation::new(
             action_name,

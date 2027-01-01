@@ -12,7 +12,7 @@ use git::Clone as GitClone;
 use gpui::{
     Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Task, TaskExt, WeakEntity, Window, actions, linear_color_stop, linear_gradient,
+    Task, TaskExt, WeakEntity, Window, linear_color_stop, linear_gradient,
 };
 use menu::{Confirm, SelectNext, SelectPrevious};
 use release_channel::{AppVersion, ReleaseChannel};
@@ -36,13 +36,7 @@ pub struct OpenRecentProject {
     pub index: usize,
 }
 
-actions!(
-    one_ide,
-    [
-        /// Show the One IDE welcome screen
-        ShowWelcome
-    ]
-);
+pub use zed_actions::ShowWelcome;
 
 const UI_FONT_SIZES: [f32; 9] = [10., 11., 12., 13., 14., 15., 16., 17., 18.];
 const SIDEBAR_WIDTH: f32 = 220.;

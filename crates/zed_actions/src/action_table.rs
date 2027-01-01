@@ -68,8 +68,8 @@ pub fn entry_for_id(id: &str) -> Option<&'static ActionEntry> {
     INDEX.by_id.get(id).copied()
 }
 
-/// The title of the command that runs `action` with `arguments`, given as JSON.
-pub fn title_for_action(action: &str, arguments: Option<&str>) -> Option<&'static str> {
+/// The command that runs `action` with `arguments`, given as JSON.
+pub fn entry_for_action(action: &str, arguments: Option<&str>) -> Option<&'static ActionEntry> {
     let entries = INDEX.by_action.get(action)?;
     let parse = |json: &str| serde_json::from_str::<serde_json::Value>(json).ok();
     let exact = arguments.and_then(parse).and_then(|arguments| {
@@ -80,7 +80,446 @@ pub fn title_for_action(action: &str, arguments: Option<&str>) -> Option<&'stati
     exact
         .or_else(|| entries.iter().find(|entry| entry.arguments.is_none()))
         .or_else(|| entries.iter().find(|entry| !entry.is_variant))
-        .map(|entry| entry.title)
+        .copied()
+}
+
+#[derive(Clone, Copy)]
+pub enum NativeItem {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl NativeItem {
+    /// The id of the command this system menu item runs.
+    pub fn id(self) -> &'static str {
+        match self {
+            NativeItem::Undo => "edit.undo",
+            NativeItem::Redo => "edit.redo",
+            NativeItem::Cut => "edit.cut",
+            NativeItem::Copy => "edit.copy",
+            NativeItem::Paste => "edit.paste",
+            NativeItem::SelectAll => "edit.selectAll",
+        }
+    }
+}
+
+pub enum MenuEntry {
+    /// A command, by its id, and the label the menu shows for it.
+    Item(&'static str, &'static str),
+    Submenu(&'static str, &'static [MenuEntry]),
+    Native(NativeItem),
+    Separator,
+}
+
+use MenuEntry::{Item, Native, Separator, Submenu};
+
+/// The menus between the application menu and the end of the menu bar.
+pub static MENUS: &[(&str, &[MenuEntry])] = &[
+    (
+        "File",
+        &[
+            Submenu(
+                "New",
+                &[
+                    Item("vcs.cloneProject", "Project from Version Control…"),
+                    Separator,
+                    Item("file.new", "File…"),
+                    Item("file.newUntitled", "Untitled File"),
+                ],
+            ),
+            Item("file.openProject", "Open…"),
+            Item("file.openFile", "Open File…"),
+            Item("welcome.recentProjects", "Open Recent…"),
+            Item("project.attach", "Attach Project…"),
+            Separator,
+            Item("file.closeProject", "Close Project"),
+            Separator,
+            Item("remote.connect", "Remote Development…"),
+            Item("remote.reopenInContainer", "Reopen in Container"),
+            Separator,
+            Item("file.saveAs", "Save As…"),
+            Item("file.save", "Save All"),
+            Item("templates.saveFileAsTemplate", "Save File as Template…"),
+            Submenu(
+                "File Properties",
+                &[Item(
+                    "file.toggleReadOnly",
+                    "Make File Read-only / Writable",
+                )],
+            ),
+        ],
+    ),
+    (
+        "Edit",
+        &[
+            Native(NativeItem::Undo),
+            Native(NativeItem::Redo),
+            Separator,
+            Native(NativeItem::Cut),
+            Native(NativeItem::Copy),
+            Native(NativeItem::Paste),
+            Native(NativeItem::SelectAll),
+            Separator,
+            Submenu(
+                "Find",
+                &[
+                    Item("find.inFile", "Find…"),
+                    Item("find.replaceInFile", "Replace…"),
+                    Separator,
+                    Item("find.inPath", "Find in Files…"),
+                    Item("find.replaceInPath", "Replace in Files…"),
+                    Separator,
+                    Item("find.usages", "Find Usages"),
+                    Item("find.showUsages", "Show Usages"),
+                ],
+            ),
+            Separator,
+            Item("editor.copyPath", "Copy Path"),
+            Item("editor.copyReference", "Copy Reference"),
+            Separator,
+            Item("code.sortLines", "Sort Lines"),
+            Item("code.reverseLines", "Reverse Lines"),
+            Separator,
+            Submenu(
+                "Bookmarks",
+                &[
+                    Item("navigate.toggleBookmark", "Toggle Bookmark"),
+                    Item(
+                        "navigate.toggleBookmarkWithMnemonic",
+                        "Toggle Bookmark with Mnemonic",
+                    ),
+                    Separator,
+                    Item("navigate.showBookmarks", "Show All Bookmarks…"),
+                    Item("navigate.nextBookmark", "Next Bookmark"),
+                    Item("navigate.prevBookmark", "Previous Bookmark"),
+                ],
+            ),
+        ],
+    ),
+    (
+        "View",
+        &[
+            Submenu(
+                "Tool Windows",
+                &[
+                    Item("toolwindow.project", "Project"),
+                    Item("toolwindow.commit", "Commit"),
+                    Item("toolwindow.structure", "Structure"),
+                    Item("toolwindow.debug", "Debug"),
+                    Item("toolwindow.problems", "Problems"),
+                    Item("toolwindow.services", "Services"),
+                    Item("toolwindow.git", "Git"),
+                    Item("toolwindow.terminal", "Terminal"),
+                    Item("toolwindow.database", "Database"),
+                    Item("toolwindow.http", "HTTP Client"),
+                    Item("toolwindow.todo", "TODO"),
+                    Item("toolwindow.tests", "Test Results"),
+                    Item("toolwindow.coverage", "Coverage"),
+                    Item("toolwindow.profiler", "Profiler"),
+                    Separator,
+                    Item("toolwindow.hideAll", "Hide All Tool Windows"),
+                ],
+            ),
+            Submenu(
+                "Appearance",
+                &[
+                    Item("window.toggleFullScreen", "Toggle Full Screen"),
+                    Separator,
+                    Item("view.zoomIn", "Zoom In IDE"),
+                    Item("view.zoomOut", "Zoom Out IDE"),
+                    Item("view.resetZoom", "Reset IDE Zoom"),
+                    Separator,
+                    Item("view.toggleTheme", "Toggle Light/Dark Theme"),
+                ],
+            ),
+            Submenu(
+                "Active Editor",
+                &[
+                    Item("editor.toggleSoftWrap", "Soft-Wrap"),
+                    Separator,
+                    Item("editor.toggleLocalLineNumbers", "Show Line Numbers"),
+                    Item("editor.toggleLocalIndentGuides", "Show Indent Guides"),
+                ],
+            ),
+            Separator,
+            Item("navigate.recentFiles", "Recent Files"),
+            Item("localHistory.recentChanges", "Recent Changes"),
+            Separator,
+            Item("diff.compareWithClipboard", "Compare with Clipboard"),
+            Separator,
+            Item("editor.resetFontSize", "Reset Font Size"),
+            Item("editor.resetFontSizeAll", "Reset Font Size in All Editors"),
+            Separator,
+            Item("view.notifications", "Notifications"),
+        ],
+    ),
+    (
+        "Navigate",
+        &[
+            Item("navigate.searchEverywhere", "Search Everywhere"),
+            Item("navigate.gotoClass", "Class…"),
+            Item("navigate.gotoFile", "File…"),
+            Item("navigate.gotoSymbol", "Symbol…"),
+            Item("navigate.gotoLine", "Line/Column…"),
+            Separator,
+            Item("navigate.back", "Back"),
+            Item("navigate.forward", "Forward"),
+            Separator,
+            Item("navigate.declaration", "Declaration or Usages"),
+            Item("navigate.implementation", "Implementation(s)"),
+            Item("navigate.typeDeclaration", "Type Declaration"),
+            Separator,
+            Item("navigate.fileStructure", "File Structure"),
+            Item("navigate.callHierarchy", "Call Hierarchy"),
+            Separator,
+            Item("navigate.nextMethod", "Next Method"),
+            Item("navigate.previousMethod", "Previous Method"),
+            Separator,
+            Item("navigate.nextError", "Next Highlighted Error"),
+            Item("navigate.prevError", "Previous Highlighted Error"),
+        ],
+    ),
+    (
+        "Code",
+        &[
+            Submenu("Code Completion", &[Item("code.completion", "Basic")]),
+            Item("code.parameterInfo", "Parameter Info"),
+            Item("code.quickDocumentation", "Quick Documentation"),
+            Item("code.showIntentions", "Show Context Actions"),
+            Separator,
+            Item("code.insertLiveTemplate", "Insert Live Template…"),
+            Item("code.surroundWith", "Surround With…"),
+            Item("code.unwrap", "Unwrap/Remove…"),
+            Separator,
+            Item("code.reformat", "Reformat Code"),
+            Item("code.autoIndentLines", "Auto-Indent Lines"),
+            Item("code.optimizeImports", "Optimize Imports"),
+            Separator,
+            Item("code.commentLine", "Comment with Line Comment"),
+            Item("code.commentBlock", "Comment with Block Comment"),
+            Separator,
+            Item("code.extendSelection", "Extend Selection"),
+            Item("code.shrinkSelection", "Shrink Selection"),
+            Item("code.duplicateLine", "Duplicate Line or Selection"),
+            Item("code.deleteLine", "Delete Line"),
+            Item("code.moveLineUp", "Move Line Up"),
+            Item("code.moveLineDown", "Move Line Down"),
+            Separator,
+            Submenu(
+                "Folding",
+                &[
+                    Item("code.foldToggle", "Expand/Collapse"),
+                    Item("code.foldAll", "Collapse All"),
+                    Item("code.unfoldAll", "Expand All"),
+                    Separator,
+                    Item("code.foldSelection", "Fold Selection / Remove Region"),
+                ],
+            ),
+        ],
+    ),
+    (
+        "Refactor",
+        &[
+            Item("refactor.thisMenu", "Refactor This…"),
+            Separator,
+            Item("refactor.rename", "Rename…"),
+            Item("refactor.changeSignature", "Change Signature…"),
+            Separator,
+            Item("refactor.extractVariable", "Introduce Variable…"),
+            Item("refactor.extractConstant", "Introduce Constant…"),
+            Item("refactor.extractMethod", "Extract Method…"),
+            Item("refactor.inline", "Inline…"),
+            Separator,
+            Item("refactor.move", "Move…"),
+            Item("project.copyElement", "Copy…"),
+            Item("refactor.safeDelete", "Safe Delete…"),
+        ],
+    ),
+    (
+        "Run",
+        &[
+            Item("run.run", "Run"),
+            Item("run.debug", "Debug"),
+            Item("run.runContext", "Run Context Configuration"),
+            Item("profiler.openSnapshot", "Open Profiler Snapshot…"),
+            Item("run.stop", "Stop"),
+            Separator,
+            Item("run.chooseConfig", "Run…"),
+            Item("run.chooseDebugConfig", "Debug…"),
+            Item("runAnything.show", "Run Anything…"),
+            Item("run.editConfigs", "Edit Configurations…"),
+            Separator,
+            Item("debug.resume", "Resume Program"),
+            Item("debug.pause", "Pause Program"),
+            Item("debug.stepOver", "Step Over"),
+            Item("debug.stepInto", "Step Into"),
+            Item("debug.stepOut", "Step Out"),
+            Item("debug.runToCursor", "Run to Cursor"),
+            Item("debug.evaluate", "Evaluate Expression…"),
+            Item("debug.quickEvaluate", "Quick Evaluate Expression"),
+            Separator,
+            Item("coverage.hide", "Hide Coverage"),
+            Separator,
+            Item("debug.toggleBreakpoint", "Toggle Line Breakpoint"),
+            Item("debug.viewBreakpoints", "View Breakpoints…"),
+        ],
+    ),
+    (
+        "Git",
+        &[
+            Item("vcs.commit", "Commit…"),
+            Item("vcs.push", "Push…"),
+            Item("vcs.update", "Update Project…"),
+            Item("vcs.fetch", "Fetch"),
+            Separator,
+            Item("vcs.resolveConflicts", "Resolve Conflicts…"),
+            Separator,
+            Item("vcs.branches", "Branches…"),
+            Item("vcs.newTag", "New Tag…"),
+            Separator,
+            Item("vcs.worktrees", "Worktrees…"),
+            Separator,
+            Item("vcs.showLog", "Show Git Log"),
+            Submenu(
+                "Uncommitted Changes",
+                &[
+                    Item("vcs.shelve", "Shelve Changes…"),
+                    Item("vcs.showShelf", "Show Shelf"),
+                    Item("vcs.stash", "Stash Changes…"),
+                    Item("vcs.showStashes", "Show Stash"),
+                    Item("vcs.unstash", "Unstash Changes…"),
+                    Item("vcs.rollback", "Rollback…"),
+                ],
+            ),
+            Submenu(
+                "Current File",
+                &[
+                    Item("vcs.addToVcs", "Add to VCS"),
+                    Separator,
+                    Item("vcs.annotate", "Annotate with Git Blame"),
+                    Item("vcs.showDiff", "Show Diff"),
+                    Item("vcs.compareWithBranch", "Compare with Branch or Revision…"),
+                    Item("vcs.showHistory", "Show History"),
+                    Separator,
+                    Item("vcs.localHistory", "Local History"),
+                    Item("localHistory.putLabel", "Put Label…"),
+                ],
+            ),
+            Separator,
+            Submenu(
+                "GitHub",
+                &[
+                    Item("github.createPullRequest", "Create Pull Request…"),
+                    Item("github.openInBrowser", "Open on GitHub"),
+                ],
+            ),
+            Item("vcs.clone", "Clone…"),
+        ],
+    ),
+    (
+        "Tools",
+        &[
+            Item("http.newRequest", "New HTTP Request"),
+            Item("http.showToolWindow", "HTTP Client"),
+            Separator,
+            Item("db.showToolWindow", "Database"),
+            Item("db.newDataSource", "New Data Source…"),
+            Item("db.openConsole", "Open Query Console"),
+            Separator,
+            Item("vim.toggle", "Vim"),
+            Separator,
+            Item("agents.showToolWindow", "Agent Panel"),
+            Separator,
+            Item("tools.extensions", "Extensions"),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            Submenu(
+                "Active Tool Window",
+                &[
+                    Item("toolwindow.hideActive", "Hide Active Tool Window"),
+                    Item("toolwindow.maximize", "Maximize Tool Window"),
+                    Item("toolwindow.closeContent", "Close Active Tab"),
+                    Separator,
+                    Item("toolwindow.focusEditor", "Focus Editor"),
+                ],
+            ),
+            Submenu(
+                "Editor Tabs",
+                &[
+                    Item("editor.nextTab", "Select Next Tab"),
+                    Item("editor.prevTab", "Select Previous Tab"),
+                    Separator,
+                    Item("editor.pinTab", "Pin Tab"),
+                    Item("editor.closeTab", "Close Tab"),
+                    Item("editor.closeOtherTabs", "Close Other Tabs"),
+                    Item("editor.closeAllTabs", "Close All Tabs"),
+                    Item("editor.reopenClosedTab", "Reopen Closed Tab"),
+                    Separator,
+                    Item("editor.splitRight", "Split Right"),
+                    Item("editor.splitDown", "Split Down"),
+                    Item("editor.unsplit", "Unsplit"),
+                    Item("editor.unsplitAll", "Unsplit All"),
+                    Item("editor.nextSplitter", "Go to Next Splitter"),
+                    Item("editor.prevSplitter", "Go to Previous Splitter"),
+                ],
+            ),
+            Separator,
+            Item("window.new", "New Window"),
+            Item("window.mergeAllWindows", "Merge All Project Windows"),
+            Item("window.detachTab", "Move Tab to New Window"),
+            Item("window.nextTab", "Next Project Tab"),
+            Item("window.previousTab", "Previous Project Tab"),
+            Item("window.next", "Next Project Window"),
+            Item("window.previous", "Previous Project Window"),
+        ],
+    ),
+    (
+        "Help",
+        &[
+            Item("navigate.findAction", "Find Action…"),
+            Separator,
+            Item("help.showLog", "Show Log in Finder"),
+            Item("help.licenses", "View Dependency Licenses"),
+            Item("help.welcome", "Show Welcome"),
+        ],
+    ),
+];
+
+/// The menu that lists the command `id`.
+pub fn menu_of(id: &str) -> Option<&'static str> {
+    static MENU_OF: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+        fn collect(
+            menu: &'static str,
+            entries: &'static [MenuEntry],
+            menu_of: &mut HashMap<&'static str, &'static str>,
+        ) {
+            for entry in entries {
+                match entry {
+                    Item(id, _) => {
+                        menu_of.entry(id).or_insert(menu);
+                    }
+                    Native(item) => {
+                        menu_of.entry(item.id()).or_insert(menu);
+                    }
+                    Submenu(_, entries) => collect(menu, entries, menu_of),
+                    Separator => {}
+                }
+            }
+        }
+        let mut menu_of = HashMap::new();
+        for &(menu, entries) in MENUS {
+            collect(menu, entries, &mut menu_of);
+        }
+        menu_of
+    });
+    MENU_OF.get(id).copied()
 }
 
 fn entries() -> Vec<ActionEntry> {
@@ -971,7 +1410,6 @@ fn entries() -> Vec<ActionEntry> {
         ),
         entry("vcs.branches", "Branches…", "git::Branch"),
         entry("vcs.newTag", "New Tag…", "git::CreateTagAtHead"),
-        entry("vcs.newWorktree", "New Worktree…", "git::CreateWorktree"),
         entry("vcs.worktrees", "Worktrees…", "git::Worktree"),
         entry(
             "vcs.showLog",
@@ -1113,11 +1551,6 @@ fn entries() -> Vec<ActionEntry> {
             "project_panel::ToggleFocus",
         ),
         entry(
-            "toolwindow.bookmarks",
-            "Bookmarks",
-            "project_bookmarks::ToggleProjectBookmarks",
-        ),
-        entry(
             "toolwindow.debug",
             "Debug Tool Window",
             "debug_panel::ToggleFocus",
@@ -1198,6 +1631,20 @@ fn entries() -> Vec<ActionEntry> {
             "workspace::ActivatePreviousWindow",
         ),
         typed::<app::RevealLogInFileManager>("help.showLog", "Show Log in Finder"),
+        // One IDE's own tool windows and menu entries
+        entry("toolwindow.database", "Database", "database::ToggleFocus"),
+        entry("toolwindow.http", "HTTP Client", "http_client::ToggleFocus"),
+        entry("toolwindow.todo", "TODO", "todo_panel::ToggleFocus"),
+        entry(
+            "toolwindow.tests",
+            "Test Results",
+            "test_runner::ToggleFocus",
+        ),
+        entry("toolwindow.coverage", "Coverage", "coverage::ToggleFocus"),
+        entry("toolwindow.profiler", "Profiler", "profiler::ToggleFocus"),
+        typed::<app::Extensions>("tools.extensions", "Extensions"),
+        typed::<app::OpenLicenses>("help.licenses", "View Dependency Licenses"),
+        typed::<app::ShowWelcome>("help.welcome", "Show Welcome"),
         // Project view
         entry("project.newFile", "New File", "project_panel::NewFile"),
         entry(

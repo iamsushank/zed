@@ -30,7 +30,7 @@ use ui::{
 };
 use util::ResultExt;
 use workspace::{ModalView, Workspace, WorkspaceSettings};
-use zed_actions::command_palette::Toggle;
+use zed_actions::{action_table, command_palette::Toggle};
 
 actions!(command_palette, [RemoveSelected]);
 
@@ -127,7 +127,8 @@ impl CommandPalette {
                 }
 
                 Some(Command {
-                    name: SharedString::from(humanize_action_name(action.name())),
+                    name: SharedString::from(action_title(action.name())),
+                    code_name: SharedString::from(humanize_action_name(action.name())),
                     action,
                     usage: None,
                 })
@@ -164,7 +165,7 @@ impl CommandPalette {
             let Some(command_name) = delegate
                 .selected_command()
                 .filter(|command| command.usage.is_some())
-                .map(|command| command.name.clone())
+                .map(|command| command.code_name.clone())
             else {
                 return;
             };
@@ -210,6 +211,9 @@ pub struct CommandPaletteDelegate {
 
 struct Command {
     name: SharedString,
+    // What the command history is keyed by, and what a query naming a namespace is
+    // matched against: titles change, code names stay.
+    code_name: SharedString,
     action: Box<dyn Action>,
     usage: Option<CommandUsage>,
 }
@@ -309,6 +313,7 @@ impl Clone for Command {
     fn clone(&self) -> Self {
         Self {
             name: self.name.clone(),
+            code_name: self.code_name.clone(),
             action: self.action.boxed_clone(),
             usage: self.usage,
         }
@@ -364,6 +369,7 @@ impl CommandPaletteDelegate {
             let string = SharedString::from(string);
             commands.push(Command {
                 name: string.clone(),
+                code_name: string.clone(),
                 action,
                 usage: None,
             });
@@ -602,14 +608,22 @@ impl PickerDelegate for CommandPaletteDelegate {
             let query = normalize_action_query(query_str);
             async move {
                 for command in &mut commands {
-                    command.usage = command_usage.get(&command.name).copied();
+                    command.usage = command_usage.get(&command.code_name).copied();
                 }
                 commands.sort_by_key(|command| (Reverse(command.usage), command.name.clone()));
 
+                let by_code_name = query.contains(':');
                 let candidates = commands
                     .iter()
                     .enumerate()
-                    .map(|(ix, command)| StringMatchCandidate::new(ix, &command.name))
+                    .map(|(ix, command)| {
+                        let name = if by_code_name {
+                            &command.code_name
+                        } else {
+                            &command.name
+                        };
+                        StringMatchCandidate::new(ix, name)
+                    })
                     .collect::<Vec<_>>();
 
                 let mut matches = fuzzy_nucleo::match_strings_async(
@@ -622,6 +636,15 @@ impl PickerDelegate for CommandPaletteDelegate {
                     executor,
                 )
                 .await;
+
+                if by_code_name {
+                    for string_match in &mut matches {
+                        if let Some(command) = commands.get(string_match.candidate_id) {
+                            string_match.string = command.name.clone();
+                            string_match.positions.clear();
+                        }
+                    }
+                }
 
                 let used_commands = commands
                     .iter()
@@ -729,7 +752,7 @@ impl PickerDelegate for CommandPaletteDelegate {
         );
         self.matches.clear();
         self.commands.clear();
-        let command_name = command.name.clone();
+        let command_name = command.code_name.clone();
         let latest_query = self.latest_query.clone();
         let db = CommandPaletteDB::global(cx);
         cx.background_spawn(async move {
@@ -783,7 +806,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                                 .when(command.usage.is_some(), |this| {
                                     this.child(Self::render_history_button(
                                         ix,
-                                        command.name.clone(),
+                                        command.code_name.clone(),
                                         cx,
                                     ))
                                 }),
@@ -841,6 +864,43 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any(),
         )
     }
+}
+
+/// The title under which the command that runs the action `name` is listed.
+pub fn action_title(name: &str) -> String {
+    match action_table::entry_for_action(name, None) {
+        Some(entry) => entry.title.to_string(),
+        None => generated_action_title(name),
+    }
+}
+
+/// [`action_title`] for a command whose arguments, given as JSON, are known.
+pub fn action_title_with_arguments(name: &str, arguments: &str) -> Option<&'static str> {
+    action_table::entry_for_action(name, Some(arguments)).map(|entry| entry.title)
+}
+
+fn generated_action_title(name: &str) -> String {
+    let humanized = humanize_action_name(name);
+    match humanized.split_once(": ") {
+        Some((namespace, rest)) if rest.split_whitespace().count() == 1 => {
+            format!("{} {}", title_case(rest), title_case(namespace))
+        }
+        Some((_, rest)) => title_case(rest),
+        None => title_case(&humanized),
+    }
+}
+
+fn title_case(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().chain(characters).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn humanize_action_name(name: &str) -> String {
@@ -961,6 +1021,31 @@ mod tests {
     }
 
     #[test]
+    fn test_developer_actions() {
+        use command_palette_hooks::is_developer_action;
+
+        assert!(is_developer_action("dev::ToggleInspector"));
+        assert!(is_developer_action("workspace::OpenComponentPreview"));
+        assert!(!is_developer_action("profiler::ToggleFocus"));
+        assert!(!is_developer_action("editor::Format"));
+    }
+
+    #[test]
+    fn test_action_titles() {
+        assert_eq!(action_title("editor::Format"), "Reformat Code");
+        assert_eq!(action_title("editor::Backspace"), "Backspace Editor");
+        assert_eq!(
+            action_title("editor::SubmitDiffReviewComment"),
+            "Submit Diff Review Comment"
+        );
+        assert_eq!(
+            action_title_with_arguments("buffer_search::Deploy", r#"{"replace_enabled": true}"#),
+            Some("Replace")
+        );
+        assert_eq!(action_title("buffer_search::Deploy"), "Find");
+    }
+
+    #[test]
     fn test_normalize_query() {
         assert_eq!(
             normalize_action_query("editor: backspace"),
@@ -1038,7 +1123,7 @@ mod tests {
         cx.simulate_input("bcksp");
 
         palette.read_with(cx, |palette, _| {
-            assert_eq!(palette.delegate.matches[0].string, "editor: backspace");
+            assert_eq!(palette.delegate.matches[0].string, "Backspace Editor");
         });
 
         cx.dispatch_action(menu::Confirm);
@@ -1103,7 +1188,7 @@ mod tests {
                     .delegate
                     .matches
                     .iter()
-                    .filter(|matching_command| matching_command.string == "editor: backspace")
+                    .filter(|matching_command| matching_command.string == "Backspace Editor")
                     .count(),
                 1,
             );
@@ -1179,8 +1264,8 @@ mod tests {
                 .iter()
                 .map(|command| command.name.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(names[0], "go to line: toggle");
-            assert_eq!(names[1], "editor: backspace");
+            assert_eq!(names[0], "Go to Line:Column…");
+            assert_eq!(names[1], "Backspace Editor");
             assert!(
                 names[2..].windows(2).all(|pair| pair[0] <= pair[1]),
                 "unused commands should stay alphabetical"
@@ -1228,18 +1313,32 @@ mod tests {
                 matches.len(),
             )
         });
+        let (worst_code_name, second_worst_code_name) = picker.read_with(cx, |picker, _| {
+            let code_name = |title: &str| {
+                picker
+                    .delegate
+                    .commands
+                    .iter()
+                    .find(|command| command.name == title)
+                    .map(|command| command.code_name.to_string())
+                    .expect("a matched command is listed")
+            };
+            (code_name(&worst_match), code_name(&second_worst_match))
+        });
         assert!(match_count > 2);
 
-        db.write_command_invocation(second_worst_match.clone(), "")
+        db.write_command_invocation(second_worst_code_name.clone(), "")
             .await
             .unwrap();
-        db.write_command_invocation(worst_match.clone(), "")
+        db.write_command_invocation(worst_code_name.clone(), "")
             .await
             .unwrap();
-        db.set_last_invoked(100, second_worst_match.clone())
+        db.set_last_invoked(100, second_worst_code_name.clone())
             .await
             .unwrap();
-        db.set_last_invoked(200, worst_match.clone()).await.unwrap();
+        db.set_last_invoked(200, worst_code_name.clone())
+            .await
+            .unwrap();
 
         palette.update_in(cx, |palette, window, cx| palette.set_query("", window, cx));
         cx.run_until_parked();
@@ -1357,6 +1456,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, (name, action))| Command {
                     name: SharedString::from(name),
+                    code_name: SharedString::from(name),
                     action,
                     usage: (index < 2).then_some(CommandUsage {
                         last_invoked: 0,
@@ -1465,7 +1565,7 @@ mod tests {
 
         cx.simulate_input("Editor::    Backspace");
         palette.read_with(cx, |palette, _| {
-            assert_eq!(palette.delegate.matches[0].string, "editor: backspace");
+            assert_eq!(palette.delegate.matches[0].string, "Backspace Editor");
         });
     }
 

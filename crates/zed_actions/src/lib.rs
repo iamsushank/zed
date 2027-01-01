@@ -65,6 +65,8 @@ actions!(
         RevealLogInFileManager,
         /// Toggles fullscreen mode.
         ToggleFullScreen,
+        /// Show the One IDE welcome screen
+        ShowWelcome,
         /// Opens the performance profiler.
         OpenPerformanceProfiler,
     ]
