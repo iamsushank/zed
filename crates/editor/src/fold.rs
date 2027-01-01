@@ -4,8 +4,9 @@ impl GutterDimensions {
     /// The width of the space reserved for the fold indicators,
     /// use alongside 'justify_end' and `gutter_width` to
     /// right align content with the line numbers
+    /// The column of the fold arrows, which ends at the border of the gutter.
     pub fn fold_area_width(&self) -> Pixels {
-        self.margin + self.right_padding
+        px(16.)
     }
 }
 

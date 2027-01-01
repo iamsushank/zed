@@ -156,6 +156,16 @@ impl Default for SpellCheck {
     }
 }
 
+impl SpellCheck {
+    /// Counts the typos found so far that are still in the text, off the main thread.
+    pub(super) fn typo_counter(
+        &self,
+    ) -> impl FnOnce(&text::BufferSnapshot) -> usize + Send + use<> {
+        let typos = self.typos.borrow().clone();
+        move |buffer| typos.iter().filter(|typo| typo.is_current(buffer)).count()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SpellCheckTrigger {
     Edited,
@@ -269,6 +279,7 @@ impl Editor {
             return;
         }
         self.clear_highlights(HighlightKey::Typo, cx);
+        self.refresh_problem_counts(cx);
     }
 
     fn start_spell_check(&mut self, cx: &mut Context<Self>) -> Option<RunningCheck> {
@@ -376,6 +387,7 @@ impl Editor {
     }
 
     pub(super) fn highlight_typos(&mut self, cx: &mut Context<Self>) {
+        self.refresh_problem_counts(cx);
         let ranges: Vec<_> = {
             let snapshot = self.buffer.read(cx).snapshot(cx);
             self.spell_check

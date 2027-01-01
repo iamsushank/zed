@@ -46,7 +46,7 @@ const ROW_INSET: Pixels = px(2.5);
 const ROW_ITEM_GAP: Pixels = px(12.);
 const AUTHOR_ICON_SIZE: Pixels = px(10.);
 
-const ICON_AREA_LEADING: Pixels = px(5.);
+const ICON_AREA_LEADING: Pixels = px(9.);
 const ICON_AREA_TRAILING: Pixels = px(1.);
 const ICON_GAP: Pixels = px(4.);
 
@@ -1580,8 +1580,8 @@ mod tests {
     #[test]
     fn sizes_the_icon_area_by_its_icons() {
         assert_eq!(icon_area_width(0, px(13.)), px(0.));
-        assert_eq!(icon_area_width(1, px(13.)), px(20.));
-        assert_eq!(icon_area_width(2, px(13.)), px(38.));
+        assert_eq!(icon_area_width(1, px(13.)), px(24.));
+        assert_eq!(icon_area_width(2, px(13.)), px(42.));
         assert_eq!(gutter_icon_size(px(6.)), px(10.));
         assert_eq!(gutter_icon_size(px(40.)), px(32.));
     }

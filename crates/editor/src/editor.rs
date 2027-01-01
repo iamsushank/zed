@@ -38,6 +38,7 @@ mod indent_guides;
 mod inheritance_markers;
 mod inlays;
 mod inline_input;
+mod inspection_widget;
 pub mod items;
 mod jsx_tag_auto_close;
 mod linked_editing_ranges;
@@ -88,6 +89,7 @@ mod postfix_templates;
 mod rewrap;
 mod selection;
 mod surround_with;
+mod symbol_strip;
 mod template_chooser;
 
 pub(crate) use actions::*;
@@ -196,6 +198,7 @@ use hover_links::{HoverLink, HoveredLinkState, find_file};
 use hover_popover::{HoverState, hide_hover};
 use indent_guides::ActiveIndentGuidesState;
 use inlays::{InlaySplice, inlay_hints::InlayHintRefreshReason};
+use inspection_widget::ProblemCounter;
 use itertools::{Either, Itertools};
 use language::{
     AutoindentMode, BlockCommentConfig, BracketMatch, BracketPair, Buffer, BufferRow,
@@ -1223,6 +1226,9 @@ pub struct Editor {
     code_lens: Option<CodeLensState>,
     code_vision: CodeVisionState,
     spell_check: SpellCheck,
+    problem_counter: ProblemCounter,
+    /// Set for the editors of panes, not for those which other views embed.
+    symbol_strip_enabled: bool,
     post_scroll_update: Task<()>,
     use_document_folding_ranges: bool,
     inlay_hints: Option<LspInlayHintData>,
@@ -2607,6 +2613,8 @@ impl Editor {
             code_lens: None,
             code_vision: CodeVisionState::default(),
             spell_check: SpellCheck::default(),
+            problem_counter: ProblemCounter::default(),
+            symbol_strip_enabled: false,
             use_document_folding_ranges: false,
             inlay_hints: None,
             next_color_inlay_id: 0,
@@ -2797,6 +2805,7 @@ impl Editor {
             if let Some(buffer) = multi_buffer.read(cx).as_singleton() {
                 editor.register_buffer(buffer.read(cx).remote_id(), cx);
             }
+            editor.refresh_problem_counts(cx);
             editor.report_editor_event(ReportEditorEvent::EditorOpened, None, cx);
         }
 
@@ -10287,6 +10296,7 @@ impl Editor {
                 self.active_indent_guides_state.dirty = true;
                 self.fit_gutter_line_number_width(false, cx);
                 self.refresh_active_diagnostics(cx);
+                self.refresh_problem_counts(cx);
                 self.refresh_code_actions_for_selection(window, cx);
                 self.refresh_single_line_folds(window, cx);
                 let snapshot = self.snapshot(window, cx);
@@ -10464,6 +10474,7 @@ impl Editor {
                     jsx_tag_auto_close::refresh_enabled_for_buffer(self, &buffer, cx);
                 }
 
+                self.refresh_problem_counts(cx);
                 cx.emit(EditorEvent::TitleChanged);
                 cx.emit(EditorEvent::FileHandleChanged);
             }
@@ -10476,6 +10487,7 @@ impl Editor {
             }
             multi_buffer::Event::DiagnosticsUpdated => {
                 self.update_diagnostics_state(window, cx);
+                self.refresh_problem_counts(cx);
             }
             _ => {}
         };
@@ -12809,8 +12821,17 @@ impl EditorSnapshot {
 
             let shows_folds = is_singleton && gutter_settings.folds;
 
+            let icon_area_width =
+                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
+
             let right_padding = if shows_folds && show_line_numbers {
-                ch_width * 4.0
+                // The room of the change bar and the fold column, and the padding after the
+                // numbers, which the icon area already has in front of its icons.
+                if icon_area_width.is_zero() {
+                    px(24.)
+                } else {
+                    px(20.)
+                }
             } else if shows_folds || (!is_singleton && show_line_numbers) {
                 ch_width * 3.0
             } else if show_line_numbers {
@@ -12818,9 +12839,6 @@ impl EditorSnapshot {
             } else {
                 px(0.)
             };
-
-            let icon_area_width =
-                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
 
             GutterDimensions {
                 left_padding,
@@ -13046,7 +13064,15 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        EditorElement::new(&cx.entity(), self.create_style(cx))
+        let element = EditorElement::new(&cx.entity(), self.create_style(cx));
+        match self.render_symbol_strip(cx) {
+            Some(symbol_strip) => v_flex()
+                .size_full()
+                .child(div().flex_1().min_h_0().child(element))
+                .child(symbol_strip)
+                .into_any_element(),
+            None => element.into_any_element(),
+        }
     }
 }
 
