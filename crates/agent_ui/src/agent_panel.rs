@@ -5117,7 +5117,7 @@ impl Panel for AgentPanel {
     }
 
     fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {
-        (self.enabled(cx) && AgentSettings::get_global(cx).button).then_some(IconName::AgentPanel)
+        (self.enabled(cx) && AgentSettings::get_global(cx).button).then_some(IconName::Agent)
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {

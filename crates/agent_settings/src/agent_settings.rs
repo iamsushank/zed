@@ -8,8 +8,6 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Context as _;
 use collections::{HashSet, IndexMap};
-use fs::Fs;
-use futures::channel::oneshot;
 use gpui::{App, Pixels, SharedString, px};
 use language_model::LanguageModel;
 use project::DisableAiSettings;
@@ -17,9 +15,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{
     DockPosition, IntoGpui, LanguageModelParameters, LanguageModelSelection,
-    NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, RegisterSetting, Settings, SettingsContent,
-    SettingsStore, SidebarDockPosition, SidebarSide, ThinkingBlockDisplay, ToolPermissionMode,
-    update_settings_file, update_settings_file_with_completion,
+    NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, RegisterSetting, Settings, SidebarDockPosition,
+    SidebarSide, ThinkingBlockDisplay, ToolPermissionMode,
 };
 use util::ResultExt as _;
 
@@ -844,7 +841,7 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, UpdateGlobal, px};
     use serde_json::json;
-    use settings::{ToolPermissionMode, ToolPermissionsContent};
+    use settings::{SettingsStore, ToolPermissionMode, ToolPermissionsContent};
     use std::path::PathBuf;
 
     #[gpui::test]

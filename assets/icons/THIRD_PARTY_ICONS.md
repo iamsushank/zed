@@ -230,7 +230,6 @@ The person of the author hint above declarations is OpenIDEA's own path from `sr
 The sparkle of OpenIDEA's Agents tool window, copied unmodified from the OpenIDEA source tree (`src/ui/openidea/toolwindows/`, Apache-2.0):
 
 - agent.svg (from openidea/toolwindows/agents.svg)
-- agent_panel.svg (from openidea/toolwindows/agents@20x20.svg)
 
 The plugin icon of the same tree (`src/ui/expui/nodes/plugin.svg`, originally JetBrains IntelliJ Platform "expui" icons from intellij-community, Apache-2.0), with its inner fill removed so that it reads in one colour:
 

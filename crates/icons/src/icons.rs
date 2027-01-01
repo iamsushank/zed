@@ -10,7 +10,6 @@ use strum::{EnumIter, EnumString, IntoStaticStr};
 pub enum IconName {
     AcpRegistry,
     Agent,
-    AgentPanel,
     AiAnthropic,
     AiAnthropicCompat,
     AiBedrock,

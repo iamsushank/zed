@@ -35,7 +35,7 @@ use rand::prelude::*;
 use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::{AnyTypedEnvelope, EnvelopedMessage, PeerId, RequestMessage};
 use serde::{Deserialize, Serialize};
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{RegisterSetting, Settings};
 use std::{
     any::TypeId,
     convert::TryFrom,
@@ -1838,7 +1838,7 @@ mod tests {
     use http_client::FakeHttpClient;
     use parking_lot::Mutex;
     use proto::TypedEnvelope;
-    use settings::SettingsStore;
+    use settings::{SettingsContent, SettingsStore};
     use std::future;
 
     #[test]

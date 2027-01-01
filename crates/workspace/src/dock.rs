@@ -91,7 +91,7 @@ fn stripe_icon(icon: IconName) -> IconName {
         IconName::Profiler => IconName::ToolWindowProfiler,
         IconName::Coverage => IconName::ToolWindowCoverage,
         IconName::Database => IconName::ToolWindowDatabase,
-        IconName::ZedAssistant => IconName::ToolWindowAgents,
+        IconName::Agent => IconName::ToolWindowAgents,
         IconName::CheckDouble => IconName::ToolWindowUnitTests,
         other => other,
     }
