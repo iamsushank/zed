@@ -1,4 +1,5 @@
 use std::{ops::Range, path::Path, sync::Arc, time::Duration};
+use ui::FloatingSurface as _;
 
 use dap::{Capabilities, ExceptionBreakpointsFilter, adapters::DebugAdapterName};
 use db::kvp::KeyValueStore;
@@ -930,7 +931,7 @@ impl Render for BreakpointsModal {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm_inputs))
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .w(rems(52.))
             .h(rems(32.))
             .overflow_hidden()

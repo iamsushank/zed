@@ -277,12 +277,12 @@ impl Render for RenameDialog {
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("cancel", "Cancel")
+                    ui::DialogButton::new("cancel", "Cancel")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                 )
                 .child(
-                    Button::new("rename", "Rename")
-                        .style(ButtonStyle::Filled)
+                    ui::DialogButton::new("rename", "Rename")
+                        .primary()
                         .disabled(self.task.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.confirm(&menu::Confirm, window, cx)

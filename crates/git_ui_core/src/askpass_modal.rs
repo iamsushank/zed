@@ -2,11 +2,11 @@ use askpass::EncryptedPassword;
 use editor::Editor;
 use futures::channel::oneshot;
 use gpui::{AppContext, DismissEvent, Entity, EventEmitter, Focusable, Styled, Task};
+use ui::FloatingSurface as _;
 use ui::{
-    ActiveTheme, AnyElement, App, Button, Clickable, Color, Context, DynamicSpacing, Headline,
-    HeadlineSize, Icon, IconName, IconSize, InteractiveElement, IntoElement, Label, LabelCommon,
-    LabelSize, ParentElement, Render, SharedString, StyledExt, StyledTypography, Window, div,
-    h_flex, v_flex,
+    ActiveTheme, AnyElement, App, Button, Clickable, Color, Context, Icon, IconName, IconSize,
+    InteractiveElement, IntoElement, Label, LabelCommon, LabelSize, ParentElement, Render,
+    SharedString, StyledTypography, Window, div, h_flex, v_flex,
 };
 use util::maybe;
 use workspace::ModalView;
@@ -117,24 +117,10 @@ impl Render for AskPassModal {
             .key_context("PasswordPrompt")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
+            .dialog_surface(cx)
+            .overflow_hidden()
             .size_full()
-            .child(
-                h_flex()
-                    .font_buffer(cx)
-                    .px(DynamicSpacing::Base12.rems(cx))
-                    .pt(DynamicSpacing::Base08.rems(cx))
-                    .pb(DynamicSpacing::Base04.rems(cx))
-                    .rounded_t_sm()
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
-                    .child(h_flex().gap_1().overflow_x_hidden().child(
-                        div().max_w_96().overflow_x_hidden().text_ellipsis().child(
-                            Headline::new(self.operation.clone()).size(HeadlineSize::XSmall),
-                        ),
-                    )),
-            )
+            .child(ui::dialog_title_bar(self.operation.clone()))
             .child(
                 div()
                     .font_buffer(cx)

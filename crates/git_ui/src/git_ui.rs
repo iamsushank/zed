@@ -1,6 +1,7 @@
 use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::Editor;
+use ui::FloatingSurface as _;
 
 use workspace::{Toast, notifications::NotificationId};
 
@@ -536,34 +537,39 @@ impl Render for RenameBranchModal {
             .key_context("RenameBranchModal")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
+            .dialog_surface(cx)
             .w(rems(34.))
+            .child(ui::dialog_title_bar(format!(
+                "Rename Branch ({})",
+                self.current_branch
+            )))
             .child(
-                h_flex()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
+                ui::dialog_body()
                     .child(
-                        Headline::new(format!("Rename Branch ({})", self.current_branch))
-                            .size(HeadlineSize::XSmall),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .px_3()
-                    .pb_3()
-                    .w_full()
-                    .gap_2()
-                    .child(self.editor.clone())
+                        h_flex()
+                            .gap_2()
+                            .child(Label::new("New branch name:"))
+                            .child(ui::dialog_field(cx).child(self.editor.clone())),
+                    )
                     .child(
                         Label::new(new_name)
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .single_line()
                             .truncate(),
+                    ),
+            )
+            .child(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
+                        cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx)),
+                    ))
+                    .child(
+                        ui::DialogButton::new("rename", "Rename")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm(&Confirm, window, cx)
+                            })),
                     ),
             )
     }
@@ -575,6 +581,7 @@ struct CreateTagModal {
     editor: Entity<Editor>,
     repo: Entity<Repository>,
     workspace: WeakEntity<Workspace>,
+    _editor_subscription: Subscription,
 }
 
 impl CreateTagModal {
@@ -591,7 +598,13 @@ impl CreateTagModal {
             editor.set_placeholder_text("Tag name", window, cx);
             editor
         });
+        let editor_subscription = cx.subscribe(&editor, |_, _, event, cx| {
+            if let editor::EditorEvent::BufferEdited = event {
+                cx.notify();
+            }
+        });
         Self {
+            _editor_subscription: editor_subscription,
             commit,
             at_head,
             editor,
@@ -657,23 +670,36 @@ impl Focusable for CreateTagModal {
 impl Render for CreateTagModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = format!("Create Tag at {}", self.tag_target_commit_label());
+        let is_empty = self.editor.read(cx).text(cx).trim().is_empty();
         v_flex()
             .key_context("CreateTagModal")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
+            .dialog_surface(cx)
             .w(rems(34.))
+            .child(ui::dialog_title_bar(title))
             .child(
-                h_flex()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::GitCommit).size(IconSize::XSmall))
-                    .child(Headline::new(title).size(HeadlineSize::XSmall)),
+                ui::dialog_body().child(
+                    h_flex()
+                        .gap_2()
+                        .child(Label::new("Tag name:"))
+                        .child(ui::dialog_field(cx).child(self.editor.clone())),
+                ),
             )
-            .child(div().px_3().pb_3().w_full().child(self.editor.clone()))
+            .child(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
+                        cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx)),
+                    ))
+                    .child(
+                        ui::DialogButton::new("create-tag", "Create Tag")
+                            .primary()
+                            .disabled(is_empty)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm(&Confirm, window, cx)
+                            })),
+                    ),
+            )
     }
 }
 
@@ -900,7 +926,6 @@ impl Focusable for RefPickerModal {
 
 impl Render for RefPickerModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_commit_details = self.commit_details.is_some();
         let commit_preview = self.commit_details.as_ref().map(|details| {
             let commit_time = OffsetDateTime::from_unix_timestamp(details.commit_timestamp)
                 .unwrap_or_else(|_| OffsetDateTime::now_utc());
@@ -940,23 +965,14 @@ impl Render for RefPickerModal {
             .key_context("RefPickerModal")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
+            .dialog_surface(cx)
             .w(rems(34.))
+            .child(ui::dialog_title_bar("View Commit"))
             .child(
-                h_flex()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .w_full()
-                    .gap_1p5()
-                    .child(Icon::new(IconName::Hash).size(IconSize::XSmall))
-                    .child(Headline::new("View Commit").size(HeadlineSize::XSmall)),
+                ui::dialog_body()
+                    .child(ui::dialog_field(cx).child(self.editor.clone()))
+                    .children(commit_preview),
             )
-            .child(div().px_3().w_full().child(self.editor.clone()))
-            .when_some(commit_preview, |el, preview| {
-                el.child(div().px_3().pb_3().w_full().child(preview))
-            })
-            .when(!has_commit_details, |el| el.child(div().pb_3()))
     }
 }
 
@@ -1452,14 +1468,16 @@ impl Focusable for GitCloneModal {
 impl Render for GitCloneModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .elevation_3(cx)
+            .popup_surface(cx)
             .w(rems(34.))
             .flex_1()
             .overflow_hidden()
             .child(
-                div()
+                h_flex()
                     .w_full()
-                    .p_2()
+                    .h(ui::spec_rems(38.))
+                    .px(ui::spec_rems(12.))
+                    .text_size(ui::spec_rems(15.))
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(self.repo_input.clone()),
@@ -1467,9 +1485,10 @@ impl Render for GitCloneModal {
             .child(
                 h_flex()
                     .w_full()
-                    .p_2()
+                    .h(ui::spec_rems(30.))
+                    .px(ui::spec_rems(12.))
                     .gap_0p5()
-                    .rounded_b_sm()
+                    .rounded_b(px(10.))
                     .bg(cx.theme().colors().editor_background)
                     .child(
                         Label::new("Clone a repository from GitHub or other sources.")

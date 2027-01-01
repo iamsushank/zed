@@ -5,6 +5,7 @@ use crate::{
     },
     ssh_config::parse_ssh_config_hosts,
 };
+use ui::FloatingSurface as _;
 mod filter;
 
 use dev_container::{
@@ -3128,7 +3129,7 @@ impl EventEmitter<DismissEvent> for RemoteServerProjects {}
 impl Render for RemoteServerProjects {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .w(rems(34.))
             .key_context("RemoteServerModal")
             .on_action(cx.listener(Self::cancel))

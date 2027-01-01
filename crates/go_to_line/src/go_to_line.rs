@@ -8,11 +8,12 @@ use editor::{
 };
 use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString, Styled,
-    Subscription, div, prelude::*,
+    Subscription, prelude::*,
 };
 use language::Buffer;
 use text::{Bias, Point};
 use theme::ActiveTheme;
+use ui::FloatingSurface as _;
 use ui::prelude::*;
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
 use workspace::{DismissDecision, ModalView};
@@ -326,23 +327,14 @@ impl Render for GoToLine {
 
         v_flex()
             .w(rems(24.))
-            .elevation_2(cx)
+            .dialog_surface(cx)
             .key_context("GoToLine")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .child(
-                div()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .px_2()
-                    .py_1()
-                    .child(self.line_editor.clone()),
-            )
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
+                ui::dialog_body()
+                    .pb(ui::spec_rems(16.))
+                    .child(ui::dialog_field(cx).child(self.line_editor.clone()))
                     .child(Label::new(help_text).color(Color::Muted)),
             )
     }

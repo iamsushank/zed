@@ -758,7 +758,7 @@ impl Render for SourceDialog {
                 h_flex()
                     .justify_between()
                     .child(
-                        Button::new("database-test", "Test Connection")
+                        ui::DialogButton::new("database-test", "Test Connection")
                             .disabled(is_testing)
                             .tooltip(Tooltip::text(
                                 "Connects once with these settings, without saving them",
@@ -769,12 +769,14 @@ impl Render for SourceDialog {
                         h_flex()
                             .debug_selector(|| "database-save".into())
                             .gap_2()
-                            .child(Button::new("cancel", "Cancel").on_click(cx.listener(
-                                |this, _, window, cx| this.cancel(&menu::Cancel, window, cx),
-                            )))
                             .child(
-                                Button::new("save", "Save")
-                                    .style(ButtonStyle::Filled)
+                                ui::DialogButton::new("cancel", "Cancel").on_click(cx.listener(
+                                    |this, _, window, cx| this.cancel(&menu::Cancel, window, cx),
+                                )),
+                            )
+                            .child(
+                                ui::DialogButton::new("save", "Save")
+                                    .primary()
                                     .disabled(self.save_task.is_some())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save(&menu::Confirm, window, cx)

@@ -27,7 +27,8 @@ use project::{
 use settings::{RegisterSetting, Settings};
 use shelf::{ChangeKind, Shelf, ShelfSide, ShelveOutcome, UnshelveOutcome};
 use std::{path::Path, time::Duration};
-use ui::{Checkbox, Headline, HeadlineSize, prelude::*};
+use ui::FloatingSurface as _;
+use ui::{Checkbox, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, OpenPathPromptMode, Workspace};
 use zed_actions::shelf::{ImportPatches, ShelveChanges, ShelveSilently, ShowShelf, Unshelve};
@@ -855,28 +856,21 @@ async fn import_patch(
         .await
 }
 
+/// A dialog with its title bar. Its content goes into a [`ui::dialog_body`], followed by a
+/// [`ui::dialog_footer`].
 pub(crate) fn dialog_frame(
     title: impl Into<SharedString>,
     has_preview: bool,
     cx: &App,
 ) -> gpui::Div {
     v_flex()
-        .elevation_3(cx)
+        .dialog_surface(cx)
         .w(if has_preview { px(900.) } else { px(540.) })
-        .p_4()
-        .gap_3()
-        .child(Headline::new(title).size(HeadlineSize::XSmall))
+        .child(ui::dialog_title_bar(title))
 }
 
 pub(crate) fn text_field(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
-    div()
-        .flex_1()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .border_1()
-        .border_color(cx.theme().colors().border)
-        .child(editor.clone())
+    ui::dialog_field(cx).child(editor.clone())
 }
 
 pub(crate) struct ShelveDialog {
@@ -1040,27 +1034,28 @@ impl Render for ShelveDialog {
                     cx.stop_propagation();
                 }
             }))
-            .child(Label::new(self.summary(cx)).size(LabelSize::Small))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(Label::new("Files to shelve").size(LabelSize::Small))
-                    .child(div().h(px(240.)).child(self.checklist.clone())),
+                ui::dialog_body()
+                    .child(Label::new(self.summary(cx)).size(LabelSize::Small))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(Label::new("Files to shelve").size(LabelSize::Small))
+                            .child(div().h(px(240.)).child(self.checklist.clone())),
+                    )
+                    .when(self.has_preview, |dialog| {
+                        dialog.child(div().h(px(260.)).child(self.previewer.clone()))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Label::new("Name:").size(LabelSize::Small))
+                            .child(text_field(&self.name_editor, cx)),
+                    ),
             )
-            .when(self.has_preview, |dialog| {
-                dialog.child(div().h(px(260.)).child(self.previewer.clone()))
-            })
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new("Name:").size(LabelSize::Small))
-                    .child(text_field(&self.name_editor, cx)),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -1068,7 +1063,6 @@ impl Render for ShelveDialog {
                         "Shelve Changes",
                         self.can_confirm(cx),
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }
@@ -1207,29 +1201,30 @@ impl Render for UnshelveDialog {
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
                 this.confirm(&menu::Confirm, window, cx)
             }))
-            .child(Label::new(self.shelf.name.clone()).single_line())
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(Label::new("Files to unshelve").size(LabelSize::Small))
-                    .child(div().h(px(240.)).child(self.checklist.clone())),
+                ui::dialog_body()
+                    .child(Label::new(self.shelf.name.clone()).single_line())
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(Label::new("Files to unshelve").size(LabelSize::Small))
+                            .child(div().h(px(240.)).child(self.checklist.clone())),
+                    )
+                    .when(self.has_preview, |dialog| {
+                        dialog.child(div().h(px(260.)).child(self.previewer.clone()))
+                    })
+                    .child(
+                        Checkbox::new("remove-applied", self.is_applied_removed.into())
+                            .label("Remove successfully applied files from the shelf")
+                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                this.is_applied_removed = *state == ToggleState::Selected;
+                                cx.notify();
+                            })),
+                    ),
             )
-            .when(self.has_preview, |dialog| {
-                dialog.child(div().h(px(260.)).child(self.previewer.clone()))
-            })
             .child(
-                Checkbox::new("remove-applied", self.is_applied_removed.into())
-                    .label("Remove successfully applied files from the shelf")
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.is_applied_removed = *state == ToggleState::Selected;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -1237,7 +1232,6 @@ impl Render for UnshelveDialog {
                         "Unshelve",
                         can_confirm,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }
@@ -1311,16 +1305,16 @@ impl Render for RenameShelfDialog {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new("Name:").size(LabelSize::Small))
-                    .child(text_field(&self.name_editor, cx)),
+                ui::dialog_body().child(
+                    h_flex()
+                        .gap_2()
+                        .child(Label::new("Name:").size(LabelSize::Small))
+                        .child(text_field(&self.name_editor, cx)),
+                ),
             )
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
                     .child(confirm_button(
@@ -1328,40 +1322,20 @@ impl Render for RenameShelfDialog {
                         "Rename",
                         true,
                         cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
-                        cx,
                     )),
             )
     }
 }
 
-/// The default button of a dialog, in the accent color of the Commit button.
+/// The default button of a dialog.
 pub(crate) fn confirm_button(
     id: &'static str,
     label: &'static str,
     is_enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
 ) -> impl IntoElement {
-    let accent_fill = cx.theme().colors().border_focused;
-    div()
-        .id(id)
-        .debug_selector(move || format!("dialog-button-{id}"))
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .text_ui(cx)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .map(|this| {
-            if is_enabled {
-                this.bg(accent_fill)
-                    .text_color(gpui::white())
-                    .cursor_pointer()
-                    .hover(|style| style.bg(accent_fill.opacity(0.9)))
-                    .on_click(on_click)
-            } else {
-                this.bg(accent_fill.opacity(0.45))
-                    .text_color(gpui::white().opacity(0.7))
-            }
-        })
-        .child(label)
+    ui::DialogButton::new(id, label)
+        .primary()
+        .disabled(!is_enabled)
+        .on_click(on_click)
 }

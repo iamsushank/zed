@@ -892,20 +892,11 @@ impl PickerDelegate for LspLocationsDelegate {
             return Some(
                 v_flex()
                     .child(
-                        h_flex()
-                            .h_9()
-                            .px_2p5()
+                        ui::popup_header()
                             .child(Label::new(title).weight(gpui::FontWeight::SEMIBOLD)),
                     )
                     .child(Divider::horizontal())
-                    .child(
-                        h_flex()
-                            .h_9()
-                            .px_2p5()
-                            .flex_none()
-                            .overflow_hidden()
-                            .child(div().flex_1().child(editor.render(window, cx))),
-                    )
+                    .child(ui::large_search_field(editor.render(window, cx), cx))
                     .child(Divider::horizontal()),
             );
         }
@@ -921,10 +912,7 @@ impl PickerDelegate for LspLocationsDelegate {
         Some(
             v_flex()
                 .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .gap_2()
+                    ui::popup_header()
                         .justify_between()
                         .child(
                             h_flex()
@@ -951,14 +939,7 @@ impl PickerDelegate for LspLocationsDelegate {
                         ),
                 )
                 .child(Divider::horizontal())
-                .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(div().flex_1().child(editor.render(window, cx))),
-                )
+                .child(ui::large_search_field(editor.render(window, cx), cx))
                 .child(Divider::horizontal()),
         )
     }

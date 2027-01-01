@@ -2744,12 +2744,7 @@ impl PickerDelegate for BranchListDelegate {
                         .when_some(warning_banner(), |this, banner| this.child(banner))
                 })
                 .child(
-                    h_flex()
-                        .h_9()
-                        .px_2p5()
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(editor.clone())
+                    ui::large_search_field(editor.clone(), cx)
                         .when(show_header_icons, |this| {
                             this.gap_1().justify_between().child(
                                 h_flex()

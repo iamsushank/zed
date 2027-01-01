@@ -3399,6 +3399,7 @@ impl SettingsWindow {
                 Button::new(edit_in_json_id, "Edit in settings.json")
                     .tab_index(0_isize)
                     .style(ButtonStyle::OutlinedGhost)
+                    .size(ButtonSize::Medium)
                     .tooltip(Tooltip::for_action_title_in(
                         "Edit in settings.json",
                         &OpenCurrentFile,
@@ -4565,6 +4566,7 @@ impl SettingsWindow {
                                 Button::new("open-in-settings-file", "Edit in settings.json")
                                     .tab_index(0_isize)
                                     .style(ButtonStyle::OutlinedGhost)
+                                    .size(ButtonSize::Medium)
                                     .tooltip(Tooltip::for_action_title_in(
                                         "Edit in settings.json",
                                         &OpenCurrentFile,
@@ -4583,6 +4585,7 @@ impl SettingsWindow {
                                 Button::new("open-skill-creator", "Create Skill")
                                     .tab_index(0_isize)
                                     .style(ButtonStyle::OutlinedGhost)
+                                    .size(ButtonSize::Medium)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_skill_creator_sub_page(
                                             pages::SkillCreatorOpenMode::Form,

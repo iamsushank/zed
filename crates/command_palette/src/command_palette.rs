@@ -838,13 +838,10 @@ impl PickerDelegate for CommandPaletteDelegate {
         };
 
         Some(
-            h_flex()
-                .w_full()
-                .p_1p5()
+            ui::popup_footer(cx)
+                .py(ui::spec_rems(2.))
                 .gap_1()
                 .justify_end()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(keybinding_buttons)
                 .child(
                     Button::new("run-action", "Run")

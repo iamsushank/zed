@@ -1,4 +1,5 @@
 use std::{path::PathBuf, sync::Arc};
+use ui::FloatingSurface as _;
 
 use gpui::{AppContext, DismissEvent, Entity, EventEmitter, Focusable, Subscription, Task};
 use picker::Picker;
@@ -287,7 +288,7 @@ impl Render for WslOpenModal {
         div()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(Self::cancel))
-            .elevation_3(cx)
+            .popup_surface(cx)
             .w(rems(34.))
             .flex_1()
             .overflow_hidden()

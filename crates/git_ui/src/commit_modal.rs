@@ -6,6 +6,7 @@ use crate::git_panel_settings::GitPanelSettings;
 use git::{Amend, Commit, GenerateCommitMessage, Signoff, SkipHooks};
 use project::DisableAiSettings;
 use settings::Settings;
+use ui::FloatingSurface as _;
 use ui::{
     ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, ElevationIndex, KeybindingHint,
     PopoverMenu, PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
@@ -52,7 +53,7 @@ impl ModalContainerProperties {
             editor_height: 300.0,
             footer_height: 24.0,
             container_padding,
-            modal_border_radius: 12.0,
+            modal_border_radius: 10.0,
         }
     }
 
@@ -593,7 +594,6 @@ impl Render for CommitModal {
         let properties = self.properties;
         let width = px(properties.modal_width);
         let container_padding = px(properties.container_padding);
-        let border_radius = properties.modal_border_radius;
         let editor_focus_handle = self.commit_editor.focus_handle(cx);
 
         let max_title_length = GitPanelSettings::get_global(cx).commit_title_max_length;
@@ -643,14 +643,10 @@ impl Render for CommitModal {
             .w(width)
             .min_h_112()
             .p(container_padding)
-            .elevation_3(cx)
+            .dialog_surface(cx)
             .overflow_hidden()
             .flex_none()
             .relative()
-            .bg(cx.theme().colors().elevated_surface_background)
-            .rounded(px(border_radius))
-            .border_1()
-            .border_color(cx.theme().colors().border)
             .child(
                 v_flex()
                     .id("editor-container")

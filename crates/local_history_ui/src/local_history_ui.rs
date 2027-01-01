@@ -17,7 +17,8 @@ use project::ProjectPath;
 use project_panel::ProjectPanel;
 use std::ops::{Range, RangeInclusive};
 use time::{OffsetDateTime, UtcOffset};
-use ui::{Headline, HeadlineSize, Icon, IconName, Label, LabelSize, prelude::*};
+use ui::FloatingSurface as _;
+use ui::{Icon, IconName, Label, LabelSize, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 use zed_actions::local_history::{
@@ -385,42 +386,29 @@ impl Render for PutLabelModal {
             .key_context("PutLabelModal")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
-            .elevation_2(cx)
+            .dialog_surface(cx)
             .w(rems(28.))
-            .p_3()
-            .gap_2()
-            .child(Headline::new("Put Label").size(HeadlineSize::XSmall))
-            .child(Label::new("Label name:").size(LabelSize::Small))
+            .child(ui::dialog_title_bar("Put Label"))
             .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(cx.theme().colors().border)
-                    .child(self.editor.clone()),
+                ui::dialog_body()
+                    .child(Label::new("Label name:"))
+                    .child(ui::dialog_field(cx).child(self.editor.clone()))
+                    .when(self.is_name_missing, |modal| {
+                        modal.child(
+                            Label::new("Enter a label name")
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
+                    }),
             )
-            .when(self.is_name_missing, |modal| {
-                modal.child(
-                    Label::new("Enter a label name")
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-            })
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("cancel", "Cancel").on_click(
+                ui::dialog_footer()
+                    .child(ui::DialogButton::new("cancel", "Cancel").on_click(
                         cx.listener(|this, _, window, cx| this.cancel(&menu::Cancel, window, cx)),
                     ))
-                    .child(
-                        Button::new("confirm", "OK")
-                            .style(ButtonStyle::Filled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm(&menu::Confirm, window, cx)
-                            })),
-                    ),
+                    .child(ui::DialogButton::new("confirm", "OK").primary().on_click(
+                        cx.listener(|this, _, window, cx| this.confirm(&menu::Confirm, window, cx)),
+                    )),
             )
     }
 }

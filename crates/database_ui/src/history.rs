@@ -12,6 +12,7 @@ use gpui::{
     AnyElement, App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollStrategy,
     Subscription, UniformListScrollHandle, WeakEntity, uniform_list,
 };
+use ui::FloatingSurface as _;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -234,7 +235,7 @@ impl Render for HistoryPicker {
             None => None,
         };
         v_flex()
-            .elevation_3(cx)
+            .popup_surface(cx)
             .w(px(720.))
             .h(px(420.))
             .key_context("DatabaseHistory")

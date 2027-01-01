@@ -1,6 +1,7 @@
 use gpui::{KeyContext, canvas};
 use settings::Settings;
 use theme_settings::ThemeSettings;
+use ui::FloatingSurface as _;
 use ui::{
     ActiveTheme, Color, Context, Disableable, DocumentationAside, DocumentationSide, FluentBuilder,
     InteractiveElement, IntoElement, Label, LabelCommon, ListItem, ListItemSpacing, ParentElement,
@@ -19,7 +20,7 @@ use crate::{persistence, preview};
 use gpui::Action as _;
 use gpui::Focusable as _;
 use std::sync::Arc;
-use ui::{Divider, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use ui_input::ErasedEditor;
 
 pub mod window_controls;
@@ -70,7 +71,7 @@ impl<D: PickerDelegate> Render for Picker<D> {
         // off.
         let has_preview = self.preview.is_some();
         let content = div()
-            .when(self.draws_own_container(), |this| this.elevation_3(cx))
+            .when(self.draws_own_container(), |this| this.popup_surface(cx))
             .when(has_preview, |this| this.overflow_hidden())
             .child(content);
 
@@ -104,24 +105,25 @@ impl<D: PickerDelegate> Picker<D> {
         }
         let editor_position = self.delegate.editor_position();
 
+        let border_color = cx.theme().colors().border;
+        let trailer = self.delegate.searchbar_trailer(window, cx);
+        let multi_select = self
+            .delegate
+            .supports_multi_select()
+            .then(|| self.render_multi_select_toggle(cx).into_any_element());
+
         v_flex()
             .when(editor_position == PickerEditorPosition::End, |this| {
-                this.child(Divider::horizontal())
+                this.border_t_1().border_color(border_color)
             })
-            .child(
-                h_flex()
-                    .h_9()
-                    .px_2p5()
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(div().flex_1().child(editor.render(window, cx)))
-                    .children(self.delegate.searchbar_trailer(window, cx))
-                    .when(self.delegate.supports_multi_select(), |this| {
-                        this.child(self.render_multi_select_toggle(cx))
-                    }),
-            )
             .when(editor_position == PickerEditorPosition::Start, |this| {
-                this.child(Divider::horizontal())
+                this.border_b_1().border_color(border_color)
+            })
+            .child({
+                let field = editor.render(window, cx);
+                ui::large_search_field(field, cx)
+                    .children(trailer)
+                    .children(multi_select)
             })
     }
 
@@ -233,6 +235,9 @@ impl<D: PickerDelegate> Picker<D> {
                             |this, max_height| this.max_h(max_height),
                         )
                         .overflow_hidden()
+                        // Makes a row of one line 24px high.
+                        .line_height(ui::spec_rems(16.5))
+                        .py(ui::spec_rems(4.))
                         .children(self.delegate.render_header(window, cx))
                         .child(self.render_element_container(cx))
                         .when(self.show_scrollbar, |this| {
@@ -254,17 +259,18 @@ impl<D: PickerDelegate> Picker<D> {
                 )
             })
             .when(self.delegate.match_count() == 0, |el| {
-                el.children(self.delegate.render_header(window, cx)).when_some(self.delegate.no_matches_text(window, cx), |el, text| {
-                    el.child(
-                        v_flex().flex_grow_1().py_2().child(
-                            ListItem::new("empty_state")
-                                .inset(true)
-                                .spacing(ListItemSpacing::Sparse)
-                                .disabled(true)
-                                .child(Label::new(text).color(Color::Muted)),
-                        ),
-                    )
-                })
+                el.children(self.delegate.render_header(window, cx))
+                    .when_some(self.delegate.no_matches_text(window, cx), |el, text| {
+                        el.child(
+                            v_flex().flex_grow_1().py_2().child(
+                                ListItem::new("empty_state")
+                                    .inset(true)
+                                    .spacing(ListItemSpacing::Sparse)
+                                    .disabled(true)
+                                    .child(Label::new(text).color(Color::Muted)),
+                            ),
+                        )
+                    })
             })
             .when(!self.footer_follows_preview(window), |this| {
                 this.children(self.render_footer(window, cx))
@@ -377,7 +383,7 @@ impl<D: PickerDelegate> Picker<D> {
                                 window,
                             ))
                             .border_t_1()
-                            .border_color(cx.theme().colors().border_variant)
+                            .border_color(cx.theme().colors().border)
                             .children(self.delegate.render_preview_header(window, cx))
                             .child(div().flex_1().min_h_0().child(preview.render(cx)))
                             .when(self.footer_follows_preview(window), |this| {
@@ -428,7 +434,7 @@ impl<D: PickerDelegate> Picker<D> {
                                 )
                             })
                             .border_l_1()
-                            .border_color(cx.theme().colors().border_variant)
+                            .border_color(cx.theme().colors().border)
                             .overflow_hidden()
                             .child(preview.render(cx)),
                     ),
