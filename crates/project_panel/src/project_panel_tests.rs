@@ -13490,7 +13490,7 @@ async fn test_folder_indicator_selection(cx: &mut gpui::TestAppContext) {
             .iter()
             .find(|(name, _, _)| name == "dir")
             .and_then(|(_, _, icon)| icon.as_deref()),
-        Some("folder.svg"),
+        Some("folder_dark.svg"),
         "a collapsed directory shows the collapsed folder icon"
     );
 
@@ -13516,7 +13516,7 @@ async fn test_folder_indicator_selection(cx: &mut gpui::TestAppContext) {
         Some(&(
             "dir".to_string(),
             Some("chevron_right.svg".to_string()),
-            Some("folder.svg".to_string())
+            Some("folder_dark.svg".to_string())
         )),
         "`both` shows the chevron and the folder icon together"
     );
@@ -13539,7 +13539,7 @@ async fn test_folder_indicator_selection(cx: &mut gpui::TestAppContext) {
         Some((
             "dir".to_string(),
             Some("chevron_down.svg".to_string()),
-            Some("folder_open.svg".to_string())
+            Some("folder_dark.svg".to_string())
         )),
     );
 }

@@ -1,4 +1,4 @@
-Browse Extensions
+Browse Plugins
 Edit Keybindings
 Edit Project Tasks
 Run a Task

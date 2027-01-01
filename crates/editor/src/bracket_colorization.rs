@@ -394,7 +394,6 @@ mod tests {
     use crate::{
         DisplayPoint, EditorMode, EditorSnapshot, MoveToBeginning, MoveToEnd, MoveUp,
         display_map::{DisplayRow, ToDisplayPoint},
-        editor_tests::init_test,
         test::{
             editor_lsp_test_context::EditorLspTestContext, editor_test_context::EditorTestContext,
         },
@@ -411,7 +410,7 @@ mod tests {
     use project::Project;
     use rope::Point;
     use serde_json::json;
-    use settings::{AccentContent, SettingsStore};
+    use settings::{AccentContent, AllLanguageSettingsContent, SettingsStore};
     use text::{Bias, OffsetRangeExt, ToOffset};
     use theme::Appearance;
     use theme_settings::ThemeStyleContent;
@@ -572,6 +571,7 @@ mod tests {
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         cx.set_state(indoc! {r#"ˇuse std::{collections::HashMap, future::Future};
 
@@ -747,6 +747,7 @@ where
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         cx.set_state(indoc! {r#"ˇ[LLM-powered features](./ai/overview.md), [bring and configure your own API keys](./ai/llm-providers.md#use-your-own-keys)"#});
         cx.executor().advance_clock(Duration::from_millis(100));
@@ -799,6 +800,7 @@ where
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         let rows = 100;
         let footer = "1 hsla(207.80, 81.00%, 66.00%, 1.00)\n";
@@ -954,6 +956,7 @@ where
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         cx.set_state(indoc! {r#"
 struct Foo<'a, T> {
@@ -1094,6 +1097,7 @@ fn process_data«1()1» «1{
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         cx.set_state(&separate_with_comment_lines(
             indoc! {r#"
@@ -1306,6 +1310,7 @@ mod foo «1{
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         // taken from r-a https://github.com/rust-lang/rust-analyzer/blob/d733c07552a2dc0ec0cc8f4df3f0ca969a93fd90/crates/ide/src/inlay_hints.rs#L81-L297
         cx.set_state(indoc! {r#"ˇ
@@ -2011,6 +2016,7 @@ mod foo «1{
             cx,
         )
         .await;
+        set_seven_accents(&mut cx.cx.cx);
 
         // Generate a large function body. When folded, this collapses
         // to a single display line, making small_function visible on screen.
@@ -2065,6 +2071,38 @@ fn small_function«1()1» «1{
         cx.update_editor(|editor, window, cx| {
             editor_bracket_colors_markup(&editor.snapshot(window, cx))
         })
+    }
+
+    fn init_test(cx: &mut gpui::TestAppContext, f: fn(&mut AllLanguageSettingsContent)) {
+        crate::editor_tests::init_test(cx, f);
+        set_seven_accents(cx);
+    }
+
+    // The expected markup names colors, so it needs accents that no built-in theme moves. The
+    // language server test context builds the theme registry anew, so call this after it too.
+    fn set_seven_accents(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut theme = cx.theme().as_ref().clone();
+            theme.styles.accents = theme::AccentColors(
+                [
+                    (207.8, 81., 66.),
+                    (29., 54., 61.),
+                    (286., 51., 64.),
+                    (187., 47., 55.),
+                    (355., 65., 65.),
+                    (95., 38., 62.),
+                    (39., 67., 69.),
+                ]
+                .map(|(hue, saturation, lightness)| {
+                    hsla(hue / 360., saturation / 100., lightness / 100., 1.)
+                })
+                .into_iter()
+                .collect(),
+            );
+            // A reload looks the theme up in the registry by name.
+            theme::ThemeRegistry::global(cx).insert_themes([theme.clone()]);
+            theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+        });
     }
 
     fn editor_bracket_colors_markup(snapshot: &EditorSnapshot) -> String {

@@ -238,14 +238,12 @@ impl Render for ReplSessionsPage {
             )
         });
 
-        // It can be assumed they don't have a running kernel if we have no
-        // specifications.
+        // It can be assumed they don't have a running kernel if we have no specifications.
         if kernel_specifications.is_empty() {
             let instructions = "To start interactively running code in your editor, you need to install and configure Jupyter kernels.";
 
             return ReplSessionsContainer::new("No Jupyter Kernels Available")
-                .child(Label::new(instructions))
-                .child(h_flex().w_full().p_4().justify_center().gap_2());
+                .child(Label::new(instructions));
         }
 
         // When there are no sessions, show the command to run code in an editor
