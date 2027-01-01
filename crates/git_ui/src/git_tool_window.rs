@@ -2,15 +2,20 @@ use crate::{
     git_graph::{self, GitGraph},
     worktrees_tab::WorktreesTab,
 };
-use git::repository::LogSource;
+use git::{
+    console::{self, ConsoleKind, ConsoleLine},
+    repository::LogSource,
+};
 use gpui::{
-    Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Pixels, Subscription, Task, WeakEntity, Window, actions,
+    Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, FollowMode, ListAlignment, ListState, Pixels, Subscription, Task,
+    WeakEntity, Window, actions, list,
 };
 use project::{
     Project,
     git_store::{GitStore, GitStoreEvent, RepositoryId},
 };
+use time::{OffsetDateTime, UtcOffset};
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -27,6 +32,8 @@ actions!(
         ActivateGitTab,
         /// Activates the Log tab in the Git tool window.
         ActivateLogTab,
+        /// Activates the Console tab in the Git tool window.
+        ActivateConsoleTab,
         /// Activates the Worktrees tab in the Git tool window.
         ActivateWorktreesTab,
     ]
@@ -36,7 +43,141 @@ actions!(
 enum GitToolWindowTab {
     Git,
     Log,
+    Console,
     Worktrees,
+}
+
+/// The Git commands that were run, as `git::console` keeps them.
+struct ConsoleTab {
+    lines: Vec<ConsoleLine>,
+    list: ListState,
+    local_offset: UtcOffset,
+    _changes: Task<()>,
+}
+
+impl ConsoleTab {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let changes = console::changes();
+        let list = ListState::new(0, ListAlignment::Top, px(256.));
+        list.set_follow_mode(FollowMode::Tail);
+        let mut this = Self {
+            lines: Vec::new(),
+            list,
+            local_offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
+            _changes: cx.spawn(async move |this, cx| {
+                while changes.recv().await.is_ok() {
+                    let updated = this.update(cx, |this, cx| {
+                        this.read_lines();
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            }),
+        };
+        this.read_lines();
+        this
+    }
+
+    /// Replaces only the rows that changed, so that the scroll position stays.
+    fn read_lines(&mut self) {
+        let lines = console::lines();
+        let first_id = lines.first().map(|line| line.id);
+        let dropped = first_id.map_or(self.lines.len(), |first_id| {
+            self.lines.partition_point(|line| line.id < first_id)
+        });
+        self.list.splice(0..dropped, 0);
+        let kept = self.lines.len() - dropped;
+        self.list
+            .splice(kept..kept, lines.len().saturating_sub(kept));
+        self.lines = lines;
+    }
+
+    fn render_line(&self, index: usize, cx: &App) -> AnyElement {
+        let Some(line) = self.lines.get(index) else {
+            return Empty.into_any_element();
+        };
+        let colors = cx.theme().colors();
+        let status = cx.theme().status();
+        let color = match line.kind {
+            ConsoleKind::Command => colors.text,
+            ConsoleKind::Output => colors.text_muted,
+            ConsoleKind::Error => status.error,
+            ConsoleKind::Info => status.success,
+        };
+        h_flex()
+            .w_full()
+            .px(spec_rems(10.))
+            .items_start()
+            .gap(spec_rems(8.))
+            .text_color(color)
+            .when(line.kind == ConsoleKind::Command, |this| {
+                let time = OffsetDateTime::from(line.time).to_offset(self.local_offset);
+                this.pt(spec_rems(4.)).child(
+                    div()
+                        .flex_none()
+                        .text_color(colors.text_placeholder)
+                        .child(format!(
+                            "{:02}:{:02}:{:02}",
+                            time.hour(),
+                            time.minute(),
+                            time.second()
+                        )),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(line.text.clone()))
+            .into_any_element()
+    }
+}
+
+impl Render for ConsoleTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let content = if self.lines.is_empty() {
+            div()
+                .px(spec_rems(10.))
+                .text_color(colors.text_muted)
+                .child("Git commands run by the IDE appear here.")
+                .into_any_element()
+        } else {
+            list(
+                self.list.clone(),
+                cx.processor(|this, index, _, cx| this.render_line(index, cx)),
+            )
+            .size_full()
+            .into_any_element()
+        };
+        h_flex()
+            .size_full()
+            .child(
+                v_flex()
+                    .w(spec_rems(28.))
+                    .flex_none()
+                    .h_full()
+                    .pt(spec_rems(4.))
+                    .items_center()
+                    .border_r_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        IconButton::new("git-console-clear", IconName::Trash)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Clear All"))
+                            .on_click(|_, _, _| console::clear()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .py(spec_rems(6.))
+                    .font_buffer(cx)
+                    .text_size(spec_rems(12.))
+                    .line_height(spec_rems(18.))
+                    .child(content),
+            )
+    }
 }
 
 pub fn show_commit_in_git_log(
@@ -74,6 +215,13 @@ pub fn register(workspace: &mut Workspace) {
             });
         }
     });
+    workspace.register_action(|workspace, _: &ActivateConsoleTab, window, cx| {
+        if let Some(panel) = workspace.focus_panel::<GitToolWindow>(window, cx) {
+            panel.update(cx, |panel, cx| {
+                panel.set_active_tab(GitToolWindowTab::Console, window, cx);
+            });
+        }
+    });
     workspace.register_action(|workspace, _: &ActivateWorktreesTab, window, cx| {
         if let Some(panel) = workspace.focus_panel::<GitToolWindow>(window, cx) {
             panel.update(cx, |panel, cx| {
@@ -91,6 +239,7 @@ pub struct GitToolWindow {
     active_tab: GitToolWindowTab,
     git_graph: Option<(RepositoryId, Entity<GitGraph>)>,
     worktrees_tab: Option<Entity<WorktreesTab>>,
+    console_tab: Option<Entity<ConsoleTab>>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
     height: Pixels,
     is_visible: bool,
@@ -148,6 +297,7 @@ impl GitToolWindow {
             active_tab: GitToolWindowTab::Log,
             git_graph: None,
             worktrees_tab: None,
+            console_tab: None,
             menu_handle: PopoverMenuHandle::default(),
             height: px(280.),
             is_visible: false,
@@ -203,7 +353,7 @@ impl GitToolWindow {
                     tab.focus_handle(cx).focus(window, cx);
                 });
             }
-            GitToolWindowTab::Git => {}
+            GitToolWindowTab::Git | GitToolWindowTab::Console => {}
         }
     }
 
@@ -283,6 +433,12 @@ impl GitToolWindow {
                         ActivateLogTab.boxed_clone(),
                     ))
                     .child(pill(
+                        "git-tool-window-console-tab",
+                        "Console",
+                        GitToolWindowTab::Console,
+                        ActivateConsoleTab.boxed_clone(),
+                    ))
+                    .child(pill(
                         "git-tool-window-worktrees-tab",
                         "Worktrees",
                         GitToolWindowTab::Worktrees,
@@ -324,7 +480,8 @@ impl GitToolWindow {
                                                                 tab.mark_stale(cx)
                                                             });
                                                     }
-                                                    GitToolWindowTab::Git => {
+                                                    GitToolWindowTab::Git
+                                                    | GitToolWindowTab::Console => {
                                                         cx.notify();
                                                     }
                                                 })
@@ -465,6 +622,13 @@ impl Render for GitToolWindow {
                         .child(Label::new("No Git repository open").color(Color::Muted))
                         .into_any_element()
                 }
+            }
+            GitToolWindowTab::Console => {
+                let tab = self
+                    .console_tab
+                    .get_or_insert_with(|| cx.new(ConsoleTab::new))
+                    .clone();
+                div().size_full().child(tab).into_any_element()
             }
             GitToolWindowTab::Worktrees => {
                 let tab = self.worktrees_tab(cx);

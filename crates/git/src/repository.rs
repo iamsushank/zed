@@ -29,6 +29,7 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::sync::atomic::AtomicBool;
 
+use crate::console::{self, ConsoleKind, RecordedCommand as _};
 use std::process::{ExitStatus, Output};
 use std::str::FromStr;
 use std::time::SystemTime;
@@ -1895,7 +1896,7 @@ impl GitRepository for RealGitRepository {
             let output = git
                 .build_command(&["reset", mode_flag, &commit, "--"])
                 .envs(env.iter())
-                .output()
+                .recorded_output()
                 .await?;
             anyhow::ensure!(
                 output.status.success(),
@@ -1929,7 +1930,7 @@ impl GitRepository for RealGitRepository {
                 .envs(env.iter())
                 .env(LITERAL_PATHSPECS, "1")
                 .args(paths.iter().map(|path| path.as_unix_str()))
-                .output()
+                .recorded_output()
                 .await?;
             anyhow::ensure!(
                 output.status.success(),
@@ -2054,7 +2055,7 @@ impl GitRepository for RealGitRepository {
                         .build_command(&["update-index", "--add", "--cacheinfo", mode, sha])
                         .envs(env.iter())
                         .arg(path.as_unix_str())
-                        .output()
+                        .recorded_output()
                         .await?;
 
                     anyhow::ensure!(
@@ -2068,7 +2069,7 @@ impl GitRepository for RealGitRepository {
                         .build_command(&["update-index", "--force-remove", "--"])
                         .envs(env.iter())
                         .arg(path.as_unix_str())
-                        .output()
+                        .recorded_output()
                         .await?;
                     anyhow::ensure!(
                         output.status.success(),
@@ -3102,7 +3103,7 @@ impl GitRepository for RealGitRepository {
                         .build_command(&["update-index", "--add", "--remove", "--"])
                         .envs(env.iter())
                         .args(paths.iter().map(|p| p.as_unix_str()))
-                        .output()
+                        .recorded_output()
                         .await?;
                     anyhow::ensure!(
                         output.status.success(),
@@ -3131,7 +3132,7 @@ impl GitRepository for RealGitRepository {
                         .envs(env.iter())
                         .env(LITERAL_PATHSPECS, "1")
                         .args(paths.iter().map(|p| p.as_std_path()))
-                        .output()
+                        .recorded_output()
                         .await?;
 
                     anyhow::ensure!(
@@ -3185,7 +3186,7 @@ impl GitRepository for RealGitRepository {
                         .envs(env.iter())
                         .env(LITERAL_PATHSPECS, "1")
                         .args(deleted.split_terminator('\0'))
-                        .output()
+                        .recorded_output()
                         .await?;
                     anyhow::ensure!(
                         output.status.success(),
@@ -3204,7 +3205,7 @@ impl GitRepository for RealGitRepository {
                     .envs(env.iter())
                     .env(LITERAL_PATHSPECS, "1")
                     .args(paths.iter().map(|p| p.as_unix_str()))
-                    .output()
+                    .recorded_output()
                     .await?;
 
                 anyhow::ensure!(
@@ -3232,7 +3233,11 @@ impl GitRepository for RealGitRepository {
                 if let Some(message) = message.as_deref() {
                     args.extend_from_slice(&["--message", message]);
                 }
-                let output = git.build_command(&args).envs(env.iter()).output().await?;
+                let output = git
+                    .build_command(&args)
+                    .envs(env.iter())
+                    .recorded_output()
+                    .await?;
 
                 anyhow::ensure!(
                     output.status.success(),
@@ -3257,7 +3262,11 @@ impl GitRepository for RealGitRepository {
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
-                let output = git.build_command(&args).envs(env.iter()).output().await?;
+                let output = git
+                    .build_command(&args)
+                    .envs(env.iter())
+                    .recorded_output()
+                    .await?;
 
                 anyhow::ensure!(
                     output.status.success(),
@@ -3282,7 +3291,11 @@ impl GitRepository for RealGitRepository {
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
-                let output = git.build_command(&args).envs(env.iter()).output().await?;
+                let output = git
+                    .build_command(&args)
+                    .envs(env.iter())
+                    .recorded_output()
+                    .await?;
 
                 anyhow::ensure!(
                     output.status.success(),
@@ -3307,7 +3320,11 @@ impl GitRepository for RealGitRepository {
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
-                let output = git.build_command(&args).envs(env.iter()).output().await?;
+                let output = git
+                    .build_command(&args)
+                    .envs(env.iter())
+                    .recorded_output()
+                    .await?;
 
                 anyhow::ensure!(
                     output.status.success(),
@@ -4320,7 +4337,12 @@ impl GitBinary {
         S: AsRef<OsStr>,
     {
         let mut command = self.build_command(args);
-        let output = command.output().await?;
+        // A temporary index means bookkeeping of the editor, not something the user did.
+        let output = if self.index_file_path.is_none() {
+            command.recorded_output().await?
+        } else {
+            command.output().await?
+        };
         anyhow::ensure!(
             output.status.success(),
             GitBinaryCommandError {
@@ -4421,7 +4443,8 @@ impl GitBinary {
         command.envs(env.iter());
         configure(&mut command);
 
-        match askpass {
+        let is_shown = console::record_command(&command);
+        let result = match askpass {
             Some(delegate) => self.run_with_askpass(delegate, env, command).await,
             None => {
                 // These are set after the project environment has been applied
@@ -4439,9 +4462,26 @@ impl GitBinary {
                 // value inherited from the environment Zed was launched with.
                 command.env_remove("GIT_ASKPASS");
                 command.env_remove("SSH_ASKPASS");
-                remote_command_output(command.output().await?)
+                command
+                    .output()
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(remote_command_output)
+            }
+        };
+        if is_shown {
+            match &result {
+                Ok(output) => {
+                    console::record(ConsoleKind::Output, &output.stdout);
+                    console::record(ConsoleKind::Output, &output.stderr);
+                }
+                Err(error) if error.to_string() == REMOTE_CANCELLED_BY_USER => {
+                    console::record(ConsoleKind::Info, &error.to_string())
+                }
+                Err(error) => console::record(ConsoleKind::Error, &error.to_string()),
             }
         }
+        result
     }
 
     /// The ssh command git should use for background work, if one can be

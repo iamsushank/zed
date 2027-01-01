@@ -20,7 +20,8 @@ use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
     repository::{
-        Branch, CommitData, InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+        Branch, CommitData, InitialGraphCommitData, LogOrder, LogSource, RepoPath,
+        SearchCommitArgs, UpstreamTracking,
     },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
@@ -1789,6 +1790,37 @@ fn sidebar_groups(names: &[String], is_remote: bool, by_directory: bool) -> Bran
     }
 }
 
+/// "current" and the commits to pull and to push, shown behind a local branch.
+fn branch_detail(branch: &Branch) -> Option<AnyElement> {
+    let (ahead, behind) = match branch.upstream.as_ref().map(|upstream| upstream.tracking) {
+        Some(UpstreamTracking::Tracked(status)) => (status.ahead, status.behind),
+        _ => (0, 0),
+    };
+    if !branch.is_head && ahead == 0 && behind == 0 {
+        return None;
+    }
+    let count = |icon: IconName, count: u32| {
+        h_flex()
+            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .child(Label::new(count.to_string()).color(Color::Muted))
+    };
+    Some(
+        h_flex()
+            .flex_none()
+            .gap_1p5()
+            .when(branch.is_head, |this| {
+                this.child(Label::new("current").color(Color::Muted))
+            })
+            .when(behind > 0, |this| {
+                this.child(count(IconName::ArrowDownLeft, behind))
+            })
+            .when(ahead > 0, |this| {
+                this.child(count(IconName::ArrowUpRight, ahead))
+            })
+            .into_any_element(),
+    )
+}
+
 /// Every group of the branches, except those that hold the selected branch.
 fn collapsed_branch_groups(
     local: &[String],
@@ -1837,6 +1869,7 @@ impl GitGraph {
         label: impl Into<SharedString>,
         selected: bool,
         target: BranchSidebarTarget,
+        detail: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
@@ -1858,6 +1891,7 @@ impl GitGraph {
             })
             .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
             .child(Label::new(label).single_line().truncate())
+            .children(detail)
             .on_click(cx.listener(move |this, _, _, cx| match &target {
                 BranchSidebarTarget::Source(log_source) => {
                     this.set_log_source(log_source.clone(), cx)
@@ -1911,6 +1945,7 @@ impl GitGraph {
             "All Branches",
             self.log_source == LogSource::All,
             BranchSidebarTarget::Source(LogSource::All),
+            None,
             cx,
         ));
         rows.push(self.branch_sidebar_row(
@@ -1925,6 +1960,7 @@ impl GitGraph {
             },
             self.log_source == LogSource::Branch("HEAD".into()),
             BranchSidebarTarget::Source(LogSource::Branch("HEAD".into())),
+            None,
             cx,
         ));
 
@@ -1950,6 +1986,7 @@ impl GitGraph {
                 section_label,
                 false,
                 BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
+                None,
                 cx,
             ));
             if section_collapsed {
@@ -1973,6 +2010,7 @@ impl GitGraph {
                         folder.clone(),
                         false,
                         BranchSidebarTarget::Toggle(folder_key),
+                        None,
                         cx,
                     ));
                     if folder_collapsed {
@@ -1991,18 +2029,29 @@ impl GitGraph {
                     } else {
                         (IconName::GitBranch, Color::Muted)
                     };
-                    rows.push(self.branch_sidebar_row(
-                        ElementId::Name(
-                            format!("git-graph-sidebar-branch-{section_key}-{full_name}").into(),
+                    rows.push(
+                        self.branch_sidebar_row(
+                            ElementId::Name(
+                                format!("git-graph-sidebar-branch-{section_key}-{full_name}")
+                                    .into(),
+                            ),
+                            depth,
+                            icon,
+                            icon_color,
+                            label,
+                            self.log_source == log_source,
+                            BranchSidebarTarget::Source(log_source),
+                            (section_key == "local")
+                                .then(|| {
+                                    branches.iter().find(|branch| {
+                                        !branch.is_remote() && branch.name() == full_name
+                                    })
+                                })
+                                .flatten()
+                                .and_then(branch_detail),
+                            cx,
                         ),
-                        depth,
-                        icon,
-                        icon_color,
-                        label,
-                        self.log_source == log_source,
-                        BranchSidebarTarget::Source(log_source),
-                        cx,
-                    ));
+                    );
                 }
             }
         }
@@ -2300,7 +2349,7 @@ impl GitGraph {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text(
                 if embedded_mode {
-                    "Branch"
+                    "Branch or tag"
                 } else {
                     "Search branches…"
                 },
