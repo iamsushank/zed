@@ -2,6 +2,8 @@ mod log_layout;
 
 pub use crate::commit_context_menu::{CopyCommitSha, CopyCommitTag, OpenCommitView};
 use crate::{
+    branch_operations::BranchOperations,
+    branch_tree::{favorites_key, load_favorites, save_favorites},
     commit_context_menu::{
         CommitContextMenuData, CommitContextMenuSource, commit_context_menu,
         git_context_menu_tasks, git_task_context,
@@ -18,7 +20,8 @@ use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
     repository::{
-        CommitData, InitialGraphCommitData, LogOrder, LogSource, RepoPath, SearchCommitArgs,
+        Branch, CommitData, InitialGraphCommitData, LogOrder, LogSource, RepoPath,
+        SearchCommitArgs, UpstreamTracking,
     },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
@@ -1699,6 +1702,9 @@ pub struct GitGraph {
     branch_sidebar_collapsed: HashSet<SharedString>,
     embedded_mode: bool,
     view_options: LogViewOptions,
+    column_drag: Option<log_layout::ColumnDrag>,
+    recent_filters: Vec<log_layout::RecentFilters>,
+    branch_favorites: std::collections::HashSet<String>,
     git_identity: Option<GitIdentity>,
     _git_identity_task: Task<()>,
     is_comparison: bool,
@@ -1758,6 +1764,78 @@ fn group_branches_for_sidebar(
     groups
 }
 
+/// The groups of one section of the branches. A remote always holds its branches, but the
+/// folders of local branches can be turned off.
+fn sidebar_groups(names: &[String], is_remote: bool, by_directory: bool) -> BranchSidebarGroups {
+    if by_directory || is_remote {
+        group_branches_for_sidebar(names, is_remote)
+    } else if names.is_empty() {
+        Vec::new()
+    } else {
+        let entries = names.iter().map(|name| (name.clone(), name.clone()));
+        vec![(None, entries.collect())]
+    }
+}
+
+/// "current" and the commits to pull and to push, shown behind a local branch.
+fn branch_detail(branch: &Branch) -> Option<AnyElement> {
+    let (ahead, behind) = match branch.upstream.as_ref().map(|upstream| upstream.tracking) {
+        Some(UpstreamTracking::Tracked(status)) => (status.ahead, status.behind),
+        _ => (0, 0),
+    };
+    if !branch.is_head && ahead == 0 && behind == 0 {
+        return None;
+    }
+    let count = |icon: IconName, count: u32| {
+        h_flex()
+            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .child(Label::new(count.to_string()).color(Color::Muted))
+    };
+    Some(
+        h_flex()
+            .flex_none()
+            .gap_1p5()
+            .when(branch.is_head, |this| {
+                this.child(Label::new("current").color(Color::Muted))
+            })
+            .when(behind > 0, |this| {
+                this.child(count(IconName::ArrowDownLeft, behind))
+            })
+            .when(ahead > 0, |this| {
+                this.child(count(IconName::ArrowUpRight, ahead))
+            })
+            .into_any_element(),
+    )
+}
+
+/// Every group of the branches, except those that hold the selected branch.
+fn collapsed_branch_groups(
+    local: &[String],
+    remote: &[String],
+    by_directory: bool,
+    selected: Option<(&str, bool)>,
+) -> HashSet<SharedString> {
+    let mut collapsed = HashSet::default();
+    for (section, names, is_remote) in [("local", local, false), ("remote", remote, true)] {
+        let mut holds_selected = false;
+        for (folder, entries) in sidebar_groups(names, is_remote, by_directory) {
+            let has_selected = entries
+                .iter()
+                .any(|(name, _)| selected == Some((name.as_str(), is_remote)));
+            holds_selected |= has_selected;
+            if let Some(folder) = folder
+                && !has_selected
+            {
+                collapsed.insert(SharedString::from(format!("{section}:{folder}")));
+            }
+        }
+        if !holds_selected {
+            collapsed.insert(SharedString::new_static(section));
+        }
+    }
+    collapsed
+}
+
 impl GitGraph {
     fn set_log_source(&mut self, log_source: LogSource, cx: &mut Context<Self>) {
         if self.log_source == log_source {
@@ -1766,6 +1844,7 @@ impl GitGraph {
         self.clear_selection();
         self.log_source = log_source;
         self.invalidate_state(cx);
+        self.remember_filters(cx);
     }
 
     fn branch_sidebar_row(
@@ -1777,6 +1856,7 @@ impl GitGraph {
         label: impl Into<SharedString>,
         selected: bool,
         target: BranchSidebarTarget,
+        detail: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
@@ -1798,6 +1878,7 @@ impl GitGraph {
             })
             .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
             .child(Label::new(label).single_line().truncate())
+            .children(detail)
             .on_click(cx.listener(move |this, _, _, cx| match &target {
                 BranchSidebarTarget::Source(log_source) => {
                     this.set_log_source(log_source.clone(), cx)
@@ -1851,6 +1932,7 @@ impl GitGraph {
             "All Branches",
             self.log_source == LogSource::All,
             BranchSidebarTarget::Source(LogSource::All),
+            None,
             cx,
         ));
         rows.push(self.branch_sidebar_row(
@@ -1865,6 +1947,7 @@ impl GitGraph {
             },
             self.log_source == LogSource::Branch("HEAD".into()),
             BranchSidebarTarget::Source(LogSource::Branch("HEAD".into())),
+            None,
             cx,
         ));
 
@@ -1890,12 +1973,14 @@ impl GitGraph {
                 section_label,
                 false,
                 BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
+                None,
                 cx,
             ));
             if section_collapsed {
                 continue;
             }
-            for (folder, entries) in group_branches_for_sidebar(&names, split_first) {
+            let by_directory = self.view_options.group_branches_by_directory;
+            for (folder, entries) in sidebar_groups(&names, split_first, by_directory) {
                 let mut depth = 1;
                 if let Some(folder) = &folder {
                     let folder_key: SharedString = format!("{section_key}:{folder}").into();
@@ -1912,6 +1997,7 @@ impl GitGraph {
                         folder.clone(),
                         false,
                         BranchSidebarTarget::Toggle(folder_key),
+                        None,
                         cx,
                     ));
                     if folder_collapsed {
@@ -1925,28 +2011,47 @@ impl GitGraph {
                         section_key == "local" && head_name.as_ref() == Some(&full_name);
                     let (icon, icon_color) = if is_current {
                         (IconName::GitCurrentBranch, Color::Warning)
+                    } else if self.embedded_mode && self.branch_favorites.contains(&full_name) {
+                        (IconName::StarFilled, Color::Warning)
                     } else {
                         (IconName::GitBranch, Color::Muted)
                     };
-                    rows.push(self.branch_sidebar_row(
-                        ElementId::Name(
-                            format!("git-graph-sidebar-branch-{section_key}-{full_name}").into(),
+                    rows.push(
+                        self.branch_sidebar_row(
+                            ElementId::Name(
+                                format!("git-graph-sidebar-branch-{section_key}-{full_name}")
+                                    .into(),
+                            ),
+                            depth,
+                            icon,
+                            icon_color,
+                            label,
+                            self.log_source == log_source,
+                            BranchSidebarTarget::Source(log_source),
+                            (section_key == "local")
+                                .then(|| {
+                                    branches.iter().find(|branch| {
+                                        !branch.is_remote() && branch.name() == full_name
+                                    })
+                                })
+                                .flatten()
+                                .and_then(branch_detail),
+                            cx,
                         ),
-                        depth,
-                        icon,
-                        icon_color,
-                        label,
-                        self.log_source == log_source,
-                        BranchSidebarTarget::Source(log_source),
-                        cx,
-                    ));
+                    );
                 }
             }
         }
 
         let colors = cx.theme().colors();
         v_flex()
-            .w(px(220.))
+            .map(|this| {
+                if self.embedded_mode {
+                    this.w(relative(0.18)).min_w(spec_rems(120.))
+                } else {
+                    this.w(px(220.))
+                }
+            })
             .flex_none()
             .h_full()
             .border_r_1()
@@ -2231,7 +2336,7 @@ impl GitGraph {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text(
                 if embedded_mode {
-                    "Branch"
+                    "Branch or tag"
                 } else {
                     "Search branches…"
                 },
@@ -2358,6 +2463,9 @@ impl GitGraph {
             } else {
                 LogViewOptions::default()
             },
+            column_drag: None,
+            recent_filters: Vec::new(),
+            branch_favorites: Default::default(),
             git_identity: None,
             _git_identity_task: Task::ready(()),
             is_comparison: false,
@@ -2387,6 +2495,7 @@ impl GitGraph {
         this.fetch_initial_graph_data(cx);
         if embedded_mode {
             this.load_git_identity(cx);
+            this.load_branch_favorites(cx);
         }
         this
     }
@@ -3053,6 +3162,7 @@ impl GitGraph {
     fn confirm_search(&mut self, _: &menu::Confirm, _window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search_state.editor.read(cx).text(cx).into();
         self.search(query, cx);
+        self.remember_filters(cx);
     }
 
     fn activate_search_editor_if_focused(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3869,6 +3979,9 @@ impl GitGraph {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.invalidate_state(cx);
         self.fetch_initial_graph_data(cx);
+        if self.embedded_mode {
+            self.load_branch_favorites(cx);
+        }
     }
 
     fn display_row_to_commit_idx(&self, row_idx: usize) -> usize {
@@ -4043,61 +4156,277 @@ impl GitGraph {
         }
     }
 
+    fn load_branch_favorites(&mut self, cx: &App) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let key = favorites_key(&repository.read(cx).work_directory_abs_path);
+        self.branch_favorites = load_favorites(&key, cx).into_iter().collect();
+    }
+
+    fn toggle_branch_favorite(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let key = favorites_key(&repository.read(cx).work_directory_abs_path);
+        // The branch popup changes the same list.
+        let mut favorites = load_favorites(&key, cx);
+        if self.branch_favorites.contains(name) {
+            favorites.remove(name);
+        } else {
+            favorites.insert(name.to_string());
+        }
+        self.branch_favorites = favorites.iter().cloned().collect();
+        save_favorites(key, &favorites, cx);
+        cx.notify();
+    }
+
+    fn operations(&self, cx: &App) -> Option<BranchOperations> {
+        Some(BranchOperations {
+            workspace: self.workspace.clone(),
+            repository: self.get_repository(cx)?,
+        })
+    }
+
+    /// The branch whose row is selected beside the log.
+    fn sidebar_branch(&self, cx: &App) -> Option<Branch> {
+        let LogSource::Branch(name) = &self.log_source else {
+            return None;
+        };
+        if name.as_ref() == "HEAD" {
+            return None;
+        }
+        self.get_repository(cx)?
+            .read(cx)
+            .branch_list
+            .iter()
+            .find(|branch| branch.name() == name.as_ref())
+            .cloned()
+    }
+
+    fn collapse_all_branch_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let branches = repository.read(cx).branch_list.clone();
+        let names = |remote: bool| {
+            branches
+                .iter()
+                .filter(|branch| branch.is_remote() == remote)
+                .map(|branch| branch.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let selected = self.sidebar_branch(cx);
+        self.branch_sidebar_collapsed = collapsed_branch_groups(
+            &names(false),
+            &names(true),
+            self.view_options.group_branches_by_directory,
+            selected
+                .as_ref()
+                .map(|branch| (branch.name(), branch.is_remote())),
+        );
+        cx.notify();
+    }
+
+    /// The buttons beside the branches, in the order of the reference design.
     fn render_left_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let sidebar_visible = self.branch_sidebar_visible;
-        v_flex()
+        let button = |id: &'static str, icon: IconName, title: &'static str| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Medium)
+                .tooltip(Tooltip::text(title))
+        };
+        let rail = v_flex()
+            .id("git-log-branch-toolbar")
             .w(spec_rems(32.))
             .flex_none()
             .h_full()
             .py_1()
             .gap(spec_rems(2.))
             .items_center()
+            .overflow_y_scroll()
             .border_r_1()
             .border_color(colors.border_variant)
             .child(
-                IconButton::new(
+                button(
                     "git-log-toggle-branches",
                     if sidebar_visible {
                         IconName::ChevronLeft
                     } else {
                         IconName::ChevronRight
                     },
+                    if sidebar_visible {
+                        "Hide Branches"
+                    } else {
+                        "Show Branches"
+                    },
                 )
-                .icon_size(IconSize::Medium)
-                .tooltip(Tooltip::text(if sidebar_visible {
-                    "Hide Branch Filter"
-                } else {
-                    "Show Branch Filter"
-                }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.branch_sidebar_visible = !this.branch_sidebar_visible;
                     cx.notify();
                 })),
+            );
+        if !sidebar_visible {
+            return rail;
+        }
+
+        let repository = self.get_repository(cx);
+        let selected = self.sidebar_branch(cx);
+        let tip = selected
+            .as_ref()
+            .and_then(|branch| branch.most_recent_commit.as_ref())
+            .and_then(|commit| commit.sha.parse::<Oid>().ok());
+        let start = tip.or_else(|| {
+            repository
+                .as_ref()?
+                .read(cx)
+                .head_commit
+                .as_ref()?
+                .sha
+                .parse::<Oid>()
+                .ok()
+        });
+        let is_remote_busy = self
+            .operations(cx)
+            .is_some_and(|operations| operations.is_remote_busy(cx));
+        let updatable = selected
+            .clone()
+            .filter(|branch| !branch.is_remote() && branch.upstream.is_some() && !is_remote_busy);
+        let deletable = selected.clone().filter(|branch| !branch.is_head);
+        let favorite_name = selected
+            .as_ref()
+            .map(|branch| SharedString::from(branch.name().to_string()));
+        let is_favorite = favorite_name
+            .as_ref()
+            .is_some_and(|name| self.branch_favorites.contains(name.as_ref()));
+        let by_directory = self.view_options.group_branches_by_directory;
+
+        rail.child(
+            button("git-log-new-branch", IconName::Plus, "New Branch…")
+                .disabled(start.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some((start, operations)) = start.zip(this.operations(cx)) {
+                        operations.show_new_branch_dialog(start, window, cx);
+                    }
+                })),
+        )
+        .child(
+            button(
+                "git-log-update-branch",
+                IconName::ArrowDownLeft,
+                "Update Selected",
             )
-            .child(
-                IconButton::new("git-log-refresh", IconName::ArrowCircle)
-                    .icon_size(IconSize::Medium)
-                    .tooltip(Tooltip::text("Refresh"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh(cx);
-                    })),
+            .disabled(updatable.is_none())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some((branch, operations)) = updatable.clone().zip(this.operations(cx)) else {
+                    return;
+                };
+                if branch.is_head {
+                    operations.checkout_and_update(branch, window, cx);
+                } else {
+                    operations.update(branch, window, cx);
+                }
+            })),
+        )
+        .child(
+            button("git-log-delete-branch", IconName::Trash, "Delete Branch")
+                .disabled(deletable.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some((branch, operations)) = deletable.clone().zip(this.operations(cx))
+                    else {
+                        return;
+                    };
+                    let name = branch.name().to_string();
+                    if branch.is_remote() {
+                        operations.delete_remote_branch(name, window, cx);
+                    } else {
+                        operations.delete_local_branch(name, window, cx);
+                    }
+                })),
+        )
+        .child(
+            button(
+                "git-log-navigate-to-branch",
+                IconName::Crosshair,
+                "Navigate Log to Selected Branch",
             )
-            .child(
-                IconButton::new("git-log-head", IconName::GitBranch)
-                    .icon_size(IconSize::Medium)
-                    .toggle_state(self.log_source == LogSource::Branch("HEAD".into()))
-                    .tooltip(Tooltip::text("Show HEAD"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_log_source(LogSource::Branch("HEAD".into()), cx);
-                    })),
+            .disabled(tip.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(tip) = tip {
+                    this.select_commit_by_sha(tip, cx);
+                }
+            })),
+        )
+        .child(
+            button(
+                "git-log-favorite-branch",
+                if is_favorite {
+                    IconName::StarFilled
+                } else {
+                    IconName::Star
+                },
+                if is_favorite {
+                    "Remove from Favorites"
+                } else {
+                    "Add to Favorites"
+                },
             )
+            .toggle_state(is_favorite)
+            .disabled(favorite_name.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(name) = &favorite_name {
+                    this.toggle_branch_favorite(name, cx);
+                }
+            })),
+        )
+        .child(
+            button("git-log-fetch", IconName::GitFetch, "Fetch").on_click(|_, window, cx| {
+                window.dispatch_action(git::Fetch.boxed_clone(), cx);
+            }),
+        )
+        .child(
+            button(
+                "git-log-group-by-directory",
+                IconName::Folder,
+                "Group by Directory",
+            )
+            .toggle_state(by_directory)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_view_options(
+                    |options| {
+                        options.group_branches_by_directory = !options.group_branches_by_directory
+                    },
+                    cx,
+                );
+            })),
+        )
+        .child(
+            button("git-log-refresh-branches", IconName::ArrowCircle, "Refresh")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+        )
+        .child(
+            button("git-log-expand-all", IconName::ExpandVertical, "Expand All").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.branch_sidebar_collapsed.clear();
+                    cx.notify();
+                }),
+            ),
+        )
+        .child(
+            button(
+                "git-log-collapse-all",
+                IconName::ListCollapse,
+                "Collapse All",
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.collapse_all_branch_groups(cx))),
+        )
     }
 
     fn render_empty_commit_detail_panel(&self, cx: &App) -> impl IntoElement {
         let colors = cx.theme().colors();
         div()
-            .w(px(260.))
+            .w(relative(0.28))
             .flex_none()
             .h_full()
             .flex()
@@ -4301,6 +4630,7 @@ impl GitGraph {
                                     .update(cx, |this, cx| {
                                         this.user_filter = None;
                                         this.recompute_filtered_indices(cx);
+                                        this.remember_filters(cx);
                                         cx.notify();
                                     })
                                     .ok();
@@ -4323,6 +4653,7 @@ impl GitGraph {
                                         .update(cx, |this, cx| {
                                             this.user_filter = Some(author_for_click.clone());
                                             this.recompute_filtered_indices(cx);
+                                            this.remember_filters(cx);
                                             cx.notify();
                                         })
                                         .ok();
@@ -4371,6 +4702,7 @@ impl GitGraph {
                                     .update(cx, |this, cx| {
                                         this.date_filter = None;
                                         this.recompute_filtered_indices(cx);
+                                        this.remember_filters(cx);
                                         cx.notify();
                                     })
                                     .ok();
@@ -4389,6 +4721,7 @@ impl GitGraph {
                                         .update(cx, |this, cx| {
                                             this.date_filter = Some(filter);
                                             this.recompute_filtered_indices(cx);
+                                            this.remember_filters(cx);
                                             cx.notify();
                                         })
                                         .ok();
@@ -4502,17 +4835,23 @@ impl GitGraph {
             .tab_stop(false)
             .w_full()
             .flex_none()
-            .h(spec_rems(32.))
-            .px(spec_rems(6.))
-            .gap(spec_rems(2.))
+            .flex_wrap()
+            .min_h(spec_rems(32.))
+            .py(spec_rems(2.))
+            .pl(spec_rems(6.))
+            .pr(spec_rems(8.))
+            .gap_x(spec_rems(4.))
+            .gap_y(spec_rems(2.))
             .items_center()
             .border_b_1()
             .border_color(colors.border_variant)
             .child(
                 h_flex()
                     .h(spec_rems(24.))
-                    .w(px(190.))
-                    .flex_none()
+                    .flex_grow(1.)
+                    .flex_basis(spec_rems(120.))
+                    .max_w(spec_rems(260.))
+                    .min_w(spec_rems(100.))
                     .px_1p5()
                     .gap_1()
                     .items_center()
@@ -4567,8 +4906,7 @@ impl GitGraph {
             .child(user_menu)
             .child(date_menu)
             .when(!self.is_comparison, |this| this.child(paths_menu))
-            .child(div().flex_1())
-            .child(self.render_log_options(cx))
+            .child(self.render_filter_actions(cx))
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -7062,6 +7400,23 @@ mod tests {
     use smallvec::{SmallVec, smallvec};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn collapsing_all_keeps_the_selected_branch_in_sight() {
+        let local = ["main", "feat/login", "fix/a"].map(String::from);
+        let remote = ["origin/main"].map(String::from);
+        let collapsed =
+            super::collapsed_branch_groups(&local, &remote, true, Some(("feat/login", false)));
+        let mut collapsed = collapsed.iter().map(|key| key.as_ref()).collect::<Vec<_>>();
+        collapsed.sort();
+        assert_eq!(collapsed, ["local:fix", "remote", "remote:origin"]);
+
+        assert_eq!(super::sidebar_groups(&local, false, false).len(), 1);
+        assert_eq!(
+            super::collapsed_branch_groups(&local, &remote, false, None).len(),
+            3
+        );
+    }
 
     #[test]
     fn test_group_branches_for_sidebar() {

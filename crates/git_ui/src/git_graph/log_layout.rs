@@ -1,5 +1,7 @@
 use super::*;
+use crate::shelf_ui::show_problem;
 use db::kvp::KeyValueStore;
+use git::operation::CommitOperation;
 use gpui::{BorderStyle, FontWeight, canvas, fill, quad, size};
 use serde::{Deserialize, Serialize};
 
@@ -17,10 +19,115 @@ pub(super) const LANE_COLOR_COUNT: usize = 255;
 
 // Sizes of the reference design, which is drawn with 13px text, scaled with the UI font.
 const ROW_HEIGHT: Rems = spec_rems(26.);
-const AUTHOR_WIDTH: Rems = spec_rems(130.);
-const DATE_WIDTH: Rems = spec_rems(140.);
-const HASH_WIDTH: Rems = spec_rems(72.);
 const SUBJECT_MIN_WIDTH: Rems = rems(5.);
+
+// The widths and the shrinking of the reference design's columns, in its pixels.
+const COLUMN_MIN_WIDTH: f32 = 40.;
+const COLUMN_MAX_WIDTH: f32 = 800.;
+const SUBJECT_BASIS_WIDTH: f32 = 220.;
+const ROW_SPACING: f32 = 8.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LogColumn {
+    Author,
+    Date,
+    Hash,
+}
+
+impl LogColumn {
+    const ALL: [Self; 3] = [Self::Author, Self::Date, Self::Hash];
+
+    fn default_width(self) -> u16 {
+        match self {
+            Self::Author => 130,
+            Self::Date => 140,
+            Self::Hash => 72,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Author => 0,
+            Self::Date => 1,
+            Self::Hash => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColumnLayout {
+    /// The padding of the row, which is also the gap between its cells.
+    spacing: f32,
+    subject: f32,
+    /// Zero for a hidden column.
+    columns: [f32; 3],
+}
+
+/// The message keeps half of the row, up to `SUBJECT_BASIS_WIDTH`, and takes what the other
+/// columns leave. Those shrink together, in proportion to their widths, when the row is too narrow.
+fn column_layout(row_width: f32, widths: [Option<f32>; 3]) -> ColumnLayout {
+    let spacing = (row_width * 0.02).clamp(0., ROW_SPACING);
+    let content = (row_width - spacing * 2.).max(0.);
+    let basis = SUBJECT_BASIS_WIDTH.min(content * 0.5);
+    let gaps = spacing * widths.iter().flatten().count() as f32;
+    let total: f32 = widths.iter().flatten().sum();
+    let available = (content - basis - gaps).max(0.);
+    let scale = if total > available {
+        available / total
+    } else {
+        1.
+    };
+    let columns = widths.map(|width| width.map_or(0., |width| width * scale));
+    ColumnLayout {
+        spacing,
+        subject: (content - gaps - columns.iter().sum::<f32>()).max(basis),
+        columns,
+    }
+}
+
+/// The widths after the divider on the left edge of `column` moved `distance` to the right.
+/// Only the columns on both sides of the divider change; the message takes up the rest.
+fn resized_columns(
+    widths: [u16; 3],
+    shown: [bool; 3],
+    column: LogColumn,
+    distance: f32,
+) -> [u16; 3] {
+    let clamp = |width: f32| width.clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH).round();
+    let mut resized = widths;
+    let index = column.index();
+    let Some(&width) = widths.get(index) else {
+        return widths;
+    };
+    let previous = shown
+        .iter()
+        .take(index)
+        .rposition(|shown| *shown)
+        .and_then(|previous| Some((previous, *widths.get(previous)?)));
+    let new_width = match previous {
+        Some((previous, previous_width)) => {
+            let left = clamp(previous_width as f32 + distance);
+            if let Some(slot) = resized.get_mut(previous) {
+                *slot = left as u16;
+            }
+            clamp(width as f32 + previous_width as f32 - left)
+        }
+        None => clamp(width as f32 - distance),
+    };
+    if let Some(slot) = resized.get_mut(index) {
+        *slot = new_width as u16;
+    }
+    resized
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ColumnDrag {
+    column: LogColumn,
+    start_x: Pixels,
+    widths: [u16; 3],
+}
+
+struct DraggedColumnDivider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +141,9 @@ pub(super) struct LogViewOptions {
     highlight_my_commits: bool,
     highlight_merge_commits: bool,
     highlight_current_branch: bool,
+    pub(super) group_branches_by_directory: bool,
+    /// Widths that the user chose, in the order of `LogColumn`.
+    column_widths: [Option<u16>; 3],
 }
 
 impl Default for LogViewOptions {
@@ -48,6 +158,8 @@ impl Default for LogViewOptions {
             highlight_my_commits: true,
             highlight_merge_commits: true,
             highlight_current_branch: true,
+            group_branches_by_directory: true,
+            column_widths: [None; 3],
         }
     }
 }
@@ -79,6 +191,18 @@ const HIGHLIGHT_OPTIONS: [ViewOption; 3] = [
 ];
 
 impl LogViewOptions {
+    fn column_width(&self, column: LogColumn) -> u16 {
+        self.column_widths
+            .get(column.index())
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| column.default_width())
+    }
+
+    fn shown_columns(&self) -> [bool; 3] {
+        [self.show_author, self.show_date, self.show_hash]
+    }
+
     pub(super) fn load(cx: &App) -> Self {
         KeyValueStore::global(cx)
             .read_kvp(VIEW_OPTIONS_KEY)
@@ -523,7 +647,7 @@ impl GitGraph {
         });
     }
 
-    fn update_view_options(
+    pub(super) fn update_view_options(
         &mut self,
         change: impl FnOnce(&mut LogViewOptions),
         cx: &mut Context<Self>,
@@ -568,6 +692,19 @@ impl GitGraph {
             .tab_index(2)
             .tab_group()
             .tab_stop(false)
+            .on_drag_move::<DraggedColumnDivider>(cx.listener(
+                |this, event: &DragMoveEvent<DraggedColumnDivider>, window, cx| {
+                    this.drag_column(event.event.position.x, window, cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
             .child(
                 Table::new(1)
                     .interactable(&self.table_interaction_state)
@@ -631,6 +768,27 @@ impl GitGraph {
             .unwrap_or_default();
         let marks_current_branch = self.marks_current_branch(cx);
         let is_focused = self.is_list_focused(window, cx);
+        // The list knows its width before it asks for the rows.
+        let row_width = self
+            .table_interaction_state
+            .read(cx)
+            .scroll_handle
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(window.viewport_size().width, |size| size.item.width);
+        let pixel = spec_rems(1.).to_pixels(window.rem_size());
+        let shown = options.shown_columns();
+        let layout = column_layout(
+            row_width / pixel,
+            LogColumn::ALL.map(|column| {
+                shown
+                    .get(column.index())
+                    .is_some_and(|shown| *shown)
+                    .then(|| options.column_width(column) as f32)
+            }),
+        );
+        let spacing = pixel * layout.spacing;
 
         commits
             .into_iter()
@@ -710,52 +868,62 @@ impl GitGraph {
                         });
                     render_row_graph(graph, commit.lane, commit.color_idx, is_head, background)
                 });
-                let column = |width: Rems, text: SharedString, weight: Option<FontWeight>| {
-                    div().flex_none().w(width).pl_2().overflow_hidden().child(
-                        Label::new(text)
-                            .color(color)
-                            .when_some(weight, |label, weight| label.weight(weight))
-                            .truncate(),
-                    )
+                let column = |column: LogColumn, text: SharedString, weight: Option<FontWeight>| {
+                    let width = layout.columns.get(column.index()).copied();
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .w(pixel * width.unwrap_or_default())
+                        .child(
+                            h_flex().size_full().pl(spacing).overflow_hidden().child(
+                                Label::new(text)
+                                    .color(color)
+                                    .when_some(weight, |label, weight| label.weight(weight))
+                                    .truncate(),
+                            ),
+                        )
+                        .child(self.render_column_divider(index, column, cx))
                 };
+
+                let message = h_flex()
+                    .flex_none()
+                    .w(pixel * layout.subject)
+                    .h_full()
+                    .overflow_hidden()
+                    .gap_1p5()
+                    .children(graph)
+                    .children(references_before)
+                    .child(
+                        div()
+                            .id(("log-subject", index))
+                            .flex_1()
+                            .min_w(SUBJECT_MIN_WIDTH)
+                            .overflow_hidden()
+                            .child(subject),
+                    )
+                    .children(references_after);
 
                 vec![
                     h_flex()
                         .h(row_height)
                         .w_full()
-                        .px_2()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .gap_1p5()
-                                .children(graph)
-                                .children(references_before)
-                                .child(
-                                    div()
-                                        .id(("log-subject", index))
-                                        .flex_1()
-                                        .min_w(SUBJECT_MIN_WIDTH)
-                                        .overflow_hidden()
-                                        .child(subject),
-                                )
-                                .children(references_after),
-                        )
+                        .px(spacing)
+                        .gap(spacing)
+                        .child(message)
                         .when(options.show_author, |row| {
                             row.child(column(
-                                AUTHOR_WIDTH,
+                                LogColumn::Author,
                                 author,
                                 is_mine.then_some(FontWeight::SEMIBOLD),
                             ))
                         })
                         .when(options.show_date, |row| {
-                            row.child(column(DATE_WIDTH, time.into(), None))
+                            row.child(column(LogColumn::Date, time.into(), None))
                         })
                         .when(options.show_hash, |row| {
                             row.child(column(
-                                HASH_WIDTH,
+                                LogColumn::Hash,
                                 commit.data.sha.display_short().into(),
                                 None,
                             ))
@@ -764,6 +932,83 @@ impl GitGraph {
                 ]
             })
             .collect()
+    }
+
+    /// The invisible strip on the left edge of a column, which resizes it.
+    fn render_column_divider(
+        &self,
+        commit_index: usize,
+        column: LogColumn,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id(("git-log-column-divider", commit_index * 3 + column.index()))
+            .debug_selector(|| format!("git-log-column-divider-{commit_index}-{column:?}"))
+            .absolute()
+            .top_0()
+            .left(spec_rems(-4.))
+            .w(spec_rems(8.))
+            .h_full()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        this.reset_column_width(column, cx);
+                        return;
+                    }
+                    let widths =
+                        LogColumn::ALL.map(|column| this.view_options.column_width(column));
+                    this.column_drag = Some(ColumnDrag {
+                        column,
+                        start_x: event.position.x,
+                        widths,
+                    });
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_drag(DraggedColumnDivider, |_, _, _, cx| cx.new(|_| gpui::Empty))
+    }
+
+    fn drag_column(&mut self, pointer_x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.column_drag else {
+            return;
+        };
+        let distance = (pointer_x - drag.start_x) / spec_rems(1.).to_pixels(window.rem_size());
+        let resized = resized_columns(
+            drag.widths,
+            self.view_options.shown_columns(),
+            drag.column,
+            distance,
+        );
+        let mut stored = self.view_options.column_widths;
+        for ((slot, width), start) in stored.iter_mut().zip(resized).zip(drag.widths) {
+            if width != start {
+                *slot = Some(width);
+            }
+        }
+        if stored != self.view_options.column_widths {
+            self.view_options.column_widths = stored;
+            cx.notify();
+        }
+    }
+
+    fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
+        if self.column_drag.take().is_some() {
+            self.view_options.save(cx);
+        }
+    }
+
+    fn reset_column_width(&mut self, column: LogColumn, cx: &mut Context<Self>) {
+        self.update_view_options(
+            |options| {
+                if let Some(width) = options.column_widths.get_mut(column.index()) {
+                    *width = None;
+                }
+            },
+            cx,
+        );
     }
 
     fn render_ref_labels(
@@ -855,7 +1100,8 @@ impl GitGraph {
             .children(labels)
     }
 
-    pub(super) fn render_log_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The buttons above the commits, in the order of the reference design.
+    pub(super) fn render_filter_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let graph = cx.weak_entity();
         let options_menu = |id: &'static str, icon: IconName, title: &'static str| {
             PopoverMenu::new(id)
@@ -865,9 +1111,75 @@ impl GitGraph {
                 )
                 .anchor(Anchor::TopRight)
         };
+        let recent_graph = cx.weak_entity();
+        let tab_focus_handle = self.focus_handle.clone();
+        let button = |id: &'static str, icon: IconName, title: &'static str| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text(title))
+        };
+        let can_cherry_pick = self.cherry_pick_candidate().is_some();
         h_flex()
             .flex_none()
-            .gap_0p5()
+            .ml_auto()
+            .gap_1()
+            .child(
+                button(
+                    "git-log-bookmarks",
+                    IconName::Bookmark,
+                    "Bookmarked Commits",
+                )
+                .disabled(true),
+            )
+            .when(!self.is_comparison, |this| {
+                this.child(
+                    options_menu("git-log-new-tab", IconName::Plus, "Open Another Log Tab").menu(
+                        move |window, cx| {
+                            let focus_handle = tab_focus_handle.clone();
+                            Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                                menu.context(focus_handle)
+                                    .action("In Editor", Open.boxed_clone())
+                            }))
+                        },
+                    ),
+                )
+            })
+            .child(
+                options_menu("git-log-recent-filters", IconName::Clock, "Recent Filters").menu(
+                    move |window, cx| {
+                        let recent = recent_graph
+                            .read_with(cx, |graph, _| graph.recent_filters.clone())
+                            .ok()?;
+                        let graph = recent_graph.clone();
+                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                            for filters in recent {
+                                let graph = graph.clone();
+                                menu = menu.entry(filters.label(), None, move |window, cx| {
+                                    graph
+                                        .update(cx, |graph, cx| {
+                                            graph.apply_filters(filters.clone(), window, cx)
+                                        })
+                                        .log_err();
+                                });
+                            }
+                            menu
+                        }))
+                    },
+                ),
+            )
+            .child(
+                button("git-log-refresh", IconName::ArrowCircle, "Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                button(
+                    "git-log-cherry-pick",
+                    IconName::GitCherryPick,
+                    "Cherry-Pick",
+                )
+                .disabled(!can_cherry_pick)
+                .on_click(cx.listener(|this, _, window, cx| this.cherry_pick(window, cx))),
+            )
             .child(
                 options_menu(
                     "git-log-graph-options",
@@ -944,6 +1256,14 @@ impl GitGraph {
                     },
                 ),
             )
+            .child(
+                button(
+                    "git-log-go-to",
+                    IconName::MagnifyingGlass,
+                    "Go to Hash/Branch/Tag",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_go_to_revision(window, cx))),
+            )
     }
 
     fn set_log_order(&mut self, log_order: LogOrder, cx: &mut Context<Self>) {
@@ -951,6 +1271,197 @@ impl GitGraph {
             self.log_order = log_order;
             self.invalidate_state(cx);
         }
+    }
+}
+
+/// What the filter bar was set to.
+#[derive(Clone, PartialEq)]
+pub(super) struct RecentFilters {
+    log_source: LogSource,
+    user: Option<SharedString>,
+    date: Option<DateFilter>,
+    text: String,
+    regex: bool,
+}
+
+const RECENT_FILTERS_LIMIT: usize = 10;
+
+impl RecentFilters {
+    fn label(&self) -> String {
+        let source = match &self.log_source {
+            LogSource::Branch(name) if name.as_ref() != "HEAD" => Some(name.to_string()),
+            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+            _ => None,
+        };
+        let parts = [
+            source,
+            self.user.as_ref().map(ToString::to_string),
+            (!self.text.is_empty()).then(|| self.text.clone()),
+            self.date.map(|date| date.label().to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if parts.is_empty() {
+            "All commits".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// The commit that a branch, a tag or the start of a hash names, among the loaded ones.
+fn find_revision<'a>(
+    commits: impl Iterator<Item = (Oid, &'a [SharedString])> + Clone,
+    text: &str,
+) -> Option<Oid> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let named = commits.clone().find(|(_, decorations)| {
+        decorations.iter().any(|decoration| {
+            let name = decoration
+                .strip_prefix("tag: ")
+                .or_else(|| decoration.strip_prefix("HEAD -> "))
+                .unwrap_or(decoration);
+            name == text || (text == "HEAD" && decoration.starts_with("HEAD -> "))
+        })
+    });
+    if let Some((sha, _)) = named {
+        return Some(sha);
+    }
+    if text.len() < 4 || !text.chars().all(|character| character.is_ascii_hexdigit()) {
+        return None;
+    }
+    let prefix = text.to_ascii_lowercase();
+    commits
+        .map(|(sha, _)| sha)
+        .find(|sha| sha.to_string().starts_with(&prefix))
+}
+
+struct GoToRevisionModal {
+    editor: Entity<Editor>,
+    graph: WeakEntity<GitGraph>,
+}
+
+impl EventEmitter<DismissEvent> for GoToRevisionModal {}
+impl ModalView for GoToRevisionModal {}
+
+impl Focusable for GoToRevisionModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.focus_handle(cx)
+    }
+}
+
+impl Render for GoToRevisionModal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("GoToRevision")
+            .w(spec_rems(420.))
+            .elevation_2(cx)
+            .p_2()
+            .gap_1()
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
+                let text = this.editor.read(cx).text(cx);
+                this.graph
+                    .update(cx, |graph, cx| graph.go_to_revision(&text, cx))
+                    .log_err();
+                cx.emit(DismissEvent);
+            }))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(Label::new("Go to Hash/Branch/Tag"))
+            .child(self.editor.clone())
+    }
+}
+
+impl GitGraph {
+    fn current_filters(&self, cx: &App) -> RecentFilters {
+        RecentFilters {
+            log_source: self.log_source.clone(),
+            user: self.user_filter.clone(),
+            date: self.date_filter,
+            text: self.search_state.editor.read(cx).text(cx),
+            regex: self.search_regex,
+        }
+    }
+
+    pub(super) fn remember_filters(&mut self, cx: &App) {
+        if !self.embedded_mode {
+            return;
+        }
+        let filters = self.current_filters(cx);
+        self.recent_filters.retain(|recent| *recent != filters);
+        self.recent_filters.insert(0, filters);
+        self.recent_filters.truncate(RECENT_FILTERS_LIMIT);
+    }
+
+    fn apply_filters(
+        &mut self,
+        filters: RecentFilters,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_filter = filters.user;
+        self.date_filter = filters.date;
+        self.search_regex = filters.regex;
+        self.search_state.editor.update(cx, |editor, cx| {
+            editor.set_text(filters.text.clone(), window, cx)
+        });
+        self.set_log_source(filters.log_source, cx);
+        self.recompute_filtered_indices(cx);
+        if !filters.regex {
+            self.search(filters.text.into(), cx);
+        }
+        self.remember_filters(cx);
+        cx.notify();
+    }
+
+    /// The selected commit, if it can be picked: it is not in the current branch yet.
+    fn cherry_pick_candidate(&self) -> Option<Oid> {
+        let commit = self.graph_data.commits.get(self.selected_entry_idx?)?;
+        (!commit.on_head_branch && commit.data.parents.len() < 2).then_some(commit.data.sha)
+    }
+
+    fn cherry_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((sha, operations)) = self.cherry_pick_candidate().zip(self.operations(cx)) else {
+            return;
+        };
+        operations.run_on_commit(CommitOperation::CherryPick, sha, window, cx);
+    }
+
+    fn open_go_to_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    let editor = cx.new(|cx| {
+                        let mut editor = Editor::single_line(window, cx);
+                        editor.set_placeholder_text("Hash, branch or tag", window, cx);
+                        editor
+                    });
+                    GoToRevisionModal { editor, graph }
+                });
+            })
+            .log_err();
+    }
+
+    fn go_to_revision(&mut self, text: &str, cx: &mut Context<Self>) {
+        let found = find_revision(
+            self.graph_data
+                .commits
+                .iter()
+                .map(|commit| (commit.data.sha, commit.data.ref_names.as_slice())),
+            text,
+        );
+        if let Some(sha) = found {
+            self.select_commit_by_sha(sha, cx);
+            return;
+        }
+        let message = format!("'{}' was not found in the log", text.trim());
+        self.workspace
+            .update(cx, |workspace, cx| show_problem(workspace, message, cx))
+            .log_err();
     }
 }
 
@@ -1015,6 +1526,104 @@ mod tests {
             labels(&["HEAD"], LogViewOptions::default()),
             [(RefLabelKind::Head, "HEAD".to_string())]
         );
+    }
+
+    #[test]
+    fn columns_shrink_together_and_leave_the_message_its_room() {
+        let widths = [Some(130.), Some(140.), None];
+        let wide = column_layout(1000., widths);
+        assert_eq!(wide.columns, [130., 140., 0.]);
+        assert_eq!(wide.spacing, 8.);
+        assert_eq!(wide.subject, 1000. - 16. - 16. - 270.);
+
+        let narrow = column_layout(355., widths);
+        let [author, date, hash] = narrow.columns;
+        assert!((narrow.subject - (355. - narrow.spacing * 2.) / 2.).abs() < 0.01);
+        assert!(author < 130. && date < 140. && hash == 0.);
+        assert!((author / date - 130. / 140.).abs() < 0.001);
+        let used = narrow.subject + author + date + narrow.spacing * 4.;
+        assert!((used - 355.).abs() < 0.01, "{used}");
+
+        for row_width in [60., 10., 0.] {
+            let tiny = column_layout(row_width, [Some(130.), Some(140.), Some(72.)]);
+            assert!(tiny.columns.iter().all(|width| *width >= 0.), "{tiny:?}");
+            assert!(tiny.subject >= 0. && tiny.subject <= row_width, "{tiny:?}");
+        }
+    }
+
+    #[test]
+    fn a_divider_moves_width_between_its_neighbours() {
+        let widths = [130, 140, 72];
+        let all = [true; 3];
+        // The message gives the first column its room, and takes it back.
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, -20.),
+            [150, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Date, 20.),
+            [150, 120, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Date, -200.),
+            [40, 230, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, [false, true, true], LogColumn::Date, 10.),
+            [130, 130, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, [true, false, true], LogColumn::Hash, 10.),
+            [140, 140, 62]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, -5000.),
+            [800, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, all, LogColumn::Author, 5000.),
+            [40, 140, 72]
+        );
+    }
+
+    #[test]
+    fn stored_options_keep_their_column_widths() {
+        let options: LogViewOptions =
+            serde_json::from_str(r#"{"show_hash":true}"#).expect("options of an older build");
+        assert_eq!(options.column_width(LogColumn::Date), 140);
+        assert!(options.show_hash);
+        let mut options = options;
+        options.column_widths = [Some(90), None, None];
+        let stored = serde_json::to_string(&options).expect("serializable");
+        assert_eq!(
+            serde_json::from_str::<LogViewOptions>(&stored).expect("readable"),
+            options
+        );
+    }
+
+    #[test]
+    fn a_revision_is_found_by_name_or_hash() {
+        let first: Oid = "aaaa111100000000000000000000000000000000"
+            .parse()
+            .expect("hash");
+        let second: Oid = "bbbb222200000000000000000000000000000000"
+            .parse()
+            .expect("hash");
+        let first_names: Vec<SharedString> = vec!["HEAD -> main".into()];
+        let second_names: Vec<SharedString> = vec!["tag: v1".into(), "origin/cafe".into()];
+        let commits = [
+            (first, first_names.as_slice()),
+            (second, second_names.as_slice()),
+        ];
+        let find = |text| find_revision(commits.into_iter(), text);
+        assert_eq!(find("main"), Some(first));
+        assert_eq!(find("HEAD"), Some(first));
+        assert_eq!(find(" v1 "), Some(second));
+        assert_eq!(find("origin/cafe"), Some(second));
+        assert_eq!(find("BBBB2"), Some(second));
+        assert_eq!(find("bbb"), None);
+        assert_eq!(find("missing"), None);
+        assert_eq!(find(""), None);
     }
 
     #[test]

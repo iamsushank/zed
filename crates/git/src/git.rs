@@ -1,5 +1,6 @@
 pub mod blame;
 pub mod commit;
+pub mod console;
 mod hosting_provider;
 pub mod operation;
 mod remote;

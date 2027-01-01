@@ -3,6 +3,7 @@
 use crate::{
     branch_comparison::BranchComparison,
     branch_diff::BranchDiff,
+    branch_picker::force_delete_prompt_for_branch_delete_error,
     git_graph::open_or_reuse_graph,
     git_panel::{GitPanel, RemoteOperationKind},
     picker_prompt,
@@ -445,6 +446,47 @@ impl BranchOperations {
                     this.repository
                         .update(cx, |repository, _| {
                             repository.delete_branch(true, name.clone(), false)
+                        })
+                        .await??;
+                }
+                this.show_message(format!("Deleted branch {name}"), cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Deletes a local branch, and asks before it drops commits that are nowhere else.
+    pub fn delete_local_branch(&self, name: String, window: &mut Window, cx: &mut App) {
+        self.run(
+            format!("branch -d {name}"),
+            async move |this, cx| {
+                let deleted = this
+                    .repository
+                    .update(cx, |repository, _| {
+                        repository.delete_branch(false, name.clone(), false)
+                    })
+                    .await?;
+                if let Err(error) = deleted {
+                    let Some(message) = force_delete_prompt_for_branch_delete_error(&error, &name)
+                    else {
+                        return Err(error);
+                    };
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &message,
+                            None,
+                            &["Force Delete", "Cancel"],
+                            cx,
+                        )
+                    })?;
+                    if answer.await != Ok(0) {
+                        return Ok(());
+                    }
+                    this.repository
+                        .update(cx, |repository, _| {
+                            repository.delete_branch(false, name.clone(), true)
                         })
                         .await??;
                 }
