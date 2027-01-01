@@ -97,55 +97,41 @@ impl RenderOnce for TabBar {
             .flex()
             .flex_none()
             .w_full()
-            .h(Tab::container_height(cx))
-            .bg(cx.theme().colors().tab_bar_background)
+            .h(Tab::bar_height())
+            .bg(cx.theme().colors().editor_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
             .when(!self.start_children.is_empty(), |this| {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(DynamicSpacing::Base04.rems(cx))
-                        .px(DynamicSpacing::Base06.rems(cx))
-                        .border_b_1()
-                        .border_r_1()
-                        .border_color(cx.theme().colors().border)
+                        .gap(rems(2. / 15.))
+                        .pl(rems(6. / 15.))
                         .children(self.start_children),
                 )
             })
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .overflow_x_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .border_b_1()
-                            .border_color(cx.theme().colors().border),
-                    )
-                    .child(
-                        h_flex()
-                            .id("tabs")
-                            .flex_grow_1()
-                            .overflow_x_scroll()
-                            .when_some(self.scroll_handle, |cx, scroll_handle| {
-                                cx.track_scroll(&scroll_handle)
-                            })
-                            .children(self.children),
-                    ),
+                div().flex_1().h_full().overflow_x_hidden().child(
+                    h_flex()
+                        .id("tabs")
+                        .h_full()
+                        .flex_grow_1()
+                        .gap(rems(4. / 15.))
+                        .px(rems(4. / 15.))
+                        .overflow_x_scroll()
+                        .when_some(self.scroll_handle, |cx, scroll_handle| {
+                            cx.track_scroll(&scroll_handle)
+                        })
+                        .children(self.children),
+                ),
             )
             .when(!self.end_children.is_empty(), |this| {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(DynamicSpacing::Base04.rems(cx))
-                        .px(DynamicSpacing::Base06.rems(cx))
-                        .border_color(cx.theme().colors().border)
-                        .border_b_1()
-                        .border_l_1()
+                        .gap(rems(2. / 15.))
+                        .pl(rems(8. / 15.))
+                        .pr(rems(6. / 15.))
                         .children(self.end_children),
                 )
             })

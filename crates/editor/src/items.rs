@@ -788,12 +788,12 @@ impl Item for Editor {
                     Some(entry_git_aware_label_color(
                         status.summary(),
                         entry.is_ignored,
-                        params.selected,
+                        true,
                     ))
                 })
-                .unwrap_or_else(|| entry_label_color(params.selected))
+                .unwrap_or(Color::Default)
         } else {
-            entry_label_color(params.selected)
+            Color::Default
         };
 
         let description = params.detail.and_then(|detail| {

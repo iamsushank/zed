@@ -5,9 +5,6 @@ use smallvec::SmallVec;
 
 use crate::prelude::*;
 
-const START_TAB_SLOT_SIZE: Pixels = px(12.);
-const END_TAB_SLOT_SIZE: Pixels = px(14.);
-
 /// The position of a [`Tab`] within a list of tabs.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TabPosition {
@@ -33,7 +30,7 @@ pub enum TabCloseSide {
 pub struct Tab {
     div: Stateful<Div>,
     selected: bool,
-    position: TabPosition,
+    focused: bool,
     close_side: TabCloseSide,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
@@ -48,7 +45,7 @@ impl Tab {
                 .id(id.clone())
                 .debug_selector(|| format!("TAB-{}", id)),
             selected: false,
-            position: TabPosition::First,
+            focused: true,
             close_side: TabCloseSide::End,
             start_slot: None,
             end_slot: None,
@@ -56,8 +53,15 @@ impl Tab {
         }
     }
 
-    pub fn position(mut self, position: TabPosition) -> Self {
-        self.position = position;
+    /// Tabs look the same wherever they are in the list, so the position does not change them.
+    pub fn position(self, _position: TabPosition) -> Self {
+        self
+    }
+
+    /// Whether the part of the window holding this tab has the focus. Only then is the
+    /// selected tab drawn in the accent colours.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -74,6 +78,15 @@ impl Tab {
     pub fn end_slot<E: IntoElement>(mut self, element: impl Into<Option<E>>) -> Self {
         self.end_slot = element.into().map(IntoElement::into_any_element);
         self
+    }
+
+    pub fn height() -> Rems {
+        rems(28. / 15.)
+    }
+
+    /// The height of a [`crate::TabBar`], including the line under it.
+    pub fn bar_height() -> Rems {
+        rems(40. / 15.)
     }
 
     pub fn content_height(cx: &App) -> Pixels {
@@ -109,74 +122,66 @@ impl ParentElement for Tab {
 impl RenderOnce for Tab {
     #[allow(refining_impl_trait)]
     fn render(self, _: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let (text_color, tab_bg, _tab_hover_bg, _tab_active_bg) = match self.selected {
-            false => (
-                cx.theme().colors().text_muted,
-                cx.theme().colors().tab_inactive_background,
-                cx.theme().colors().ghost_element_hover,
-                cx.theme().colors().ghost_element_active,
+        let colors = cx.theme().colors();
+        let (background, border) = match (self.selected, self.focused) {
+            (true, true) => (
+                colors.editor_highlighted_line_background,
+                colors.border_selected,
             ),
-            true => (
-                cx.theme().colors().text,
-                cx.theme().colors().tab_active_background,
-                cx.theme().colors().element_hover,
-                cx.theme().colors().element_active,
-            ),
+            (true, false) => (colors.background, colors.border),
+            (false, _) => (gpui::transparent_black(), gpui::transparent_black()),
         };
+        let hover_background = colors.ghost_element_hover;
+        let text_color = colors.text;
+        let selected = self.selected;
 
-        let (start_slot, end_slot) = {
-            let start_slot = h_flex()
-                .size(START_TAB_SLOT_SIZE)
+        // The 1px border takes part of each padding. A slot sits closer to its edge than text does.
+        let text_padding = rems(7. / 15.);
+        let slot_padding = rems(1. / 15.);
+        let slot = |element: AnyElement| {
+            h_flex()
+                .flex_none()
+                .size(rems(16. / 15.))
                 .justify_center()
-                .children(self.start_slot);
-
-            let end_slot = h_flex()
-                .size(END_TAB_SLOT_SIZE)
-                .justify_center()
-                .children(self.end_slot);
-
-            match self.close_side {
-                TabCloseSide::End => (start_slot, end_slot),
-                TabCloseSide::Start => (end_slot, start_slot),
-            }
+                .child(element)
         };
+        let start_slot = self.start_slot.map(slot);
+        let end_slot = self.end_slot.map(slot);
+        let (leading_slot, trailing_slot) = match self.close_side {
+            TabCloseSide::End => (start_slot, end_slot),
+            TabCloseSide::Start => (end_slot, start_slot),
+        };
+        let has_leading_slot = leading_slot.is_some();
+        let has_trailing_slot = trailing_slot.is_some();
 
         self.div
-            .h(Tab::container_height(cx))
-            .bg(tab_bg)
-            .border_color(cx.theme().colors().border)
-            .map(|this| match self.position {
-                TabPosition::First => {
-                    if self.selected {
-                        this.pl_px().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().pr_px().border_b_1()
-                    }
-                }
-                TabPosition::Last => {
-                    if self.selected {
-                        this.border_l_1().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().border_b_1().border_r_1()
-                    }
-                }
-                TabPosition::Middle(Ordering::Equal) => this.border_l_1().border_r_1().pb_px(),
-                TabPosition::Middle(Ordering::Less) => this.border_l_1().pr_px().border_b_1(),
-                TabPosition::Middle(Ordering::Greater) => this.border_r_1().pl_px().border_b_1(),
+            .group("")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(Tab::height())
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .when(!selected, |this| {
+                this.hover(|style| style.bg(hover_background))
             })
+            .pl(if has_leading_slot {
+                slot_padding
+            } else {
+                text_padding
+            })
+            .pr(if has_trailing_slot {
+                slot_padding
+            } else {
+                text_padding
+            })
+            .text_color(text_color)
             .cursor_pointer()
-            .child(
-                h_flex()
-                    .group("")
-                    .relative()
-                    .h(Tab::content_height(cx))
-                    .px(DynamicSpacing::Base04.px(cx))
-                    .gap(DynamicSpacing::Base04.rems(cx))
-                    .text_color(text_color)
-                    .child(start_slot)
-                    .children(self.children)
-                    .child(end_slot),
-            )
+            .children(leading_slot)
+            .child(h_flex().gap(rems(6. / 15.)).children(self.children))
+            .children(trailing_slot)
     }
 }
 

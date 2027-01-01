@@ -1837,7 +1837,7 @@ mod tests {
             .collect::<HashSet<_>>();
         assert_eq!(
             initial_resolved,
-            HashSet::from_iter([0, 10, 20, 30, 40]),
+            HashSet::from_iter([0, 10, 20, 30]),
             "Only lenses visible at the top should be resolved"
         );
 
