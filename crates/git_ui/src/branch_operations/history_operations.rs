@@ -373,18 +373,23 @@ impl BranchOperations {
     }
 
     pub fn show_repository_at(&self, commit: Oid, window: &mut Window, cx: &mut App) {
-        let operations = self.clone();
-        self.update_workspace(
-            move |_, workspace, window, cx| {
-                workspace.toggle_modal(window, cx, |window, cx| {
-                    RevisionBrowser::new(
-                        operations.workspace,
-                        operations.repository,
-                        commit,
-                        window,
-                        cx,
-                    )
-                });
+        // Opened from a task, so that the Log, whose menu is closing, does not take the focus
+        // back from the dialog.
+        self.run(
+            "ls-tree",
+            async move |this, cx| {
+                let operations = this.clone();
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        RevisionBrowser::new(
+                            operations.workspace,
+                            operations.repository,
+                            commit,
+                            window,
+                            cx,
+                        )
+                    });
+                })
             },
             window,
             cx,
