@@ -2549,12 +2549,7 @@ pub fn load_default_keymap(cx: &mut App) {
 /// that lower-precedence editor defaults (e.g. `editor::NewlineBelow` for
 /// `ctrl-enter`) can fire instead of being shadowed by an action whose handler
 /// silently no-ops.
-const AI_ACTION_NAMESPACES: &[&str] = &[
-    "acp::",
-    "agent::",
-    "assistant::",
-    "edit_prediction::",
-];
+const AI_ACTION_NAMESPACES: &[&str] = &["acp::", "agent::", "assistant::", "edit_prediction::"];
 
 fn is_ai_keybinding(binding: &KeyBinding) -> bool {
     let name = binding.action().name();
@@ -6895,13 +6890,7 @@ mod tests {
                 app_state.fs.clone(),
                 app_state.client.http_client(),
             );
-            agent_ui::init(
-                app_state.fs.clone(),
-                app_state.languages.clone(),
-                true,
-                false,
-                cx,
-            );
+            agent_ui::init(app_state.fs.clone(), app_state.languages.clone(), false, cx);
 
             repl::init(app_state.fs.clone(), cx);
             repl::notebook::init(cx);
