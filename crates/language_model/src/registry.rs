@@ -1,7 +1,6 @@
 use crate::{
     AuthenticateError, LanguageModel, LanguageModelCompletionError, LanguageModelId,
-    LanguageModelProvider, LanguageModelProviderId, LanguageModelProviderState,
-    ZED_CLOUD_PROVIDER_ID, unavailable_error,
+    LanguageModelProvider, LanguageModelProviderId, LanguageModelProviderState, unavailable_error,
 };
 use collections::BTreeMap;
 use gpui::{App, Context, Entity, EventEmitter, Global, Task, prelude::*};
@@ -88,10 +87,6 @@ impl LanguageModel {
     /// of changes to its capabilities.
     pub fn is_same_as(&self, other: &LanguageModel) -> bool {
         self.id == other.id && self.provider_id == other.provider_id
-    }
-
-    pub fn is_provided_by_zed(&self) -> bool {
-        self.provider_id == ZED_CLOUD_PROVIDER_ID
     }
 }
 
@@ -180,19 +175,7 @@ impl LanguageModelRegistry {
     }
 
     pub fn providers(&self) -> Vec<Arc<dyn LanguageModelProvider>> {
-        let zed_provider_id = LanguageModelProviderId("zed.dev".into());
-        let mut providers = Vec::with_capacity(self.providers.len());
-        if let Some(provider) = self.providers.get(&zed_provider_id) {
-            providers.push(provider.clone());
-        }
-        providers.extend(self.providers.values().filter_map(|p| {
-            if p.id() != zed_provider_id {
-                Some(p.clone())
-            } else {
-                None
-            }
-        }));
-        providers
+        self.providers.values().cloned().collect()
     }
 
     pub fn configuration_error(
@@ -552,6 +535,24 @@ mod tests {
 
         let providers = registry.read(cx).providers();
         assert!(providers.is_empty());
+    }
+
+    #[gpui::test]
+    async fn test_configured_provider_supplies_the_model_when_none_is_chosen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let registry = cx.new(|_| LanguageModelRegistry::default());
+        let provider = Arc::new(FakeLanguageModelProvider::default());
+        registry.update(cx, |registry, cx| {
+            registry.set_should_use_fallback(true);
+            registry.refresh_fallback_model(cx);
+            assert!(registry.default_model().is_none());
+
+            registry.register_provider(provider.clone(), cx);
+            registry.refresh_fallback_model(cx);
+            let model = registry.default_model();
+            assert_eq!(model.map(|model| model.provider_id), Some(provider.id()));
+        });
     }
 
     #[gpui::test]

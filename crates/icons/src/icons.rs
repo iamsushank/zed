@@ -294,8 +294,6 @@ pub enum IconName {
     ThreadsSidebarLeftOpen,
     ThreadsSidebarRightClosed,
     ThreadsSidebarRightOpen,
-    ThumbsDown,
-    ThumbsUp,
     TodoComplete,
     TodoPending,
     TodoProgress,

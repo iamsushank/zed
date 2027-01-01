@@ -91,10 +91,9 @@ impl merge_from::MergeFrom for AllLanguageSettingsContent {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum EditPredictionProvider {
-    None,
     #[default]
+    None,
     Copilot,
-    Zed,
     Codestral,
     Ollama,
     OpenAiCompatibleApi,
@@ -104,7 +103,6 @@ pub enum EditPredictionProvider {
 impl EditPredictionProvider {
     pub fn display_name(&self) -> Option<&'static str> {
         match self {
-            EditPredictionProvider::Zed => Some("Zed AI"),
             EditPredictionProvider::Copilot => Some("GitHub Copilot"),
             EditPredictionProvider::Codestral => Some("Codestral"),
             EditPredictionProvider::Mercury => Some("Mercury"),
@@ -113,6 +111,17 @@ impl EditPredictionProvider {
             EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
         }
     }
+}
+
+/// Settings saved by older versions may name the removed hosted provider, which counts as not set.
+fn deserialize_edit_prediction_provider<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EditPredictionProvider>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.as_str() == Some("zed") {
+        return Ok(None);
+    }
+    crate::fallible_options::deserialize(value).map_err(serde::de::Error::custom)
 }
 
 /// The contents of the edit prediction settings.
@@ -124,10 +133,16 @@ pub struct EditPredictionSettingsContent {
     /// Default: true
     pub button: Option<bool>,
     /// Determines which edit prediction provider to use.
-    pub provider: Option<EditPredictionProvider>,
+    // Spelled out so that `with_fallible_options` leaves the deserializer below in place.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_edit_prediction_provider"
+    )]
+    pub provider: std::option::Option<EditPredictionProvider>,
     /// Disable edit predictions for files matching these glob patterns.
     ///
-    /// Use `"..."` to add patterns without repeating Zed's defaults. In project
+    /// Use `"..."` to add patterns without repeating the default patterns. In project
     /// settings, it extends the user or parent configuration value. Omit
     /// `"..."` to replace the inherited list.
     ///
@@ -159,18 +174,8 @@ pub struct EditPredictionSettingsContent {
     pub ollama: Option<OllamaEditPredictionSettingsContent>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
     pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
-    /// Settings specific to Zed's Edit Predictions provider.
-    pub zed: Option<ZedEditPredictionSettingsContent>,
     /// Settings specific to the Mercury Edit Predictions provider.
     pub mercury: Option<MercuryEditPredictionSettingsContent>,
-    /// Controls whether Zed may collect training data when using Zed's Edit Predictions.
-    /// Data is only ever captured for files in projects that are detected as open source.
-    ///
-    /// - `"default"`: use the preference previously set via the status-bar toggle,
-    ///   or false if no preference has been stored.
-    /// - `"yes"`: allow data collection for files in open-source projects.
-    /// - `"no"`: never allow data collection.
-    pub allow_data_collection: Option<EditPredictionDataCollectionChoice>,
 }
 
 #[with_fallible_options]
@@ -283,17 +288,6 @@ pub struct CodestralSettingsContent {
     pub prediction_debounce: Option<DelayMs>,
 }
 
-/// Settings specific to Zed's Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct ZedEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
 /// Settings specific to the Mercury Edit Predictions provider.
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
@@ -354,33 +348,6 @@ pub struct OllamaEditPredictionSettingsContent {
     ///
     /// Default: 0
     pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Controls whether Zed collects training data when using Zed's Edit Predictions.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum EditPredictionDataCollectionChoice {
-    /// Use the preference previously set via the status-bar toggle, or false
-    /// if no preference has been stored.
-    #[default]
-    Default,
-    /// Allow Zed to collect training data from open-source projects.
-    Yes,
-    /// Never allow training data collection.
-    No,
 }
 
 /// The mode in which edit predictions should be displayed.
@@ -1375,6 +1342,18 @@ mod test {
     use crate::{ParseStatus, fallible_options, merge_from::MergeFrom};
 
     use super::*;
+
+    #[test]
+    fn test_saved_removed_edit_prediction_provider_counts_as_not_set() {
+        let (settings, status) = fallible_options::parse_json::<EditPredictionSettingsContent>(
+            r#"{ "provider": "zed", "zed": {}, "allow_data_collection": "yes", "button": false }"#,
+        );
+        assert_eq!(status, ParseStatus::Success);
+        assert_eq!(
+            settings.map(|settings| (settings.provider, settings.button)),
+            Some((None, Some(false)))
+        );
+    }
 
     #[test]
     fn test_formatter_deserialization() {

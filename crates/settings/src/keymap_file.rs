@@ -53,6 +53,22 @@ pub(crate) static KEY_BINDING_VALIDATORS: LazyLock<BTreeMap<TypeId, Box<dyn KeyB
 // TODO: Update to schemars-1.0 once it's released, and add more docs as newlines would be
 // supported. Tracking issue is https://github.com/GREsau/schemars/issues/112.
 
+// Keymaps saved by older versions still name these. They must load without an error, and the
+// keystroke must keep whatever else it is bound to.
+const REMOVED_ACTIONS: &[&str] = &[
+    "agent::ResetTrialEndUpsell",
+    "agent::ResetTrialUpsell",
+    "edit_prediction::RatePredictions",
+    "edit_prediction::ResetOnboarding",
+    "zed_predict_onboarding::OpenZedPredictOnboarding",
+    "zeta::FocusPredictions",
+    "zeta::NextEdit",
+    "zeta::PreviewPrediction",
+    "zeta::PreviousEdit",
+    "zeta::ThumbsDownActivePrediction",
+    "zeta::ThumbsUpActivePrediction",
+];
+
 /// Keymap configuration consisting of sections. Each section may have a context predicate which
 /// determines whether its bindings are used.
 #[derive(Debug, Deserialize, Default, Clone, JsonSchema)]
@@ -309,6 +325,9 @@ impl KeymapFile {
 
             if let Some(unbind) = unbind {
                 for (keystrokes, action) in unbind {
+                    if Self::names_removed_action(&action.0) {
+                        continue;
+                    }
                     let result = Self::load_unbinding(
                         keystrokes,
                         action,
@@ -341,6 +360,9 @@ impl KeymapFile {
 
             if let Some(bindings) = bindings {
                 for (keystrokes, action) in bindings {
+                    if Self::names_removed_action(&action.0) {
+                        continue;
+                    }
                     let result = Self::load_keybinding(
                         keystrokes,
                         action,
@@ -399,6 +421,13 @@ impl KeymapFile {
                 error_message: MarkdownString(error_message),
             }
         }
+    }
+
+    fn names_removed_action(action: &Value) -> bool {
+        matches!(
+            Self::parse_action_value(action),
+            Ok(Some((name, _))) if REMOVED_ACTIONS.contains(&name.as_str())
+        )
     }
 
     fn load_keybinding(
@@ -1589,6 +1618,25 @@ mod tests {
     };
 
     gpui::actions!(test_keymap_file, [StringAction, InputAction]);
+
+    #[gpui::test]
+    fn test_bindings_for_removed_actions_are_skipped_silently(cx: &mut gpui::App) {
+        let keymap = r#"[
+            {
+                "bindings": {
+                    "ctrl-alt-z": "edit_prediction::RatePredictions",
+                    "ctrl-alt-y": ["zeta::NextEdit", {}]
+                },
+                "unbind": { "ctrl-alt-x": "agent::ResetTrialUpsell" }
+            }
+        ]"#;
+        let crate::KeymapFileLoadResult::Success { key_bindings } =
+            crate::KeymapFile::load(keymap, cx)
+        else {
+            panic!("a binding for a removed action reported an error");
+        };
+        assert!(key_bindings.is_empty());
+    }
 
     #[test]
     fn can_deserialize_keymap_with_trailing_comma() {

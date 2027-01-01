@@ -18,18 +18,10 @@ use std::{
 use util::{RangeExt as _, ResultExt};
 
 mod assemble_excerpts;
-mod bm25_context;
 #[cfg(test)]
 mod edit_prediction_context_tests;
-mod editable_context;
 #[cfg(test)]
 mod fake_definition_lsp;
-mod git_log_context;
-
-pub use editable_context::{
-    EditHistoryContextEntry, OracleTarget, collect_editable_context,
-    limit_retrieved_context_to_bytes,
-};
 
 pub use zeta_prompt::{ContextSource, RelatedExcerpt, RelatedFile};
 

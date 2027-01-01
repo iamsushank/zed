@@ -4,8 +4,8 @@ use crate::{
     DiagnosticsTool, EditFileTool, FetchTool, FindPathTool, FindReferencesTool, GetCodeActionsTool,
     GoToDefinitionTool, GrepTool, ListAgentsAndModelsTool, ListDirectoryTool, MovePathTool,
     ProjectSnapshot, ReadFileTool, RenameTool, SandboxedTerminalTool, SpawnAgentTool,
-    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WebSearchTool,
-    WriteFileTool, decide_permission_from_settings,
+    SystemPromptTemplate, Template, Templates, TerminalTool, ToolPermissionDecision, WriteFileTool,
+    decide_permission_from_settings,
 };
 use acp_thread::{AgentModelId, ClientUserMessageId, MentionUri, ProcessOutput};
 use action_log::ActionLog;
@@ -23,8 +23,6 @@ use agent_settings::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use chrono::{DateTime, Local, Utc};
-use client::UserStore;
-use cloud_api_types::Plan;
 use collections::{HashMap, HashSet, IndexMap};
 use fs::Fs;
 use futures::{
@@ -46,7 +44,6 @@ use language_model::{
     LanguageModelToolChoice, LanguageModelToolResult, LanguageModelToolResultContent,
     LanguageModelToolUse, LanguageModelToolUseId, MessageContent, PromptCompactionStrategy,
     ProviderErrorCategory, Role, SelectedModel, Speed, StopReason, TokenUsage,
-    ZED_CLOUD_PROVIDER_ID,
 };
 use project::{Project, trusted_worktrees::TrustedWorktrees};
 use prompt_store::ProjectContext;
@@ -1338,7 +1335,6 @@ pub struct Thread {
     messages: Vec<Arc<Message>>,
     // Message count cannot detect replacements in frozen history while a successor streams.
     retained_history_revision: usize,
-    user_store: Entity<UserStore>,
     /// Holds the task that handles agent interaction until the end of the turn.
     /// Survives across multiple requests as the model performs tool calls and
     /// we run tools, report their results.
@@ -1493,7 +1489,6 @@ impl Thread {
             summary: None,
             messages: Vec::new(),
             retained_history_revision: 0,
-            user_store: project.read(cx).user_store(),
             running_turn: None,
             end_turn_at_next_boundary: false,
             pending_message: None,
@@ -1830,10 +1825,13 @@ impl Thread {
             .profile
             .unwrap_or_else(|| settings.default_profile.clone());
 
-        let saved_selection = db_thread.model.map(|model| SelectedModel {
-            provider: model.provider.into(),
-            model: model.model.into(),
-        });
+        let saved_selection = db_thread
+            .model
+            .filter(|model| model.provider != language_model::REMOVED_HOSTED_PROVIDER_ID)
+            .map(|model| SelectedModel {
+                provider: model.provider.into(),
+                model: model.model.into(),
+            });
 
         let resolved_saved_model = LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
             saved_selection
@@ -1873,7 +1871,6 @@ impl Thread {
             summary: db_thread.detailed_summary,
             messages: db_thread.messages,
             retained_history_revision: 0,
-            user_store: project.read(cx).user_store(),
             running_turn: None,
             end_turn_at_next_boundary: false,
             pending_message: None,
@@ -2365,7 +2362,6 @@ impl Thread {
             self.project.clone(),
             environment.clone(),
         ));
-        self.add_tool(WebSearchTool);
 
         self.add_tool(AskUserTool);
 
@@ -2751,7 +2747,10 @@ impl Thread {
             .agent
             .as_ref()?
             .default_model
-            .as_ref()?;
+            .as_ref()
+            .filter(|selection| {
+                selection.provider.0 != language_model::REMOVED_HOSTED_PROVIDER_ID
+            })?;
         Some(SelectedModel {
             provider: LanguageModelProviderId::from(selection.provider.0.clone()),
             model: LanguageModelId::from(selection.model.clone()),
@@ -3505,8 +3504,7 @@ impl Thread {
         cx: &mut AsyncApp,
     ) -> Result<ControlFlow<()>> {
         let retry = this.update(cx, |this, cx| {
-            let user_store = this.user_store.read(cx);
-            this.handle_completion_error(error, attempt, user_store.plan(), cx)
+            this.handle_completion_error(error, attempt, cx)
         })??;
         let timer = cx.background_executor().timer(retry.duration);
         event_stream.send_retry(retry);
@@ -3761,7 +3759,6 @@ impl Thread {
         &mut self,
         error: LanguageModelCompletionError,
         attempt: u8,
-        plan: Option<Plan>,
         cx: &mut Context<Self>,
     ) -> Result<acp_thread::RetryStatus> {
         if let LanguageModelCompletionError::ProviderRejection {
@@ -3772,17 +3769,7 @@ impl Thread {
             self.mark_token_limit_exceeded(*tokens, cx);
         }
 
-        let Some(model) = self.model() else {
-            return Err(anyhow!(error));
-        };
-
-        let auto_retry = if model.provider_id() == ZED_CLOUD_PROVIDER_ID {
-            plan.is_some()
-        } else {
-            true
-        };
-
-        if !auto_retry {
+        if self.model().is_none() {
             return Err(anyhow!(error));
         }
 
@@ -5038,9 +5025,6 @@ impl Thread {
                     max_attempts: 1,
                 })
             }
-            // Retrying won't help until the user consents to data retention
-            // or switches models.
-            DataRetentionConsentRequired { .. } => None,
             // Retrying won't help until the thread picks another model.
             ModelUnavailable { .. } => None,
             // `Other` includes mid-stream mapping failures that can be caused by
@@ -10462,6 +10446,45 @@ mod tests {
             serde_json::from_str(&fs.load(paths::settings_file()).await.unwrap()).unwrap();
         assert_eq!(settings["agent"]["default_model"]["model"], "fake");
         assert_eq!(settings["agent"]["default_profile"], json!(null));
+    }
+
+    #[gpui::test]
+    async fn test_saved_thread_with_removed_provider_uses_the_default_model(
+        cx: &mut TestAppContext,
+    ) {
+        let (saved, _event_stream, _) = setup_thread_for_test(cx).await;
+        let mut db_thread = saved.read_with(cx, |thread, cx| thread.to_db(cx)).await;
+        db_thread.model = Some(crate::DbLanguageModel {
+            provider: language_model::REMOVED_HOSTED_PROVIDER_ID.into(),
+            model: "claude-sonnet-4".into(),
+        });
+
+        let reloaded = cx.update(|cx| {
+            let thread = saved.read(cx);
+            let project = thread.project.clone();
+            let project_context = thread.project_context.clone();
+            let context_server_registry = thread.context_server_registry.clone();
+            let templates = thread.templates.clone();
+            cx.new(|cx| {
+                Thread::from_db(
+                    acp_v2::SessionId::new("reloaded"),
+                    db_thread,
+                    project,
+                    project_context,
+                    context_server_registry,
+                    templates,
+                    cx,
+                )
+            })
+        });
+
+        reloaded.read_with(cx, |thread, cx| {
+            let default = LanguageModelRegistry::read_global(cx).default_model();
+            assert_eq!(
+                thread.model().map(|model| model.provider_id.clone()),
+                default.map(|model| model.provider_id)
+            );
+        });
     }
 
     #[gpui::test]

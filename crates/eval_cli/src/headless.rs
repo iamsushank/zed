@@ -92,7 +92,7 @@ pub fn init(cx: &mut App) -> Arc<AgentCliAppState> {
     language_extension::init(LspAccess::Noop, extension_host_proxy, languages.clone());
     language_model::init(cx);
     RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
-    language_models::init(user_store.clone(), client.clone(), cx);
+    language_models::init(client.clone(), cx);
     languages::init(languages.clone(), fs.clone(), managed_resources.clone(), cx);
     terminal_view::init(cx);
 

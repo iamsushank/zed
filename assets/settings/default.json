@@ -1284,15 +1284,14 @@
     // Maximum content width in pixels when limit_content_width is enabled.
     // Content will be centered within the panel.
     "max_content_width": 850,
-    // The default model to use when creating new threads.
-    "default_model": {
-      // The provider to use.
-      "provider": "zed.dev",
-      // The model to use.
-      "model": "claude-sonnet-4",
-      // Whether thinking is enabled.
-      "enable_thinking": false,
-    },
+    // The default model to use when creating new threads. While this is not set,
+    // the default model of the first configured provider is used.
+    //
+    // "default_model": {
+    //   "provider": "openai",
+    //   "model": "gpt-5",
+    //   "enable_thinking": false,
+    // },
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
     // from the last entry in this list that matches the model's provider and name. In each entry, both provider
     // and model are optional, so that you can specify parameters for either one.
@@ -1310,7 +1309,7 @@
       //
       // To set parameters for a specific provider and model:
       // {
-      //   "provider": "zed.dev",
+      //   "provider": "anthropic",
       //   "model": "claude-sonnet-4",
       //   "temperature": 1.0
       // }
@@ -1376,8 +1375,6 @@
       // 0 is not a valid threshold.
       "threshold": "90%",
     },
-    // When enabled, show voting thumbs for feedback on agent edits.
-    "enable_feedback": true,
     "default_profile": "write",
     "profiles": {
       "write": {
@@ -1403,7 +1400,6 @@
           "move_path": true,
           "read_file": true,
           "rename_symbol": true,
-          "search_web": true,
           "skill": true,
           "spawn_agent": true,
           "terminal": true,
@@ -1427,7 +1423,6 @@
           "list_agents_and_models": true,
           "list_directory": true,
           "read_file": true,
-          "search_web": true,
           "skill": true,
           "spawn_agent": true,
         },
@@ -2047,10 +2042,10 @@
     // Whether to show the edit prediction button in the status bar.
     "button": true,
     // Which edit prediction provider to use.
-    "provider": "zed",
+    "provider": "none",
     // Disable edit predictions for files matching these glob patterns.
     //
-    // Use `"..."` to add patterns without repeating Zed's defaults. In project
+    // Use `"..."` to add patterns without repeating the default patterns. In project
     // settings, it extends the user or parent configuration value. Omit
     // `"..."` to replace the inherited list.
     //
@@ -2116,20 +2111,9 @@
       "max_output_tokens": 64,
       "prediction_debounce": 0,
     },
-    "zed": {
-      "prediction_debounce": 0,
-    },
     "mercury": {
       "prediction_debounce": 0,
     },
-    // Controls whether Zed may collect training data when using Zed's Edit Predictions.
-    // Data is only captured when the project is detected as open source.
-    // Possible values:
-    //   - "default": use the preference previously set via the status-bar toggle,
-    //     or false if no preference has been stored.
-    //   - "yes": allow data collection for files in open-source projects.
-    //   - "no": never allow data collection.
-    "allow_data_collection": "default",
   },
   // Settings specific to journaling
   "journal": {
@@ -2874,7 +2858,6 @@
     "x_ai": {
       "api_url": "https://api.x.ai/v1",
     },
-    "zed.dev": {},
   },
   "session": {
     // Whether or not to restore unsaved buffers on restart.
