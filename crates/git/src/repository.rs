@@ -2,6 +2,7 @@ use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
+use crate::rebase::{self, RebaseRange, RebaseStep};
 use crate::stash::GitStash;
 use crate::status::{
     DiffTreeType, FileStatus, GitStatus, StatusCode, TrackedStatus, TreeDiff, TreeDiffStatus,
@@ -1278,6 +1279,20 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
+    fn rebase_range(&self, _commits: Vec<String>) -> BoxFuture<'_, Result<RebaseRange>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn interactive_rebase(
+        &self,
+        _range: RebaseRange,
+        _steps: Vec<RebaseStep>,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The files of the repository as `commit` has them.
     fn revision_files(&self, _commit: String) -> BoxFuture<'_, Result<Vec<RepoPath>>> {
         async { bail!("This is not supported by this repository") }.boxed()
@@ -1662,6 +1677,36 @@ impl GitRepository for RealGitRepository {
                     ensure_revision_is_not_an_option(commit)?;
                 }
                 operation::commits_patch(&git_binary?, &commits, reverse).await
+            })
+            .boxed()
+    }
+
+    fn rebase_range(&self, commits: Vec<String>) -> BoxFuture<'_, Result<RebaseRange>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                for commit in &commits {
+                    ensure_revision_is_not_an_option(commit)?;
+                }
+                rebase::rebase_range(&git_binary?, &git_dir, &commits).await
+            })
+            .boxed()
+    }
+
+    fn interactive_rebase(
+        &self,
+        range: RebaseRange,
+        steps: Vec<RebaseStep>,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        let git_binary = self.git_binary_in_worktree();
+        let git_dir = self.path();
+        self.executor
+            .spawn(async move {
+                let environment = operation::environment(&env);
+                let git_binary = git_binary?.envs(environment.clone());
+                rebase::interactive_rebase(git_binary, environment, &git_dir, &range, &steps).await
             })
             .boxed()
     }

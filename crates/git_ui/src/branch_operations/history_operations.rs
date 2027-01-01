@@ -1,19 +1,161 @@
 //! What the menu of the Log does with one or several commits of the history.
 
-use super::BranchOperations;
+use super::{BranchOperations, commit_operations::subject};
 use crate::{
+    git_panel::{FixupTarget, GitPanel},
     revision_browser::RevisionBrowser,
-    shelf_ui::{confirm_button, copy_patch, dialog_frame, save_patch},
+    shelf_ui::{confirm_button, copy_patch, dialog_frame, resolve_conflicts, save_patch},
 };
-use git::Oid;
+use anyhow::{Context as _, Result};
+use git::{
+    Oid,
+    operation::{OperationOutcome, Refusal},
+    rebase::{RebaseAction, RebaseRange, RebaseStep, initial_plan, plan_steps},
+};
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, SharedString, Window,
+    App, AsyncWindowContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
+    SharedString, Window,
 };
 use ui::{Checkbox, prelude::*};
 use util::ResultExt as _;
 use workspace::ModalView;
 
 impl BranchOperations {
+    /// The commits from the oldest of `commits` up to HEAD, once the user agrees to rewrite
+    /// them. `None` if not.
+    async fn rewrite_range(
+        &self,
+        commits: Vec<Oid>,
+        title: &str,
+        button: &str,
+        action: &str,
+        warning: Option<String>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Option<RebaseRange>> {
+        let range = self
+            .repository
+            .update(cx, |repository, _| repository.rebase_range(commits))
+            .await??;
+        let oldest = oldest_commit(&range)?;
+        let is_confirmed = self
+            .confirm_rewriting_history(title, button, action, warning, oldest, cx)
+            .await?;
+        Ok(is_confirmed.then_some(range))
+    }
+
+    async fn rebase(
+        &self,
+        range: RebaseRange,
+        steps: Vec<RebaseStep>,
+        done: String,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        // A fetch may have brought news while the user was deciding.
+        self.pushed_unprotected(oldest_commit(&range)?, cx).await?;
+        let outcome = self
+            .repository
+            .update(cx, |repository, _| {
+                repository.interactive_rebase(range, steps)
+            })
+            .await??;
+        match outcome {
+            OperationOutcome::Conflicts(paths) => {
+                let repository = self.repository.clone();
+                self.workspace.update_in(cx, |_, window, cx| {
+                    resolve_conflicts(repository, paths, window, cx);
+                })
+            }
+            OperationOutcome::Paused => {
+                self.show_message("The rebase stopped for editing".into(), cx)
+            }
+            OperationOutcome::Finished { .. } => self.show_message(done, cx),
+        }
+    }
+
+    /// Fixup… and Squash Into…: prepares the message of a commit of the local changes, which
+    /// can then be joined to `commit`.
+    pub fn prepare_fixup(
+        &self,
+        commit: Oid,
+        action: RebaseAction,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.run(
+            "commit",
+            async move |this, cx| {
+                let details = this.commit_details(commit, cx).await?;
+                let target = FixupTarget {
+                    repository: this.repository.entity_id(),
+                    commit,
+                    subject: subject(&details).to_string(),
+                    action,
+                };
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    let panel = workspace
+                        .panel::<GitPanel>(cx)
+                        .context("The Commit tool window is not available")?;
+                    let is_shown = panel.update(cx, |panel, cx| {
+                        let is_shown = panel.active_repository.as_ref() == Some(&this.repository);
+                        if is_shown {
+                            panel.prepare_fixup(target, cx);
+                        }
+                        is_shown
+                    });
+                    anyhow::ensure!(
+                        is_shown,
+                        Refusal(
+                            "The Commit tool window shows another repository. Select this one \
+                             and try again"
+                                .into()
+                        )
+                    );
+                    workspace.focus_panel::<GitPanel>(window, cx);
+                    Ok(())
+                })?
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Joins the commit that was just made to its target.
+    pub fn rebase_after_fixup(&self, target: FixupTarget, window: &mut Window, cx: &mut App) {
+        self.run(
+            "rebase",
+            async move |this, cx| {
+                let Some(range) = this
+                    .rewrite_range(
+                        vec![target.commit],
+                        "Rebase",
+                        "Continue",
+                        "Rebasing",
+                        None,
+                        cx,
+                    )
+                    .await?
+                else {
+                    return Ok(());
+                };
+                let mut rows = initial_plan(&range.commits);
+                // The message may have been changed so much that it does not name the target.
+                if let Some(position) = rows.iter().position(|row| {
+                    Some(row.commit.sha.as_ref()) == range.head()
+                        && row.action == RebaseAction::Pick
+                }) {
+                    let mut row = rows.remove(position);
+                    row.action = target.action;
+                    rows.insert(1.min(rows.len()), row);
+                }
+                let steps = plan_steps(&rows);
+                this.rebase(range, steps, "Rebase finished".into(), cx)
+                    .await
+            },
+            window,
+            cx,
+        );
+    }
+
     pub fn show_repository_at(&self, commit: Oid, window: &mut Window, cx: &mut App) {
         let operations = self.clone();
         self.update_workspace(
@@ -69,6 +211,15 @@ impl BranchOperations {
             cx,
         );
     }
+}
+
+fn oldest_commit(range: &RebaseRange) -> Result<Oid> {
+    range
+        .commits
+        .first()
+        .context("There are no commits to rebase")?
+        .sha
+        .parse()
 }
 
 pub(crate) struct CreatePatchDialog {

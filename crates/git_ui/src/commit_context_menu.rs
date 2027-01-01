@@ -5,7 +5,7 @@ use crate::{
 };
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, Oid, operation::CommitOperation,
-    parse_git_remote_url, repository::Branch,
+    parse_git_remote_url, rebase::RebaseAction, repository::Branch,
 };
 use gpui::{
     Action, ClipboardItem, Entity, FocusHandle, KeyContext, SharedString, WeakEntity, Window,
@@ -392,6 +392,15 @@ pub(crate) fn commit_context_menu(
                         )
                         .icon(IconName::Pencil),
                     )
+                    .when(is_local, |menu| {
+                        menu.item(operation_entry(
+                            "Fixup…",
+                            &operations,
+                            move |operations, window, cx| {
+                                operations.prepare_fixup(sha, RebaseAction::Fixup, window, cx)
+                            },
+                        ))
+                    })
                     .item(run("Drop Commit", CommitOperation::Drop).disabled(is_merge))
                     .item(operation_entry(
                         "Push All up to Here…",

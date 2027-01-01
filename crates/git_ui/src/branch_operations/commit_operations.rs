@@ -181,6 +181,27 @@ impl BranchOperations {
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
         let mut warnings = Vec::from_iter(warning);
+        let pushed_to = self.pushed_unprotected(commit, cx).await?;
+        if !pushed_to.is_empty() {
+            warnings.push(format!(
+                "The commit is already pushed to {}. {action} rewrites published history; \
+                 pushing afterwards needs a force push.",
+                pushed_to.join(", ")
+            ));
+        }
+        if warnings.is_empty() {
+            return Ok(true);
+        }
+        self.confirm(title, &warnings.join("\n\n"), button, cx)
+            .await
+    }
+
+    /// The branches of remotes that contain `commit`, which must not be a protected one.
+    pub(super) async fn pushed_unprotected(
+        &self,
+        commit: Oid,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Vec<SharedString>> {
         let pushed_to = self
             .repository
             .update(cx, |repository, _| {
@@ -198,17 +219,8 @@ impl BranchOperations {
                     "The commit has already been pushed to protected branch '{protected}'."
                 )));
             }
-            warnings.push(format!(
-                "The commit is already pushed to {}. {action} rewrites published history; \
-                 pushing afterwards needs a force push.",
-                pushed_to.join(", ")
-            ));
         }
-        if warnings.is_empty() {
-            return Ok(true);
-        }
-        self.confirm(title, &warnings.join("\n\n"), button, cx)
-            .await
+        Ok(pushed_to)
     }
 
     /// Puts the message of an undone commit into the Commit tool window.

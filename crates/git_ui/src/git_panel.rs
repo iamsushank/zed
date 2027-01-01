@@ -5,6 +5,7 @@ use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
 
 use crate::branch_diff::BranchDiff;
+use crate::branch_operations::BranchOperations;
 use crate::commit_context_menu::{
     CommitContextMenuData, CommitContextMenuSource, commit_context_menu,
 };
@@ -40,6 +41,7 @@ use file_icons::FileIcons;
 use futures::StreamExt as _;
 use git::Oid;
 use git::operation::OperationKind;
+use git::rebase::RebaseAction;
 use git::repository::{
     Branch, CommitData, CommitDetails, CommitOptions, CommitSummary, DiffType, FetchOptions,
     GitAccess, GitCommitTemplate, InitialGraphCommitData, LogOrder, LogSource, PushOptions, Remote,
@@ -1493,6 +1495,33 @@ struct GitPanelContextMenu {
     _subscription: Subscription,
 }
 
+/// The commit that the next one is to be joined to, as chosen with Fixup… or Squash Into….
+#[derive(Clone)]
+pub(crate) struct FixupTarget {
+    pub repository: EntityId,
+    pub commit: Oid,
+    pub subject: String,
+    pub action: RebaseAction,
+}
+
+impl FixupTarget {
+    /// The message by which Git knows what the commit belongs to.
+    fn message(&self) -> String {
+        let marker = if self.action == RebaseAction::Squash {
+            "squash"
+        } else {
+            "fixup"
+        };
+        format!("{marker}! {}", self.subject)
+    }
+}
+
+enum AfterCommit {
+    Nothing,
+    Push,
+    Rebase(FixupTarget),
+}
+
 pub struct GitPanel {
     pub(crate) active_repository: Option<Entity<Repository>>,
     pub(crate) commit_editor: Entity<Editor>,
@@ -1523,6 +1552,7 @@ pub struct GitPanel {
     pending_commit: Option<Task<()>>,
     pending_remote_operation: Option<RemoteOperationKind>,
     amend_pending: bool,
+    fixup_target: Option<FixupTarget>,
     original_commit_message: Option<String>,
     pending_commit_message_restores: BTreeMap<String, SerializedCommitMessage>,
     signoff_enabled: bool,
@@ -1966,6 +1996,7 @@ impl GitPanel {
                 changes_count: 0,
                 diff_stat_total: DiffStat::default(),
                 pending_commit: None,
+                fixup_target: None,
                 pending_remote_operation: None,
                 amend_pending,
                 original_commit_message,
@@ -5170,7 +5201,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_changes_inner(options, false, window, cx);
+        self.commit_changes_inner(options, AfterCommit::Nothing, window, cx);
     }
 
     pub(crate) fn commit_changes_then_push(
@@ -5179,13 +5210,34 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_changes_inner(options, true, window, cx);
+        self.commit_changes_inner(options, AfterCommit::Push, window, cx);
+    }
+
+    /// Prepares the message of a commit that is to be joined to an older one.
+    pub(crate) fn prepare_fixup(&mut self, target: FixupTarget, cx: &mut Context<Self>) {
+        self.set_commit_message(&target.message(), cx);
+        self.fixup_target = Some(target);
+        cx.notify();
+    }
+
+    /// The commit that the message being written is to be joined to, if it still says so.
+    fn pending_fixup(&self, cx: &App) -> Option<&FixupTarget> {
+        let target = self.fixup_target.as_ref()?;
+        let repository = self.active_repository.as_ref()?;
+        (!self.amend_pending
+            && repository.entity_id() == target.repository
+            && self
+                .commit_editor
+                .read(cx)
+                .text(cx)
+                .starts_with(&target.message()))
+        .then_some(target)
     }
 
     fn commit_changes_inner(
         &mut self,
         options: CommitOptions,
-        push_after_commit: bool,
+        after_commit: AfterCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5224,6 +5276,7 @@ impl GitPanel {
 
         let written_message = message.clone();
         let work_directory = work_directory_key(active_repository.read(cx));
+        let active_repository_after = active_repository.clone();
 
         let changed_files = self
             .change_entries
@@ -5298,8 +5351,17 @@ impl GitPanel {
                             this.original_commit_message = None;
                             this.serialize(cx);
                         }
-                        if push_after_commit {
-                            this.push(false, false, window, cx);
+                        this.fixup_target = None;
+                        match after_commit {
+                            AfterCommit::Nothing => {}
+                            AfterCommit::Push => this.push(false, false, window, cx),
+                            AfterCommit::Rebase(target) => {
+                                BranchOperations {
+                                    workspace: this.workspace.clone(),
+                                    repository: active_repository_after,
+                                }
+                                .rebase_after_fixup(target, window, cx);
+                            }
                         }
                     }
                     Err(e) => this.show_error_toast("commit", e, cx),
@@ -8837,33 +8899,68 @@ impl GitPanel {
                         }),
                 ),
             )
-            .child(
-                Button::new("commit-and-push-button", "Commit and Push…")
-                    .size(ButtonSize::Medium)
-                    .style(ButtonStyle::Outlined)
-                    .disabled(!can_push)
-                    .on_click({
-                        let git_panel = cx.weak_entity();
-                        move |_, window, cx| {
-                            telemetry::event!("Git Committed And Pushed", source = "Git Panel");
-                            git_panel
-                                .update(cx, |git_panel, cx| {
-                                    let options = git_panel.commit_options();
-                                    git_panel.commit_changes_then_push(options, window, cx);
-                                })
-                                .ok();
-                        }
-                    })
-                    .tooltip(Tooltip::text(
-                        "Commit the changes and push them to the remote",
-                    )),
-            )
+            .map(|this| {
+                let Some(target) = self.pending_fixup(cx).cloned() else {
+                    return this.child(self.render_commit_and_push_button(can_push, cx));
+                };
+                let git_panel = cx.weak_entity();
+                this.child(
+                    div()
+                        .debug_selector(|| "git-panel-commit-and-rebase".into())
+                        .child(
+                            Button::new("commit-and-rebase-button", "Commit and Rebase")
+                                .size(ButtonSize::Medium)
+                                .style(ButtonStyle::Outlined)
+                                .disabled(!can_commit)
+                                .on_click(move |_, window, cx| {
+                                    git_panel
+                                        .update(cx, |git_panel, cx| {
+                                            let options = git_panel.commit_options();
+                                            let after_commit = AfterCommit::Rebase(target.clone());
+                                            git_panel.commit_changes_inner(
+                                                options,
+                                                after_commit,
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                        .log_err();
+                                }),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .flex_1()
                     .justify_end()
                     .child(self.render_commit_settings_menu(cx)),
             )
+    }
+
+    fn render_commit_and_push_button(
+        &self,
+        can_push: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Button::new("commit-and-push-button", "Commit and Push…")
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Outlined)
+            .disabled(!can_push)
+            .on_click({
+                let git_panel = cx.weak_entity();
+                move |_, window, cx| {
+                    telemetry::event!("Git Committed And Pushed", source = "Git Panel");
+                    git_panel
+                        .update(cx, |git_panel, cx| {
+                            let options = git_panel.commit_options();
+                            git_panel.commit_changes_then_push(options, window, cx);
+                        })
+                        .ok();
+                }
+            })
+            .tooltip(Tooltip::text(
+                "Commit the changes and push them to the remote",
+            ))
     }
 
     fn render_pending_amend(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -2,6 +2,7 @@ pub mod blame;
 pub mod commit;
 mod hosting_provider;
 pub mod operation;
+pub mod rebase;
 mod remote;
 pub mod repository;
 pub mod stash;

@@ -6,7 +6,7 @@ use crate::{
     revision_browser::RevisionBrowser,
     shelf_tests::{click, git, wait_until},
 };
-use gpui::{ClipboardItem, TestAppContext};
+use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
 
 #[gpui::test]
 async fn a_patch_of_a_commit_is_copied(cx: &mut TestAppContext) {
@@ -75,4 +75,44 @@ async fn old_files_are_shown(cx: &mut TestAppContext) {
     })
     .await;
     assert_eq!(git(log.root(), &["status", "--porcelain"]), "");
+}
+
+/// Chooses Fixup… or Squash Into… on the second commit, and then commits what is staged with the
+/// button that joins it to that commit.
+async fn join_staged_changes(log: &Log, entry: &str, message: &str, cx: &mut VisualTestContext) {
+    log.fixture.write("one", "changed\n");
+    log.fixture.write("two", "fixed\n");
+    git(log.root(), &["add", "two"]);
+    wait_until("the changes", cx, |cx| {
+        log.fixture.changed_files(cx).len() == 2
+    })
+    .await;
+    log.choose(log.id("HEAD~1"), entry, cx);
+    wait_until("the message", cx, |cx| {
+        log.fixture.panel.read_with(cx, |panel, cx| {
+            panel.commit_message_buffer(cx).read(cx).text() == message
+        })
+    })
+    .await;
+    wait_until("the button", cx, |cx| {
+        cx.debug_bounds("git-panel-commit-and-rebase").is_some()
+    })
+    .await;
+    click("git-panel-commit-and-rebase", cx);
+    log.fixture.wait_for_message("Rebase finished", cx).await;
+    assert_eq!(log.subjects(), "three two one");
+    assert_eq!(git(log.root(), &["show", "HEAD~1:two"]), "fixed\n");
+    assert_eq!(git(log.root(), &["status", "--porcelain"]), " M one\n");
+    assert_eq!(log.fixture.read("one"), "changed\n");
+}
+
+#[gpui::test]
+async fn staged_changes_fix_an_older_commit(cx: &mut TestAppContext) {
+    let (log, mut cx) = Log::open(three_files, cx).await;
+    let cx = &mut cx;
+    join_staged_changes(&log, "Fixup…", "fixup! two", cx).await;
+    assert_eq!(
+        git(log.root(), &["log", "-1", "--format=%B", "HEAD~1"]).trim(),
+        "two"
+    );
 }
