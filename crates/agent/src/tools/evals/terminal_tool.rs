@@ -3,7 +3,7 @@ use Role::*;
 use anyhow::{Context as _, Result};
 use client::Client;
 use futures::{FutureExt as _, StreamExt};
-use gpui::{AppContext as _, AsyncApp, TestAppContext};
+use gpui::{AsyncApp, TestAppContext};
 use language_model::{
     LanguageModel, LanguageModelCompletionEvent, LanguageModelRegistry, LanguageModelRequest,
     LanguageModelRequestMessage, MessageContent, Role, SelectedModel,

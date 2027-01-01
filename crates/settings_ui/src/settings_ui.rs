@@ -4952,7 +4952,7 @@ impl SettingsWindow {
                 } else {
                     Some(worktree.update(cx, |tree, cx| {
                         tree.create_entry(
-                            settings_path.clone().into(),
+                            settings_path.clone(),
                             false,
                             Some(initial_project_settings_content().as_bytes().to_vec()),
                             cx,
