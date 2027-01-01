@@ -89,6 +89,7 @@ mod postfix_templates;
 mod rewrap;
 mod selection;
 mod surround_with;
+mod symbol_strip;
 mod template_chooser;
 
 pub(crate) use actions::*;
@@ -1226,6 +1227,8 @@ pub struct Editor {
     code_vision: CodeVisionState,
     spell_check: SpellCheck,
     problem_counter: ProblemCounter,
+    /// Set for the editors of panes, not for those which other views embed.
+    symbol_strip_enabled: bool,
     post_scroll_update: Task<()>,
     use_document_folding_ranges: bool,
     inlay_hints: Option<LspInlayHintData>,
@@ -2611,6 +2614,7 @@ impl Editor {
             code_vision: CodeVisionState::default(),
             spell_check: SpellCheck::default(),
             problem_counter: ProblemCounter::default(),
+            symbol_strip_enabled: false,
             use_document_folding_ranges: false,
             inlay_hints: None,
             next_color_inlay_id: 0,
@@ -13060,7 +13064,15 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        EditorElement::new(&cx.entity(), self.create_style(cx))
+        let element = EditorElement::new(&cx.entity(), self.create_style(cx));
+        match self.render_symbol_strip(cx) {
+            Some(symbol_strip) => v_flex()
+                .size_full()
+                .child(div().flex_1().min_h_0().child(element))
+                .child(symbol_strip)
+                .into_any_element(),
+            None => element.into_any_element(),
+        }
     }
 }
 
