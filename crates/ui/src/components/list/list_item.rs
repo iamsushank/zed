@@ -465,7 +465,7 @@ impl RenderOnce for ListItem {
                             .flex_shrink_0()
                             .flex_basis(relative(0.25))
                             .gap(if self.tree_row {
-                                spec_rems(4.).into()
+                                spec_rems(4.)
                             } else {
                                 DynamicSpacing::Base06.rems(cx)
                             })
