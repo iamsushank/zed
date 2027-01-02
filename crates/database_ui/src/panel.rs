@@ -25,7 +25,9 @@ use ui::{
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header, tool_window_title,
+    },
 };
 
 const DEFAULT_WIDTH: f32 = 300.;
@@ -1150,13 +1152,12 @@ impl DatabasePanel {
             .collect()
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_source = self.selection.is_some();
         tool_window_header()
-            .child(Label::new("Data Sources"))
+            .child(tool_window_title("Data Sources"))
             .child(
-                h_flex()
-                    .gap_1()
+                tool_window_actions(self.focus_handle.contains_focused(window, cx))
                     .child(
                         IconButton::new("database-new", IconName::Plus)
                             .icon_size(IconSize::Medium)
@@ -1256,7 +1257,7 @@ impl Focusable for DatabasePanel {
 }
 
 impl Render for DatabasePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.store.read(cx).error().map(str::to_owned);
         let count = self.rows.len();
         v_flex()
@@ -1276,7 +1277,7 @@ impl Render for DatabasePanel {
             .on_action(cx.listener(Self::disconnect))
             .on_action(cx.listener(Self::new_source))
             .on_action(cx.listener(Self::open_console))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .children(error.map(|error| {
                 div()
                     .px_2()

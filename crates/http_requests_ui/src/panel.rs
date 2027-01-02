@@ -26,7 +26,7 @@ use ui::{
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
     Toast, ToggleWorktreeSecurity, ToolbarItemView as _, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_title},
     item::ItemHandle,
     notifications::NotificationId,
 };
@@ -417,16 +417,12 @@ impl HttpClientPanel {
         };
         h_flex()
             .flex_none()
-            .h(px(28.))
-            .px_2()
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
             .gap_1()
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(
-                Label::new("HTTP Client")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(tool_window_title("HTTP Client"))
             .child(div().flex_1())
             .child(
                 button("http-client-panel-stop", IconName::Stop, "Stop Request")

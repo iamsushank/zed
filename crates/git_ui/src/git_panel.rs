@@ -113,7 +113,10 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     DraggedSelection, Item, ModalView, SelectedEntry, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header,
+        tool_window_hide_button, tool_window_options_button, tool_window_tab,
+    },
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::shelf::{ShelveChanges, ShelveSilently, ShowShelf};
@@ -9046,12 +9049,13 @@ impl GitPanel {
                     )),
             )
             .child(
-                h_flex().gap_0p5().child(self.render_panel_menu(cx)).child(
-                    IconButton::new("hide-git-panel", IconName::Dash)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Hide"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                ),
+                tool_window_actions(focused || self.changes_actions_menu_handle.is_deployed())
+                    .child(self.render_panel_menu(cx))
+                    .child(
+                        tool_window_hide_button("hide-git-panel")
+                            .tooltip(Tooltip::text("Hide"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+                    ),
             )
     }
 
@@ -9062,8 +9066,7 @@ impl GitPanel {
         div().debug_selector(|| "git-panel-menu".into()).child(
             PopoverMenu::new("git-panel-menu")
                 .trigger_with_tooltip(
-                    IconButton::new("git-panel-menu-trigger", IconName::Ellipsis)
-                        .icon_size(IconSize::Small),
+                    tool_window_options_button("git-panel-menu-trigger"),
                     Tooltip::text("More Actions"),
                 )
                 .with_handle(self.changes_actions_menu_handle.clone())

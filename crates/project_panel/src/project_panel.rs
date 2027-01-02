@@ -65,7 +65,7 @@ use std::{
 use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
+    ButtonLike, ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
     IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, PopoverMenu,
     ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
     WithScrollbar, prelude::*,
@@ -7764,14 +7764,14 @@ impl ProjectPanel {
         tool_window_header().id("project-panel-header").child(
             PopoverMenu::new("project-panel-view-menu")
                 .trigger(
-                    Button::new("project-panel-view-trigger", "Project")
+                    ButtonLike::new("project-panel-view-trigger")
                         .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Medium)
-                        .color(Color::Default)
-                        .end_icon(
+                        .size(ButtonSize::Default)
+                        .child(Label::new("Project").color(Color::Strong))
+                        .child(
                             Icon::new(IconName::ChevronDown)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
+                                .size(IconSize::XSmall)
+                                .color(Color::Placeholder),
                         ),
                 )
                 .anchor(Anchor::TopLeft)

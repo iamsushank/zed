@@ -56,7 +56,7 @@ use ui::{
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
     OpenInTerminal, WeakItemHandle, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_title},
     item::ItemHandle,
     searchable::{SearchEvent, SearchableItem},
 };
@@ -6053,7 +6053,7 @@ impl Render for OutlinePanel {
                 tool_window_header()
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child(Label::new("Structure")),
+                    .child(tool_window_title("Structure")),
             )
             .child(self.render_filter_footer(pinned, cx))
             .when_some(search_query_text, |outline_panel, query_text| {

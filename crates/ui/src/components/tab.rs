@@ -70,6 +70,11 @@ impl Tab {
         spec_rems(28.)
     }
 
+    /// The height of a tab in the header of a tool window.
+    pub fn tool_window_height() -> Rems {
+        spec_rems(22.)
+    }
+
     /// The height of a [`crate::TabBar`], including the line under it.
     pub fn bar_height() -> Rems {
         spec_rems(40.)
@@ -145,7 +150,11 @@ impl RenderOnce for Tab {
             .flex()
             .flex_none()
             .items_center()
-            .h(Tab::height())
+            .h(if self.tool_window {
+                Tab::tool_window_height()
+            } else {
+                Tab::height()
+            })
             .rounded(px(6.))
             .border_1()
             .border_color(border)

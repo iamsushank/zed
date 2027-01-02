@@ -37,6 +37,36 @@ pub fn tool_window_header() -> gpui::Div {
         .justify_between()
 }
 
+/// The hover group of a tool window; the buttons of its header show with it.
+pub const TOOL_WINDOW_GROUP: &str = "tool-window";
+
+pub fn tool_window_title(label: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(spec_rems(4.))
+        .child(Label::new(label).color(Color::Strong))
+}
+
+/// The buttons at the right of a header. `keep_visible` is for a window that holds
+/// the focus or has the menu of one of these buttons open.
+pub fn tool_window_actions(keep_visible: bool) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .ml_auto()
+        .gap(spec_rems(2.))
+        .when(!keep_visible, |this| {
+            this.visible_on_hover(TOOL_WINDOW_GROUP)
+        })
+}
+
+pub fn tool_window_options_button(id: impl Into<gpui::ElementId>) -> IconButton {
+    IconButton::new(id, IconName::EllipsisVertical).icon_size(IconSize::Medium)
+}
+
+pub fn tool_window_hide_button(id: impl Into<gpui::ElementId>) -> IconButton {
+    IconButton::new(id, IconName::ToolWindowHide).icon_size(IconSize::Medium)
+}
+
 /// The selected tab is only tinted blue while its tool window holds the focus.
 pub fn tool_window_tab(
     id: impl Into<gpui::ElementId>,
@@ -57,7 +87,7 @@ pub fn tool_window_tab(
     h_flex()
         .id(id)
         .flex_none()
-        .h(spec_rems(28.))
+        .h(spec_rems(22.))
         .px(spec_rems(10.))
         .gap(spec_rems(6.))
         .rounded(px(6.))
@@ -72,7 +102,7 @@ pub fn tool_window_tab(
                 this.hover(move |style| style.bg(hover))
             }
         })
-        .child(Label::new(label))
+        .child(Label::new(label).color(Color::Strong))
 }
 
 /// The 16px icons of the panels are replaced by their 20px drawings on the stripes.
@@ -1466,6 +1496,7 @@ impl Render for Dock {
 
             div()
                 .id("dock-panel")
+                .group(TOOL_WINDOW_GROUP)
                 .key_context(dispatch_context)
                 .track_focus(&self.focus_handle(cx))
                 .focus_follows_mouse(WorkspaceSettings::get_global(cx).focus_follows_mouse, cx)

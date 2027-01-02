@@ -468,7 +468,7 @@ impl CoveragePanel {
         h_flex()
             .flex_none()
             .w_full()
-            .h(px(28.))
+            .h(spec_rems(41.))
             .px_1()
             .gap_0p5()
             .border_b_1()
