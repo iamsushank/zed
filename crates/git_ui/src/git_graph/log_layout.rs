@@ -1217,7 +1217,7 @@ impl GitGraph {
             }
             if let Some(column) = slot {
                 let reset = graph.clone();
-                let hide = graph.clone();
+                let hide = graph;
                 menu = menu
                     .entry("Reset Width", None, move |_, cx| {
                         reset

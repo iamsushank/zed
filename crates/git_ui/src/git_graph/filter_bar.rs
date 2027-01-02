@@ -326,8 +326,7 @@ impl GitGraph {
                     .menu({
                         let graph = graph.clone();
                         move |window, cx| {
-                            let graph = graph.clone();
-                            Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                            Some(ContextMenu::build(window, cx, |menu, _, cx| {
                                 filter.menu(&graph, menu, cx)
                             }))
                         }
