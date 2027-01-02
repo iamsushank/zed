@@ -1095,3 +1095,11 @@ pub struct ConfirmEditReviewComment {
 pub struct CancelEditReviewComment {
     pub id: usize,
 }
+
+/// Opens the diff of a file at the line of one of its changes.
+#[derive(PartialEq, Clone, gpui::Action)]
+#[action(namespace = git, no_json)]
+pub struct ShowChangeDiff {
+    pub buffer_id: u64,
+    pub row: u32,
+}

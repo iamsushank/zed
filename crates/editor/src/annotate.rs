@@ -1,6 +1,7 @@
 //! IntelliJ-style "Annotate with Git Blame" gutter labels, options, and popup actions.
 
 use db::kvp::KeyValueStore;
+use git::blame::{BlameMovement, BlameOptions};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
@@ -145,17 +146,55 @@ impl AnnotateColors {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnnotateOptions {
     pub columns: AnnotateColumns,
     pub names: AnnotateNames,
     pub colors: AnnotateColors,
+    pub ignore_whitespace: bool,
+    pub movement: BlameMovement,
+}
+
+impl Default for AnnotateOptions {
+    fn default() -> Self {
+        let blame = BlameOptions::default();
+        Self {
+            columns: AnnotateColumns::default(),
+            names: AnnotateNames::default(),
+            colors: AnnotateColors::default(),
+            ignore_whitespace: blame.ignore_whitespace,
+            movement: blame.movement,
+        }
+    }
 }
 
 impl Global for AnnotateOptions {}
 
 impl AnnotateOptions {
+    /// The part of these options which `git blame` itself is run with.
+    pub fn blame(&self) -> BlameOptions {
+        BlameOptions {
+            ignore_whitespace: self.ignore_whitespace,
+            movement: self.movement,
+        }
+    }
+
+    /// Turning detection within the file off turns it off across files too.
+    pub fn toggle_movement_within_file(&mut self) {
+        self.movement = match self.movement {
+            BlameMovement::None => BlameMovement::WithinFile,
+            BlameMovement::WithinFile | BlameMovement::AcrossFiles => BlameMovement::None,
+        };
+    }
+
+    pub fn toggle_movement_across_files(&mut self) {
+        self.movement = match self.movement {
+            BlameMovement::AcrossFiles => BlameMovement::WithinFile,
+            BlameMovement::None | BlameMovement::WithinFile => BlameMovement::AcrossFiles,
+        };
+    }
+
     pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or_default()
     }
@@ -435,6 +474,25 @@ mod tests {
         };
         empty.sanitize();
         assert_eq!(empty, AnnotateColumns::default());
+    }
+
+    #[test]
+    fn options_saved_before_blame_options_existed_keep_the_defaults() {
+        let options: AnnotateOptions =
+            serde_json::from_str(r#"{"names":"fullName"}"#).expect("old options are readable");
+        assert_eq!(options.names, AnnotateNames::FullName);
+        assert_eq!(options.blame(), BlameOptions::default());
+    }
+
+    #[test]
+    fn movement_toggles_match_openidea() {
+        let mut options = AnnotateOptions::default();
+        options.toggle_movement_across_files();
+        assert_eq!(options.movement, BlameMovement::AcrossFiles);
+        options.toggle_movement_across_files();
+        assert_eq!(options.movement, BlameMovement::WithinFile);
+        options.toggle_movement_within_file();
+        assert_eq!(options.movement, BlameMovement::None);
     }
 
     #[test]

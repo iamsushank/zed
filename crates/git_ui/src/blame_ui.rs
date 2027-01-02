@@ -46,11 +46,26 @@ fn format_blame_text(blame_entry: &BlameEntry, style: settings::GitDateStyle, cx
         .inline_blame
         .show_commit_summary;
 
-    match blame_entry.summary.as_ref() {
-        Some(summary) if summary_enabled => {
-            format!("{author}, {timestamp} - {summary}")
-        }
-        _ => format!("{author}, {timestamp}"),
+    inline_blame_label(
+        blame_entry.sha.is_zero(),
+        author,
+        &timestamp,
+        blame_entry.summary.as_deref().filter(|_| summary_enabled),
+    )
+}
+
+fn inline_blame_label(
+    uncommitted: bool,
+    author: &str,
+    timestamp: &str,
+    summary: Option<&str>,
+) -> String {
+    if uncommitted {
+        return "You, now · Uncommitted changes".to_string();
+    }
+    match summary {
+        Some(summary) => format!("{author}, {timestamp} · {summary}"),
+        None => format!("{author}, {timestamp}"),
     }
 }
 
@@ -363,11 +378,9 @@ impl BlameRenderer for GitBlameRenderer {
                 .id("inline-blame")
                 .w_full()
                 .font(style.font())
-                .text_color(cx.theme().status().hint)
+                .text_color(cx.theme().colors().text_placeholder)
                 .line_height(style.line_height)
-                .child(Icon::new(IconName::FileGit).color(Color::Hint))
                 .child(text)
-                .gap_2()
                 .into_any(),
         )
     }
@@ -891,7 +904,6 @@ fn deploy_blame_entry_context_menu(
                     }
                 },
             )
-            .separator()
             .entry(annotate::AnnotatePopupAction::ShowDiff.label(), None, {
                 let sha = sha.clone();
                 let repository = repository.clone();
@@ -920,6 +932,7 @@ fn deploy_blame_entry_context_menu(
                     }
                 },
             )
+            .separator()
             .when_some(blame_previous_revision, |this, (revision, path)| {
                 let repository = repository.clone();
                 let workspace = workspace.clone();
@@ -976,6 +989,7 @@ fn deploy_blame_entry_context_menu(
                     );
                 }
                 let current_colors = options.colors;
+                let blame_options = options.blame();
                 let current_names = options.names;
                 submenu
                     .submenu("Colors", move |mut colors_menu, _, _| {
@@ -1018,6 +1032,43 @@ fn deploy_blame_entry_context_menu(
                         }
                         names_menu
                     })
+                    .separator()
+                    .toggleable_entry(
+                        "Ignore Whitespaces",
+                        blame_options.ignore_whitespace,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.ignore_whitespace = !options.ignore_whitespace;
+                                true
+                            });
+                        },
+                    )
+                    .toggleable_entry(
+                        "Detect Movements Within File",
+                        blame_options.movement != git::blame::BlameMovement::None,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.toggle_movement_within_file();
+                                true
+                            });
+                        },
+                    )
+                    .toggleable_entry(
+                        "Detect Movements Across Files",
+                        blame_options.movement == git::blame::BlameMovement::AcrossFiles,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.toggle_movement_across_files();
+                                true
+                            });
+                        },
+                    )
             })
     });
 
@@ -1072,7 +1123,8 @@ fn open_buffer_blame_at_revision(
 
                 let (content, blame) = repository
                     .update(cx, |repository, cx| {
-                        repository.blame_buffer_at_revision(path.clone(), revision, cx)
+                        let options = annotate::AnnotateOptions::ensure_loaded(cx).blame();
+                        repository.blame_buffer_at_revision(path.clone(), revision, options, cx)
                     })
                     .await?;
 
@@ -1172,4 +1224,25 @@ fn existing_blame_editor(
             let blob = (file.as_ref() as &dyn std::any::Any).downcast_ref::<GitBlob>()?;
             (blob.path == *path).then_some(editor)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inline_blame_label;
+
+    #[test]
+    fn inline_blame_reads_as_in_openidea() {
+        assert_eq!(
+            inline_blame_label(false, "Ada", "2 days ago", Some("Fix the bug")),
+            "Ada, 2 days ago · Fix the bug"
+        );
+        assert_eq!(
+            inline_blame_label(false, "Ada", "2 days ago", None),
+            "Ada, 2 days ago"
+        );
+        assert_eq!(
+            inline_blame_label(true, "Not Committed Yet", "now", Some("")),
+            "You, now · Uncommitted changes"
+        );
+    }
 }
