@@ -1029,6 +1029,7 @@ impl TitleBar {
                     })
                     .trigger_with_tooltip(
                         Button::new("worktree_picker_trigger", display_label)
+                            .color(Color::Strong)
                             .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                             .when(settings.main_toolbar, |button| {
                                 button.size(ButtonSize::Large)
@@ -1083,6 +1084,7 @@ impl TitleBar {
 
                 let trigger = if is_detached_head {
                     Button::new("project_branch_trigger", "Create Branch")
+                        .color(Color::Strong)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .when(settings.main_toolbar, |button| {
                             button.size(ButtonSize::Large)
@@ -1095,6 +1097,7 @@ impl TitleBar {
                         )
                 } else {
                     Button::new("project_branch_trigger", branch_name)
+                        .color(Color::Strong)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .when(settings.main_toolbar, |button| {
                             button.size(ButtonSize::Large)
