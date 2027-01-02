@@ -19271,7 +19271,9 @@ async fn test_blame_buffer_at_head(cx: &mut gpui::TestAppContext) {
             "source of the blame of {file_name}"
         );
         let blame = project
-            .update(cx, |project, cx| project.blame_buffer(&buffer, None, cx))
+            .update(cx, |project, cx| {
+                project.blame_buffer(&buffer, None, Default::default(), cx)
+            })
             .await
             .unwrap()
             .unwrap();
@@ -19510,7 +19512,9 @@ async fn test_blame_buffer_at_head_with_filter_or_ident(cx: &mut gpui::TestAppCo
             .unwrap();
         assert!(head_blame.is_none(), "source of the blame of {file_name}");
         let blame = project
-            .update(cx, |project, cx| project.blame_buffer(&buffer, None, cx))
+            .update(cx, |project, cx| {
+                project.blame_buffer(&buffer, None, Default::default(), cx)
+            })
             .await
             .unwrap()
             .unwrap();
@@ -19529,7 +19533,7 @@ async fn test_blame_buffer_at_head_with_filter_or_ident(cx: &mut gpui::TestAppCo
         .await
         .unwrap();
     let blame = project.update(cx, |project, cx| {
-        let blame = project.blame_buffer(&buffer, None, cx);
+        let blame = project.blame_buffer(&buffer, None, Default::default(), cx);
         buffer.update(cx, |buffer, cx| {
             buffer.edit([(Point::zero()..Point::zero(), "later\n")], None, cx);
         });
@@ -19544,7 +19548,9 @@ async fn test_blame_buffer_at_head_with_filter_or_ident(cx: &mut gpui::TestAppCo
         buffer.set_text("000\nalpha\nnycun\n123\n", cx);
     });
     let blame = project
-        .update(cx, |project, cx| project.blame_buffer(&buffer, None, cx))
+        .update(cx, |project, cx| {
+            project.blame_buffer(&buffer, None, Default::default(), cx)
+        })
         .await
         .unwrap()
         .unwrap();
@@ -19635,7 +19641,9 @@ async fn test_blame_buffer_falls_back_when_head_blame_fails(cx: &mut gpui::TestA
     assert!(head_blame.is_none());
 
     let blame = project
-        .update(cx, |project, cx| project.blame_buffer(&buffer, None, cx))
+        .update(cx, |project, cx| {
+            project.blame_buffer(&buffer, None, Default::default(), cx)
+        })
         .await
         .unwrap()
         .unwrap();

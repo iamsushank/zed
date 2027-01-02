@@ -5,12 +5,15 @@ use crate::{
     create_tag_at_commit,
     git_panel::GitPanel,
     shelf_ui::{confirm_button, dialog_frame, resolve_conflicts, text_field},
+    smart_checkout,
 };
 use anyhow::Result;
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use git::{
-    Oid, normalize_branch_name,
+    Oid,
+    local_changes::SwitchOperation,
+    normalize_branch_name,
     operation::{CommitOperation, OperationOutcome, Refusal},
     rebase::RebaseRange,
     repository::{Branch, CommitDetails, ResetMode},
@@ -336,11 +339,11 @@ impl BranchOperations {
         self.run(
             format!("checkout {short}"),
             async move |this, cx| {
-                this.repository
-                    .update(cx, |repository, _| {
-                        repository.checkout_revision(commit.to_string())
-                    })
-                    .await??;
+                let operation = SwitchOperation::Detached(commit.to_string());
+                if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx).await?
+                {
+                    return Ok(());
+                }
                 this.show_message(format!("Checked out {short}"), cx)
             },
             window,
@@ -352,9 +355,11 @@ impl BranchOperations {
         self.run(
             format!("checkout {name}"),
             async move |this, cx| {
-                this.repository
-                    .update(cx, |repository, _| repository.change_branch(name.clone()))
-                    .await??;
+                let operation = SwitchOperation::Branch(name.clone());
+                if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx).await?
+                {
+                    return Ok(());
+                }
                 this.show_message(format!("Checked out {name}"), cx)
             },
             window,
@@ -385,11 +390,11 @@ impl BranchOperations {
             format!("merge {}", target.name),
             async move |this, cx| {
                 let branch = this.current_branch(cx);
-                this.repository
-                    .update(cx, |repository, _| {
-                        repository.merge_branch(target.name.to_string())
-                    })
-                    .await??;
+                let operation = SwitchOperation::Merge(target.name.to_string());
+                if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx).await?
+                {
+                    return Ok(());
+                }
                 let branch = branch.as_ref().map_or("HEAD", |branch| branch.name());
                 this.show_message(format!("Merged {} into {branch}", target.name), cx)
             },
@@ -416,38 +421,22 @@ impl BranchOperations {
                     contained("HEAD".into(), cx).await??,
                     Refusal("The commit is not in the current branch".into())
                 );
-                let Some((remote, remote_branch, sets_upstream)) =
-                    this.push_target(&branch, cx).await?
-                else {
-                    return Ok(());
-                };
-                let target = format!("{remote}/{remote_branch}");
-                if !sets_upstream
-                    && let Some(upstream) = &branch.upstream
+                if let Some(upstream) = &branch.upstream
+                    && upstream.tracking != git::repository::UpstreamTracking::Gone
                     && contained(upstream.ref_name.to_string(), cx).await??
                 {
+                    let target = upstream.ref_name.trim_start_matches("refs/remotes/");
                     return this.show_message(format!("{target} already contains {short}"), cx);
                 }
-                let details = this.commit_details(commit, cx).await?;
-                let question = format!(
-                    "Push all commits up to {short} “{}” to {target}?",
-                    subject(&details)
-                );
-                if !this
-                    .confirm("Push All up to Here", &question, "Push", cx)
-                    .await?
-                {
-                    return Ok(());
-                }
-                this.push(
-                    commit.to_string().into(),
-                    format!("refs/heads/{remote_branch}"),
-                    remote,
-                    None,
-                    cx,
-                )
-                .await?;
-                this.show_message(format!("Pushed {short} to {target}"), cx)
+                let repository = this.repository.clone();
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    let target = crate::push_dialog::PushTarget {
+                        repository: Some(repository),
+                        revision: Some(commit.to_string()),
+                        ..Default::default()
+                    };
+                    crate::push_dialog::open(workspace, target, window, cx);
+                })
             },
             window,
             cx,
@@ -490,15 +479,23 @@ impl BranchOperations {
             format!("branch {name}"),
             async move |this, cx| {
                 let commit = commit.to_string();
-                this.repository
-                    .update(cx, |repository, _| {
-                        if checks_out {
-                            repository.create_branch(name.clone(), Some(commit))
-                        } else {
+                if checks_out {
+                    let operation = SwitchOperation::NewBranch {
+                        name: name.clone(),
+                        base: commit,
+                    };
+                    if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx)
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                } else {
+                    this.repository
+                        .update(cx, |repository, _| {
                             repository.create_ref(format!("refs/heads/{name}"), commit)
-                        }
-                    })
-                    .await??;
+                        })
+                        .await??;
+                }
                 let message = if checks_out {
                     format!("Created and checked out {name}")
                 } else {

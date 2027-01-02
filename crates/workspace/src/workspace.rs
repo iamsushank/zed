@@ -58,12 +58,12 @@ use futures::{
 };
 use gpui::{
     Action, AnyEntity, AnyView, AnyWeakView, App, AppContext, AsyncApp, AsyncWindowContext, Axis,
-    Bounds, ClipboardItem, Context, Corners, CursorStyle, Decorations, DragMoveEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext,
-    Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel, Render, ResizeEdge,
-    Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity,
-    WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
-    transparent_black,
+    BorderStyle, Bounds, Canvas, ClipboardItem, ContentMask, Context, Corners, CursorStyle,
+    Decorations, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global,
+    HitboxBehavior, Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions,
+    Point, PromptLevel, Render, ResizeEdge, Size, Stateful, Subscription,
+    SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, actions, canvas, point, quad, relative, size, transparent_black,
 };
 pub use history_manager::*;
 use invalid_item_view::InvalidItemView;
@@ -147,7 +147,7 @@ pub use toolbar::{
     PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
 };
 pub use ui;
-use ui::{Tooltip, Window, prelude::*};
+use ui::{Window, prelude::*};
 use url::Url;
 use util::{
     ResultExt, TryFutureExt,
@@ -1666,6 +1666,46 @@ struct DispatchingKeystrokes {
 /// that can be used to register a global action to be triggered from any place in the window.
 const STRIPE_WIDTH: gpui::Rems = spec_rems(40.);
 
+/// Rounds the corners of an island over its content: GPUI clips children to rectangles
+/// only, so a panel or pane painting a background would square them off.
+fn island_corners(glow: welcome::ProjectGlow, cx: &App) -> Canvas<()> {
+    let frame = cx.theme().colors().background;
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let radius = dock::ISLAND_RADIUS;
+            if bounds.size.width < radius * 2. || bounds.size.height < radius * 2. {
+                return;
+            }
+            let corner_size = size(radius, radius);
+            let far = point(bounds.right() - radius, bounds.bottom() - radius);
+            for corner in [
+                bounds.origin,
+                point(far.x, bounds.origin.y),
+                point(bounds.origin.x, far.y),
+                far,
+            ] {
+                let frame = glow.frame_color(frame, corner + point(radius / 2., radius / 2.));
+                let mask = ContentMask {
+                    bounds: Bounds::new(corner, corner_size),
+                };
+                // A border as wide as the radius around the island, rounded twice as
+                // far, leaves the island's own rounded rectangle free inside.
+                window.with_content_mask(Some(mask), |window| {
+                    window.paint_quad(quad(
+                        bounds.dilate(radius),
+                        radius * 2.,
+                        gpui::transparent_black(),
+                        radius,
+                        frame,
+                        BorderStyle::Solid,
+                    ));
+                });
+            }
+        },
+    )
+}
+
 struct StripeButtons {
     left: Entity<PanelButtons>,
     bottom: Entity<PanelButtons>,
@@ -1674,6 +1714,7 @@ struct StripeButtons {
 
 pub struct Workspace {
     weak_self: WeakEntity<Self>,
+    project_glow: welcome::ProjectGlow,
     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
     zoomed: Option<AnyWeakView>,
     previous_dock_drag_coordinates: Option<Point<Pixels>>,
@@ -2046,6 +2087,9 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
+        for dock in [&left_dock, &bottom_dock, &right_dock] {
+            cx.observe(dock, Self::remember_stripe_button).detach();
+        }
         let left_dock_buttons = cx.new(|cx| PanelButtons::new(left_dock.clone(), cx));
         let bottom_dock_buttons = cx.new(|cx| PanelButtons::new(bottom_dock.clone(), cx));
         let right_dock_buttons = cx.new(|cx| PanelButtons::new(right_dock.clone(), cx));
@@ -2155,6 +2199,7 @@ impl Workspace {
 
         Workspace {
             weak_self: weak_handle.clone(),
+            project_glow: Default::default(),
             zoomed: None,
             zoomed_position: None,
             maximized_pane: None,
@@ -2735,6 +2780,101 @@ impl Workspace {
         .detach_and_log_err(cx);
     }
 
+    fn stripe_button_storage_key(&self, panel_key: &str) -> Option<String> {
+        let workspace_id = self
+            .database_id()
+            .map(|id| i64::from(id).to_string())
+            .or(self.session_id())?;
+        Some(format!("{workspace_id}:{panel_key}"))
+    }
+
+    fn persisted_stripe_button(&self, panel_key: &str, cx: &App) -> Option<bool> {
+        let key = self.stripe_button_storage_key(panel_key)?;
+        let stored = db::kvp::KeyValueStore::global(cx)
+            .scoped(dock::STRIPE_BUTTON_KEY)
+            .read(&key)
+            .log_err()
+            .flatten()?;
+        serde_json::from_str(&stored).log_err()
+    }
+
+    fn persist_stripe_button(&self, panel_key: &str, shown: bool, cx: &mut App) {
+        let Some(key) = self.stripe_button_storage_key(panel_key) else {
+            return;
+        };
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move {
+            let scope = kvp.scoped(dock::STRIPE_BUTTON_KEY);
+            scope.write(key, serde_json::to_string(&shown)?).await
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Opening a tool window adds its button to the stripe.
+    fn remember_stripe_button(&mut self, dock: Entity<Dock>, cx: &mut Context<Self>) {
+        let changed = dock.update(cx, |dock, cx| {
+            let name = dock.visible_panel()?.persistent_name();
+            dock.set_stripe_button(name, true, cx)
+        });
+        if let Some(panel_key) = changed {
+            self.persist_stripe_button(panel_key, true, cx);
+        }
+    }
+
+    pub(crate) fn hide_stripe_button(
+        &mut self,
+        panel_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut had_focus = false;
+        for dock in self.all_docks().map(Clone::clone) {
+            let changed = dock.update(cx, |dock, cx| {
+                if let Some(panel) = dock
+                    .visible_panel()
+                    .filter(|panel| panel.persistent_name() == panel_name)
+                {
+                    had_focus |= panel.panel_focus_handle(cx).contains_focused(window, cx);
+                    dock.set_open(false, window, cx);
+                }
+                dock.set_stripe_button(panel_name, false, cx)
+            });
+            if let Some(panel_key) = changed {
+                self.persist_stripe_button(panel_key, false, cx);
+            }
+        }
+        if had_focus {
+            self.focus_center_pane(window, cx);
+        }
+        self.serialize_workspace(window, cx);
+    }
+
+    /// Opens and focuses the tool window with this persistent name.
+    pub(crate) fn show_panel(
+        &mut self,
+        panel_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for dock in self.all_docks().map(Clone::clone) {
+            let Some(index) = dock
+                .read(cx)
+                .panel_index_for_persistent_name(panel_name, cx)
+            else {
+                continue;
+            };
+            self.dismiss_zoomed_items_to_reveal(Some(dock.read(cx).position()), window, cx);
+            dock.update(cx, |dock, cx| {
+                dock.activate_panel(index, window, cx);
+                dock.set_open(true, window, cx);
+                if let Some(panel) = dock.active_panel() {
+                    panel.activation_focus_handle(cx).focus(window, cx);
+                }
+            });
+            self.serialize_workspace(window, cx);
+        }
+    }
+
     pub fn set_panel_size_state<T: Panel>(
         &mut self,
         size_state: dock::PanelSizeState,
@@ -2910,10 +3050,15 @@ impl Workspace {
                     })
                 });
 
+        let stripe_button = self.persisted_stripe_button(T::panel_key(), cx);
+
         dock.update(cx, |dock, cx| {
             let index = dock.add_panel(panel.clone(), self.weak_self.clone(), window, cx);
             if let Some(size_state) = persisted_size_state {
                 dock.set_panel_size_state(&panel, size_state, cx);
+            }
+            if let Some(shown) = stripe_button {
+                dock.restore_stripe_button(T::panel_key(), shown);
             }
             index
         });
@@ -2932,6 +3077,10 @@ impl Workspace {
         }
     }
 
+    pub fn project_glow(&self) -> welcome::ProjectGlow {
+        self.project_glow.clone()
+    }
+
     pub fn status_bar(&self) -> &Entity<StatusBar> {
         &self.status_bar
     }
@@ -2942,6 +3091,37 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show && !self.shows_welcome_window(cx)
+    }
+
+    /// The radii of the frame at the corners of the window. They differ from zero only where the
+    /// application draws the window's decorations itself.
+    fn frame_corners(&self, window: &Window, cx: &App) -> Corners<Pixels> {
+        let Decorations::Client { tiling } = window.window_decorations() else {
+            return Corners::default();
+        };
+        let sidebar = self
+            .multi_workspace
+            .as_ref()
+            .and_then(|multi_workspace| multi_workspace.upgrade())
+            .map(|multi_workspace| multi_workspace.read(cx).sidebar_render_state(cx))
+            .unwrap_or_default();
+        let at_left = !tiling.left && !(sidebar.open && sidebar.side == SidebarSide::Left);
+        let at_right = !tiling.right && !(sidebar.open && sidebar.side == SidebarSide::Right);
+        let at_top = !tiling.top && self.titlebar_item.is_some();
+        let at_bottom = !tiling.bottom && self.status_bar_visible(cx);
+        let radius = |rounded| {
+            if rounded {
+                theme::CLIENT_SIDE_DECORATION_ROUNDING
+            } else {
+                Pixels::ZERO
+            }
+        };
+        Corners {
+            top_left: radius(at_top && at_left),
+            top_right: radius(at_top && at_right),
+            bottom_right: radius(at_bottom && at_right),
+            bottom_left: radius(at_bottom && at_left),
+        }
     }
 
     /// True when this window is the standalone Welcome screen: no project is
@@ -8470,10 +8650,19 @@ impl Workspace {
                 container = container.h(size);
             }
             if WorkspaceSettings::get_global(cx).islands_layout {
+                let corners = island_corners(self.project_glow.clone(), cx)
+                    .absolute()
+                    .inset_0();
                 container = match position {
-                    DockPosition::Left => container.pr(dock::ISLAND_GAP),
-                    DockPosition::Right => container.pl(dock::ISLAND_GAP),
-                    DockPosition::Bottom => container.pt(dock::ISLAND_GAP),
+                    DockPosition::Left => container
+                        .pr(dock::ISLAND_GAP)
+                        .child(corners.right(dock::ISLAND_GAP)),
+                    DockPosition::Right => container
+                        .pl(dock::ISLAND_GAP)
+                        .child(corners.left(dock::ISLAND_GAP)),
+                    DockPosition::Bottom => container
+                        .pt(dock::ISLAND_GAP)
+                        .child(corners.top(dock::ISLAND_GAP)),
                 };
             }
         }
@@ -8481,21 +8670,27 @@ impl Workspace {
         Some(container)
     }
 
-    fn render_problems_stripe_button(cx: &App) -> impl IntoElement {
-        let deploy_action = cx.build_action("diagnostics::Deploy", None).log_err();
-        dock::stripe_button(
-            "problems-stripe-button",
-            IconName::Warning,
-            "Problems",
-            false,
-            cx,
-        )
-        .tooltip(Tooltip::text("Problems"))
-        .on_click(move |_, window, cx| {
-            if let Some(action) = deploy_action.as_ref() {
-                window.dispatch_action(action.boxed_clone(), cx);
-            }
-        })
+    /// The layout of the settings, except that full-width bottom windows stop short of an open
+    /// side panel that keeps its full height.
+    fn bottom_dock_layout(&self, cx: &App) -> BottomDockLayout {
+        let layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        if layout != BottomDockLayout::Full {
+            return layout;
+        }
+        let keeps_full_height = |dock: &Entity<Dock>| {
+            dock.read(cx)
+                .visible_panel()
+                .is_some_and(|panel| panel.keeps_full_height(cx))
+        };
+        match (
+            keeps_full_height(&self.left_dock),
+            keeps_full_height(&self.right_dock),
+        ) {
+            (false, false) => BottomDockLayout::Full,
+            (false, true) => BottomDockLayout::LeftAligned,
+            (true, false) => BottomDockLayout::RightAligned,
+            (true, true) => BottomDockLayout::Contained,
+        }
     }
 
     fn render_stripe(&self, position: DockPosition, cx: &App) -> impl IntoElement {
@@ -8516,7 +8711,7 @@ impl Workspace {
             .py(spec_rems(6.))
             .gap(spec_rems(10.))
             .items_center()
-            .bg(colors.background)
+            .when(!islands, |this| this.bg(colors.background))
             .border_color(colors.border);
         let stripe = if islands {
             stripe
@@ -8529,9 +8724,16 @@ impl Workspace {
             DockPosition::Right => stripe.child(self.stripe_buttons.right.clone()),
             _ => stripe
                 .child(self.stripe_buttons.left.clone())
+                .child(dock::more_tool_windows(
+                    self.weak_self.clone(),
+                    [
+                        self.left_dock.clone(),
+                        self.bottom_dock.clone(),
+                        self.right_dock.clone(),
+                    ],
+                ))
                 .child(div().flex_1())
-                .child(self.stripe_buttons.bottom.clone())
-                .child(Self::render_problems_stripe_button(cx)),
+                .child(self.stripe_buttons.bottom.clone()),
         }
     }
 
@@ -8711,6 +8913,13 @@ impl Workspace {
                 window,
                 cx,
             ))
+            .when(islands, |this| {
+                this.relative().child(
+                    island_corners(self.project_glow.clone(), cx)
+                        .absolute()
+                        .inset_0(),
+                )
+            })
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -9585,9 +9794,10 @@ impl Render for Workspace {
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let welcome_window = self.shows_welcome_window(cx);
-        let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        let bottom_dock_layout = self.bottom_dock_layout(cx);
         let islands = WorkspaceSettings::get_global(cx).islands_layout && !welcome_window;
         let stripes = WorkspaceSettings::get_global(cx).tool_window_stripes && !welcome_window;
+        let frame_corners = self.frame_corners(window, cx);
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -9608,6 +9818,19 @@ impl Render for Workspace {
             .items_start()
             .text_color(colors.text)
             .overflow_hidden()
+            // The frame is one surface: the glow of the project lies behind the title bar,
+            // the stripes, the status bar and the gaps between the islands.
+            .when(islands, |this| {
+                let glow = self.project_glow.clone();
+                with_corner_radii(this.bg(colors.background), frame_corners).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, cx| glow.paint(bounds, frame_corners, window, cx),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             // Expose the title bar as an ARIA toolbar so region navigation
             // (FocusNextPart) can reach the top bar's controls and assistive
             // technology announces it as a toolbar. The contained controls form
@@ -9668,7 +9891,7 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("workspace")
-                                    .bg(colors.background)
+                                    .when(!islands, |this| this.bg(colors.background))
                                     .relative()
                                     .flex_1()
                                     .h_full()
@@ -9676,7 +9899,8 @@ impl Render for Workspace {
                                     .flex()
                                     .flex_col()
                                     .overflow_hidden()
-                                    .when(islands, |this| this.p(dock::ISLAND_EDGE))
+                                    .when(islands, |this| this.py(dock::ISLAND_EDGE))
+                                    .when(islands && !stripes, |this| this.px(dock::ISLAND_EDGE))
                                     .when(!islands && !welcome_window, |this| {
                                         this.border_t_1().border_b_1()
                                     })
@@ -21036,6 +21260,185 @@ mod tests {
             assert!(!first_panel.read(cx).zoomed);
             assert!(second_panel.read(cx).zoomed);
         });
+    }
+
+    struct OnUseTestPanel {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<PanelEvent> for OnUseTestPanel {}
+
+    impl Focusable for OnUseTestPanel {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for OnUseTestPanel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.focus_handle)
+        }
+    }
+
+    impl Panel for OnUseTestPanel {
+        fn persistent_name() -> &'static str {
+            "DebugPanel"
+        }
+
+        fn panel_key() -> &'static str {
+            "DebugPanel"
+        }
+
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Bottom
+        }
+
+        fn position_is_valid(&self, position: DockPosition) -> bool {
+            position == DockPosition::Bottom
+        }
+
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(200.)
+        }
+
+        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+            Some(ui::IconName::Debug)
+        }
+
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            Some("Debug Panel")
+        }
+
+        fn toggle_action(&self) -> Box<dyn Action> {
+            ToggleSecondTestPanel.boxed_clone()
+        }
+
+        fn activation_priority(&self) -> u32 {
+            7
+        }
+    }
+
+    #[gpui::test]
+    async fn test_stripe_buttons_appear_on_use_and_can_be_hidden(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let project = project_with_worktree(cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let unlisted = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace
+                    .all_docks()
+                    .iter()
+                    .flat_map(|dock| dock.read(cx).panels_without_stripe_button(window, cx))
+                    .map(|panel| panel.title.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_random_database_id();
+            let panel = cx.new(|cx| OnUseTestPanel {
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-Debug").is_none());
+        assert_eq!(unlisted(&workspace, cx), ["Debug"]);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_panel("DebugPanel", window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-Debug").is_some());
+        assert_eq!(unlisted(&workspace, cx), Vec::<String>::new());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_panel::<OnUseTestPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("ICON-Debug").is_some(),
+            "a window that was opened once keeps its button"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.persisted_stripe_button("DebugPanel", cx),
+                Some(true)
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_panel("DebugPanel", window, cx);
+            workspace.hide_stripe_button("DebugPanel", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(unlisted(&workspace, cx), ["Debug"]);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.bottom_dock().read(cx).is_open());
+            assert_eq!(
+                workspace.persisted_stripe_button("DebugPanel", cx),
+                Some(false)
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_bottom_windows_stop_at_a_side_panel_that_keeps_its_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.bottom_dock_layout = Some(BottomDockLayout::Full);
+                });
+            });
+        });
+        let project = project_with_worktree(cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        let side_panel = workspace.update_in(cx, |workspace, window, cx| {
+            let bottom_panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
+            workspace.add_panel(bottom_panel, window, cx);
+            let side_panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 101, cx));
+            workspace.add_panel(side_panel.clone(), window, cx);
+            for dock in [
+                workspace.bottom_dock().clone(),
+                workspace.right_dock().clone(),
+            ] {
+                dock.update(cx, |dock, cx| {
+                    dock.activate_panel(0, window, cx);
+                    dock.set_open(true, window, cx);
+                });
+            }
+            side_panel
+        });
+
+        for keeps_full_height in [false, true] {
+            side_panel.update(cx, |panel, cx| {
+                panel.keeps_full_height = keeps_full_height;
+                cx.notify();
+            });
+            workspace.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let bottom = cx.debug_bounds("bottom-dock").expect("bottom dock");
+            let side = cx.debug_bounds("right-dock").expect("right dock");
+            if keeps_full_height {
+                assert_eq!(bottom.right(), side.left());
+                assert_eq!(side.bottom(), bottom.bottom());
+            } else {
+                assert_eq!(bottom.right(), side.right());
+                assert_eq!(side.bottom(), bottom.top());
+            }
+        }
     }
 
     #[gpui::test]

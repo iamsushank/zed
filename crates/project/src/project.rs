@@ -5762,10 +5762,11 @@ impl Project {
         &self,
         buffer: &Entity<Buffer>,
         version: Option<clock::Global>,
+        options: git::blame::BlameOptions,
         cx: &mut App,
     ) -> Task<Result<Option<Blame>>> {
         self.git_store.update(cx, |git_store, cx| {
-            git_store.blame_buffer(buffer, version, cx)
+            git_store.blame_buffer(buffer, version, options, cx)
         })
     }
 

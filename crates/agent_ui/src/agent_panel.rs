@@ -5029,6 +5029,10 @@ impl EventEmitter<PanelEvent> for AgentPanel {}
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
 
 impl Panel for AgentPanel {
+    fn keeps_full_height(&self) -> bool {
+        true
+    }
+
     fn persistent_name() -> &'static str {
         "AgentPanel"
     }
@@ -5117,7 +5121,7 @@ impl Panel for AgentPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Agent Panel")
+        Some("Agents")
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {

@@ -45,12 +45,14 @@ pub mod branch_picker;
 #[cfg(all(test, unix))]
 mod branch_tests;
 mod branch_tree;
+mod choice_field;
 mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod compare;
 mod conflict_view;
+mod dialog_options;
 mod diff_multibuffer;
 pub mod git_graph;
 pub mod git_panel;
@@ -59,11 +61,21 @@ pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod git_tool_window;
+mod integration;
+#[cfg(all(test, unix))]
+mod local_changes_tests;
+mod merge_dialog;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+mod pull_dialog;
+mod push_dialog;
+#[cfg(test)]
+mod push_tests;
 mod rebase_dialog;
+mod rebase_onto_dialog;
 pub(crate) mod remote_output;
+mod remotes_dialog;
 pub mod repository_selector;
 mod revision_browser;
 mod rollback_dialog;
@@ -72,10 +84,14 @@ mod shelf_tab;
 mod shelf_tests;
 mod shelf_tree;
 mod shelf_ui;
+pub(crate) mod smart_checkout;
 pub mod solo_diff_view;
 pub mod staged_diff;
+pub(crate) mod stash_dialog;
 pub mod stash_picker;
 pub mod unstaged_diff;
+mod update_dialog;
+mod worktree_dialog;
 mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;
@@ -209,36 +225,32 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Push, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, false, window, cx);
-                });
+                push_dialog::open(workspace, Default::default(), window, cx);
             });
             workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, true, window, cx);
-                });
+                push_dialog::open(workspace, Default::default(), window, cx);
             });
             workspace.register_action(|workspace, _: &git::ForcePush, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
+                let target = push_dialog::PushTarget {
+                    force: true,
+                    ..Default::default()
                 };
-                panel.update(cx, |panel, cx| {
-                    panel.push(true, false, window, cx);
-                });
+                push_dialog::open(workspace, target, window, cx);
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
-                });
+                update_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::PullFrom, window, cx| {
+                pull_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::Merge, window, cx| {
+                merge_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::Rebase, window, cx| {
+                rebase_onto_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::ManageRemotes, window, cx| {
+                remotes_dialog::show(workspace, window, cx);
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
@@ -333,6 +345,11 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &git::OpenModifiedFiles, window, cx| {
             open_modified_files(workspace, window, cx);
         });
+        workspace.register_action(
+            |workspace, action: &editor::actions::ShowChangeDiff, window, cx| {
+                show_change_diff(workspace, action, window, cx);
+            },
+        );
         workspace.register_action_renderer(|div, workspace, _window, cx| {
             div.when_some(
                 file_diff_entry(workspace, cx),
@@ -364,6 +381,45 @@ pub fn init(cx: &mut App) {
         workspace.register_action(compare::compare_with_clipboard);
     })
     .detach();
+}
+
+fn show_change_diff(
+    workspace: &mut Workspace,
+    action: &editor::actions::ShowChangeDiff,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().read(cx);
+    let Some((repository, repo_path)) =
+        language::BufferId::new(action.buffer_id)
+            .ok()
+            .and_then(|buffer_id| {
+                project
+                    .git_store()
+                    .read(cx)
+                    .repository_and_path_for_buffer_id(buffer_id, cx)
+            })
+    else {
+        return;
+    };
+    let row = action.row;
+    let workspace = workspace.weak_handle();
+    window.defer(cx, move |window, cx| {
+        let view = SoloDiffView::open_or_focus_path(
+            repo_path,
+            repository,
+            DiffBase::Head,
+            workspace.clone(),
+            window,
+            cx,
+        );
+        window
+            .spawn(cx, async move |cx| {
+                let view = view.await?;
+                view.update_in(cx, |view, window, cx| view.go_to_row(row, window, cx))
+            })
+            .detach_and_notify_err(workspace, window, cx);
+    });
 }
 
 fn open_file_diff(
@@ -1753,6 +1809,8 @@ mod history_action_tests;
 
 #[cfg(test)]
 mod operation_tests;
+#[cfg(test)]
+mod pull_tests;
 
 #[cfg(test)]
 mod worktrees_tab_tests;

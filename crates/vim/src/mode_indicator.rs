@@ -58,6 +58,11 @@ impl ModeIndicator {
             .map(|keystrokes| text_for_keystrokes(keystrokes, cx));
     }
 
+    /// Whether there is an editor whose mode this shows.
+    pub fn is_active(&self) -> bool {
+        self.vim().is_some()
+    }
+
     fn vim(&self) -> Option<Entity<Vim>> {
         self.vim.as_ref().and_then(|vim| vim.upgrade())
     }

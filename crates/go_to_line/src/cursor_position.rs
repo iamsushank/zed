@@ -224,7 +224,7 @@ impl Render for CursorPosition {
 
             el.child(
                 Button::new("go-to-line-column", text)
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .tab_index(0isize)
                     .aria_label(format!(
                         "Line {}, column {}",

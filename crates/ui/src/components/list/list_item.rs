@@ -59,6 +59,7 @@ pub struct ListItem {
     focused: Option<bool>,
     dock: Option<DockSide>,
     height: Option<DefiniteLength>,
+    tree_row: bool,
     aria_role: Option<Role>,
     aria_label: Option<SharedString>,
     aria_keyshortcuts: Option<SharedString>,
@@ -96,6 +97,7 @@ impl ListItem {
             focused: None,
             dock: None,
             height: None,
+            tree_row: false,
             aria_role: None,
             aria_label: None,
             aria_keyshortcuts: None,
@@ -277,6 +279,13 @@ impl ListItem {
         self
     }
 
+    /// A row of a tool window tree: the tree holds the side insets and draws the
+    /// selection, and the arrow, the icon and the name are 4px apart.
+    pub fn tree_row(mut self) -> Self {
+        self.tree_row = true;
+        self
+    }
+
     pub fn height(mut self, height: impl Into<DefiniteLength>) -> Self {
         self.height = Some(height.into());
         self
@@ -381,7 +390,9 @@ impl RenderOnce for ListItem {
                     .relative()
                     .gap_1()
                     .map(|this| {
-                        if self.menu_row {
+                        if self.tree_row {
+                            this.pr(spec_rems(2.))
+                        } else if self.menu_row {
                             this.pl(spec_rems(6.)).pr(spec_rems(8.))
                         } else {
                             this.px(spec_rems(8.))
@@ -392,6 +403,7 @@ impl RenderOnce for ListItem {
                     })
                     .map(|this| match self.spacing {
                         ListItemSpacing::Dense => this,
+                        ListItemSpacing::ExtraDense if self.tree_row => this,
                         ListItemSpacing::ExtraDense => this.py_neg_px(),
                         ListItemSpacing::Sparse => this.py_1(),
                     })
@@ -452,7 +464,11 @@ impl RenderOnce for ListItem {
                             .flex_grow_1()
                             .flex_shrink_0()
                             .flex_basis(relative(0.25))
-                            .gap(DynamicSpacing::Base06.rems(cx))
+                            .gap(if self.tree_row {
+                                spec_rems(4.)
+                            } else {
+                                DynamicSpacing::Base06.rems(cx)
+                            })
                             .map(|list_content| {
                                 if self.overflow_x {
                                     list_content

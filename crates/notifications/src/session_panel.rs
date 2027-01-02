@@ -5,7 +5,7 @@ use gpui::{
 use ui::{Button, ButtonCommon, IconButton, Label, LabelCommon, prelude::*};
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_title},
     session_notifications::{SessionNotificationEvent, SessionNotificationLog},
 };
 
@@ -75,16 +75,12 @@ impl Render for NotificationsPanel {
             .bg(cx.theme().colors().panel_background)
             .child(
                 h_flex()
-                    .h_8()
-                    .px_2()
+                    .h(spec_rems(41.))
+                    .px(spec_rems(8.))
                     .justify_between()
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        Label::new("Timeline")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
+                    .child(tool_window_title("Timeline"))
                     .child(
                         Button::new("clear-all-notifications", "Clear All")
                             .style(ButtonStyle::Subtle)
@@ -101,13 +97,7 @@ impl Render for NotificationsPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .when(entries.is_empty(), |this| {
-                        this.child(
-                            div().px_3().py_2().child(
-                                Label::new("No notifications")
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            ),
-                        )
+                        this.child(tool_window_empty_state("No notifications"))
                     })
                     .children(entries.into_iter().map(|entry| {
                         let id = entry.id;

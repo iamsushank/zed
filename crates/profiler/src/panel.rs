@@ -22,7 +22,10 @@ use ui::{
 use util::ResultExt as _;
 use workspace::{
     OpenOptions, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_empty_link, tool_window_empty_links,
+        tool_window_empty_state, tool_window_empty_text,
+    },
 };
 
 /// Snapshots kept to choose from.
@@ -400,7 +403,7 @@ impl ProfilerPanel {
         h_flex()
             .flex_none()
             .w_full()
-            .h(px(28.))
+            .h(spec_rems(41.))
             .px_1()
             .gap_0p5()
             .border_b_1()
@@ -921,29 +924,22 @@ impl ProfilerPanel {
             }))
     }
 
-    fn render_empty(&self) -> impl IntoElement {
-        v_flex()
-            .p_3()
-            .gap_2()
-            .child(Label::new("No profiler snapshots").size(LabelSize::Small))
+    fn render_empty(&self, cx: &App) -> impl IntoElement + use<> {
+        tool_window_empty_state("No profiler snapshots")
+            .child(tool_window_empty_text(
+                "Choose Profile in the gutter or in the More Actions menu of the toolbar to \
+                 see where a run spends its time.",
+            ))
             .child(
-                Label::new(
-                    "Choose Profile in the gutter or in the More Actions menu of the toolbar to \
-                     see where a run spends its time.",
-                )
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
-            .child(
-                div()
-                    .id("open-profile-link")
-                    .cursor_pointer()
-                    .child(
-                        Label::new("Open a profile…")
-                            .size(LabelSize::Small)
-                            .color(Color::Accent),
+                tool_window_empty_links().child(
+                    tool_window_empty_link(
+                        "open-profile-link",
+                        "Open a profile…",
+                        Some(&OpenSnapshot),
+                        cx,
                     )
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSnapshot), cx)),
+                ),
             )
     }
 }
@@ -966,7 +962,7 @@ impl Focusable for ProfilerPanel {
 impl Render for ProfilerPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.snapshot() {
-            None => self.render_empty().into_any_element(),
+            None => self.render_empty(cx).into_any_element(),
             Some(snapshot) => v_flex()
                 .flex_1()
                 .min_h_0()

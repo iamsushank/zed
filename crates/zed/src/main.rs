@@ -196,6 +196,38 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
         .detach();
     }
 }
+/// By default macOS makes the strokes of text thicker. The design is made for text without that,
+/// the way browsers draw it. What the user chose for the system or for this app stays.
+///
+/// Has to run before the first text is drawn, because GPUI reads the value only once.
+#[cfg(target_os = "macos")]
+fn turn_off_font_smoothing_by_default() {
+    use core_foundation::{
+        base::{CFType, TCFType},
+        number::CFNumber,
+        string::CFString,
+    };
+    use core_foundation_sys::preferences::{
+        CFPreferencesCopyAppValue, CFPreferencesSetAppValue, kCFPreferencesCurrentApplication,
+    };
+
+    let key = CFString::new("AppleFontSmoothing");
+    let chosen = unsafe {
+        CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesCurrentApplication)
+    };
+    if chosen.is_null() {
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                CFNumber::from(0).as_CFTypeRef(),
+                kCFPreferencesCurrentApplication,
+            );
+        }
+    } else {
+        drop(unsafe { CFType::wrap_under_create_rule(chosen) });
+    }
+}
+
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn main() {
@@ -340,6 +372,9 @@ fn main() {
 
     #[cfg(windows)]
     check_for_conpty_dll();
+
+    #[cfg(target_os = "macos")]
+    turn_off_font_smoothing_by_default();
 
     let app = build_application()
         .with_assets(Assets)
@@ -662,15 +697,7 @@ fn main() {
         local_history_ui::init(cx);
         shelf::init(paths::data_dir().join("shelf"), cx);
         run_configurations::init(cx);
-        project_panel::init(cx);
-        outline_panel::init(cx);
-        todo_panel::init(cx);
-        services_panel::init(cx);
-        http_requests_ui::init(&app_state.languages, cx);
-        coverage::init(cx);
-        database_ui::init(cx);
-        profiler::init(cx);
-        test_runner::init(cx);
+        zed::init_tool_windows(&app_state.languages, cx);
         tasks_ui::init(cx);
         snippets_ui::init(cx);
         search::init(cx);

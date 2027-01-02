@@ -54,7 +54,7 @@ impl Render for ActiveBufferLanguage {
 
             el.child(
                 Button::new("change-language", active_language_text.clone())
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .tab_index(0isize)
                     .aria_label(format!("Language: {active_language_text}"))
                     .on_click(cx.listener(|this, _, window, cx| {

@@ -2,7 +2,10 @@ pub mod blame;
 pub mod commit;
 pub mod console;
 mod hosting_provider;
+pub mod integrate;
+pub mod local_changes;
 pub mod operation;
+pub mod push;
 pub mod rebase;
 mod remote;
 pub mod repository;
@@ -110,6 +113,14 @@ actions!(
         Pull,
         /// Pulls changes from the remote repository with rebase.
         PullRebase,
+        /// Pulls a chosen branch of a remote into the current branch.
+        PullFrom,
+        /// Merges a chosen branch into the current branch.
+        Merge,
+        /// Rebases the current branch onto a chosen one.
+        Rebase,
+        /// Adds, changes and removes the remotes of the repository.
+        ManageRemotes,
         /// Fetches changes from the remote repository.
         Fetch,
         /// Fetches changes from a specific remote.

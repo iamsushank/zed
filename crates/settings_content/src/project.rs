@@ -914,6 +914,29 @@ pub enum GitDateStyle {
     Absolute,
 }
 
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GitUpdateMethod {
+    /// Merge the incoming changes into the current branch.
+    #[default]
+    Merge,
+    /// Rebase the current branch on top of the incoming changes.
+    Rebase,
+}
+
 #[with_fallible_options]
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct StashPickerSettings {

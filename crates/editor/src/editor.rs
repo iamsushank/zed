@@ -15,6 +15,7 @@ pub mod actions;
 pub mod annotate;
 pub mod blink_manager;
 mod bracket_colorization;
+mod change_popup;
 mod clangd_ext;
 pub mod code_context_menus;
 mod code_lens;
@@ -1077,6 +1078,7 @@ pub struct Editor {
     context_menu: RefCell<Option<CodeContextMenu>>,
     context_menu_entry_range: RangeInclusive<usize>,
     mouse_context_menu: Option<MouseContextMenu>,
+    change_popup: Option<Entity<change_popup::ChangePopup>>,
     completion_tasks: Vec<(CompletionId, Task<()>)>,
     inline_blame_popover: Option<InlineBlamePopover>,
     inline_blame_popover_show_task: Option<Task<()>>,
@@ -1333,6 +1335,8 @@ pub struct GutterDimensions {
     /// The room for icons between the line numbers and the fold arrows.
     pub icon_area_width: Pixels,
 }
+
+const LINE_NUMBER_LEFT_PADDING: Pixels = px(6.);
 
 impl GutterDimensions {
     fn default_with_margin(font_id: FontId, font_size: Pixels, cx: &App) -> Self {
@@ -2490,6 +2494,7 @@ impl Editor {
             context_menu: RefCell::new(None),
             context_menu_entry_range: 3..=12,
             mouse_context_menu: None,
+            change_popup: None,
             completion_tasks: Vec::new(),
             inline_blame_popover: None,
             inline_blame_popover_show_task: None,
@@ -3645,6 +3650,12 @@ impl Editor {
         dismissed |= self.hide_signature_help(cx, SignatureHelpHiddenBy::Escape);
         dismissed |= self.hide_context_menu(window, cx).is_some();
         dismissed |= self.mouse_context_menu.take().is_some();
+        if let Some(popup) = self.change_popup.take() {
+            if popup.focus_handle(cx).contains_focused(window, cx) {
+                window.focus(&self.focus_handle(cx), cx);
+            }
+            dismissed = true;
+        }
         dismissed |= is_user_requested
             && self.discard_edit_prediction(EditPredictionDiscardReason::Rejected, cx);
         dismissed |= self.snippet_stack.pop().is_some();
@@ -12803,22 +12814,20 @@ impl EditorSnapshot {
             let left_padding = git_blame_entries_width.unwrap_or(Pixels::ZERO)
                 + if !is_singleton {
                     ch_width * 4.0
-                // runnables, breakpoints and bookmarks are shown in the same place
-                // if all three are there only the runnable is shown
-                } else if show_runnables || show_breakpoints || show_bookmarks {
-                    ch_width * 3.0
-                } else if show_git_gutter && show_line_numbers {
-                    ch_width * 2.0
                 } else if show_git_gutter || show_line_numbers {
-                    ch_width
+                    LINE_NUMBER_LEFT_PADDING
                 } else {
                     px(0.)
                 };
 
             let shows_folds = is_singleton && gutter_settings.folds;
 
-            let icon_area_width =
-                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
+            // The column stays also in a file without icons, so that the text does not move.
+            let shows_icons = show_runnables || show_breakpoints || show_bookmarks;
+            let icon_area_width = code_vision::icon_area_width(
+                self.inheritance_icon_slots.max(usize::from(shows_icons)),
+                font_size,
+            );
 
             let right_padding = if shows_folds && show_line_numbers {
                 // The room of the change bar and the fold column, and the padding after the

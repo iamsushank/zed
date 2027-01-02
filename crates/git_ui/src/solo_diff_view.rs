@@ -78,17 +78,30 @@ impl SoloDiffView {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Entity<Self>>> {
+        Self::open_or_focus_path(
+            entry.repo_path,
+            repository,
+            diff_base,
+            workspace,
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn open_or_focus_path(
+        repo_path: RepoPath,
+        repository: Entity<Repository>,
+        diff_base: DiffBase,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Entity<Self>>> {
         let Some(workspace) = workspace.upgrade() else {
             return Task::ready(Err(anyhow::anyhow!("workspace was dropped")));
         };
 
-        let existing = Self::find_existing(
-            workspace.read(cx),
-            &repository,
-            &entry.repo_path,
-            &diff_base,
-            cx,
-        );
+        let existing =
+            Self::find_existing(workspace.read(cx), &repository, &repo_path, &diff_base, cx);
 
         if let Some(existing) = existing {
             workspace.update(cx, |workspace, cx| {
@@ -99,7 +112,7 @@ impl SoloDiffView {
 
         let project = workspace.read(cx).project().clone();
         let view = Self::load(
-            entry.repo_path,
+            repo_path,
             repository,
             diff_base,
             project,
@@ -114,6 +127,29 @@ impl SoloDiffView {
                 view
             })
         })
+    }
+
+    /// Puts the cursor on `row` of the file and centres it.
+    pub(crate) fn go_to_row(&mut self, row: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let buffer = self.loaded_diff_buffer.display_buffer.clone();
+        self.editor.update(cx, |editor, cx| {
+            editor.rhs_editor().update(cx, |editor, cx| {
+                let point = language::Point::new(row, 0);
+                let Some(anchor) = editor
+                    .buffer()
+                    .read(cx)
+                    .buffer_point_to_anchor(&buffer, point, cx)
+                else {
+                    return;
+                };
+                editor.change_selections(
+                    editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center()),
+                    window,
+                    cx,
+                    |selections| selections.select_anchor_ranges([anchor..anchor]),
+                );
+            });
+        });
     }
 
     /// Loads the diff of a file without adding it to a pane.

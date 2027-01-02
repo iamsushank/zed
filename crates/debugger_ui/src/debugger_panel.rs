@@ -44,7 +44,10 @@ use workspace::SplitDirection;
 use workspace::item::SaveOptions;
 use workspace::{
     Item, Pane, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_empty_state,
+        tool_window_header, tool_window_hide_button, tool_window_options_button, tool_window_title,
+    },
 };
 use zed_actions::debug_panel::ToggleFocus;
 
@@ -754,8 +757,7 @@ impl DebugPanel {
             DockPosition::Right => workspace::ToggleRightDock.boxed_clone(),
             DockPosition::Bottom => workspace::ToggleBottomDock.boxed_clone(),
         };
-        let hide_button = IconButton::new("debug-hide-panel", IconName::Dash)
-            .icon_size(IconSize::Small)
+        let hide_button = tool_window_hide_button("debug-hide-panel")
             .on_click({
                 let hide_action = hide_action.boxed_clone();
                 move |_, window, cx| window.dispatch_action(hide_action.boxed_clone(), cx)
@@ -766,8 +768,7 @@ impl DebugPanel {
             .with_handle(self.header_more_menu_handle.clone())
             .anchor(Anchor::TopRight)
             .trigger_with_tooltip(
-                IconButton::new("debug-header-more-button", IconName::Ellipsis)
-                    .icon_size(IconSize::Small),
+                tool_window_options_button("debug-header-more-button"),
                 Tooltip::text("More"),
             )
             .menu(move |window, cx| {
@@ -907,12 +908,7 @@ impl DebugPanel {
             );
         }
 
-        h_flex()
-            .w_full()
-            .h(spec_rems(41.))
-            .px(spec_rems(8.))
-            .justify_between()
-            .gap_1()
+        tool_window_header()
             .bg(tab_bar_bg)
             .border_b_1()
             .border_color(border_color)
@@ -921,27 +917,24 @@ impl DebugPanel {
                     .gap_1()
                     .min_w_0()
                     .overflow_x_hidden()
-                    .child(
-                        Label::new("Debug")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
+                    .child(tool_window_title("Debug"))
                     .children(session_tabs),
             )
             .child(
-                h_flex()
-                    .gap_0p5()
-                    .flex_shrink_0()
-                    .when(self.sessions_with_children.len() > 1, |this| {
-                        this.children(self.render_session_menu(
-                            self.active_session(),
-                            self.running_state(cx),
-                            window,
-                            cx,
-                        ))
-                    })
-                    .child(header_more_menu)
-                    .child(hide_button),
+                tool_window_actions(
+                    self.focus_handle.contains_focused(window, cx)
+                        || self.header_more_menu_handle.is_deployed(),
+                )
+                .when(self.sessions_with_children.len() > 1, |this| {
+                    this.children(self.render_session_menu(
+                        self.active_session(),
+                        self.running_state(cx),
+                        window,
+                        cx,
+                    ))
+                })
+                .child(header_more_menu)
+                .child(hide_button),
             )
     }
 
@@ -2280,13 +2273,7 @@ impl Render for DebugPanel {
                             this.child(self.breakpoint_list.clone())
                         })
                         .when(!has_breakpoints, |this| {
-                            this.child(
-                                v_flex().size_full().items_center().justify_center().child(
-                                    Label::new("No Breakpoints Set")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                            )
+                            this.child(tool_window_empty_state("No Breakpoints Set"))
                         });
 
                     this.child(

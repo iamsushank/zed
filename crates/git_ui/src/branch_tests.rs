@@ -560,8 +560,9 @@ async fn checkout_and_update_then_push_another_branch(cx: &mut TestAppContext) {
     let popup = Popup::open(&fixture, cx).await;
     popup.open_branch("new", cx);
     popup.choose("Push…", cx);
+    crate::push_tests::confirm_push(&fixture, cx).await;
     fixture
-        .wait_for_message("Pushed new to origin/new", cx)
+        .wait_for_message("Pushed to new branch origin/new", cx)
         .await;
     assert_eq!(
         commit_of(remote, "refs/heads/new"),
@@ -749,7 +750,10 @@ async fn a_merge_that_does_not_start_is_an_error(cx: &mut TestAppContext) {
     let (fixture, mut cx) = open_prepared(
         |root| {
             conflicting(root);
-            std::fs::write(root.join("both"), "not committed\n").unwrap();
+            git(root, &["checkout", "-q", "--orphan", "unrelated"]);
+            git(root, &["commit", "-q", "-m", "unrelated"]);
+            git(root, &["branch", "-q", "-M", "theirs"]);
+            git(root, &["checkout", "-q", "main"]);
         },
         cx,
     )
@@ -784,6 +788,14 @@ async fn conflicts_of_a_stash_are_shown(cx: &mut TestAppContext) {
     })
     .await;
     cx.dispatch_action(::git::StashPop);
+    let dialog = fixture
+        .modal::<crate::stash_dialog::UnstashDialog>(cx)
+        .await;
+    wait_until("the stashes", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| !dialog.stashes(cx).is_empty())
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| dialog.confirm(window, cx));
     fixture.modal::<ConflictsDialog>(cx).await;
     assert_eq!(fixture.messages(cx), Vec::<String>::new());
     assert!(git(&fixture.root, &["stash", "list"]).contains("stash@{0}"));

@@ -21,7 +21,10 @@ use ui::{IconButton, IconButtonShape, ListItem, ListItemSpacing, Tooltip, prelud
 use util::ResultExt as _;
 use workspace::{
     OpenOptions, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_empty_link, tool_window_empty_links,
+        tool_window_empty_state, tool_window_empty_text,
+    },
 };
 
 /// Suites kept to choose from.
@@ -468,7 +471,7 @@ impl CoveragePanel {
         h_flex()
             .flex_none()
             .w_full()
-            .h(px(28.))
+            .h(spec_rems(41.))
             .px_1()
             .gap_0p5()
             .border_b_1()
@@ -618,25 +621,21 @@ impl CoveragePanel {
                 ),
             ),
         };
-        v_flex()
-            .p_3()
-            .gap_2()
-            .child(Label::new(title).size(LabelSize::Small))
-            .children(hint.map(|hint| Label::new(hint).size(LabelSize::Small).color(Color::Muted)))
+        tool_window_empty_state(title)
+            .children(hint.map(tool_window_empty_text))
             .when(self.active_suite.is_none(), |this| {
                 this.child(
-                    div()
-                        .id("import-coverage-link")
-                        .cursor_pointer()
-                        .text_color(cx.theme().colors().text_accent)
-                        .child(
-                            Label::new("Import a coverage report…")
-                                .size(LabelSize::Small)
-                                .color(Color::Accent),
+                    tool_window_empty_links().child(
+                        tool_window_empty_link(
+                            "import-coverage-link",
+                            "Import a coverage report…",
+                            Some(&ImportReport),
+                            cx,
                         )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(ImportReport), cx)
                         }),
+                    ),
                 )
             })
     }

@@ -35,14 +35,18 @@ use futures::{
     future::{self, BoxFuture, Shared},
     stream::{self, FuturesOrdered, FuturesUnordered},
 };
+use git::blame::{BlameMovement, BlameOptions};
 use git::{
-    rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
+    integrate::{FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit},
+    local_changes::{LocalChangesOutcome, LocalChangesRequest},
     operation::{
         CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
     },
     parse_git_remote_url,
+    push::{Outgoing, PushPreview, PushQuery, PushedFile},
+    rebase::{RebaseRange, RebaseStep},
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
@@ -2338,6 +2342,7 @@ impl GitStore {
         &self,
         buffer: &Entity<Buffer>,
         version: Option<clock::Global>,
+        options: BlameOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<Blame>>> {
         let buffer = buffer.read(cx);
@@ -2358,6 +2363,7 @@ impl GitStore {
             repo_path.clone(),
             buffer,
             content.clone(),
+            options,
             cx,
         );
 
@@ -2372,7 +2378,7 @@ impl GitStore {
                 .map_err(|err| anyhow::anyhow!(err))?;
             match repository_state {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => backend
-                    .blame(repo_path.clone(), content, line_ending)
+                    .blame(repo_path.clone(), content, line_ending, options)
                     .await
                     .with_context(|| format!("Failed to blame {:?}", repo_path.as_ref()))
                     .map(Some),
@@ -2382,6 +2388,8 @@ impl GitStore {
                             project_id: project_id.to_proto(),
                             buffer_id: buffer_id.into(),
                             version: serialize_version(&version),
+                            keep_whitespace: !options.ignore_whitespace,
+                            movement: blame_movement_to_proto(options.movement),
                         })
                         .await?;
                     Ok(deserialize_blame_buffer_response(response))
@@ -2407,6 +2415,7 @@ impl GitStore {
             repo_path,
             buffer,
             buffer.as_rope().clone(),
+            BlameOptions::default(),
             cx,
         )
     }
@@ -5065,9 +5074,11 @@ impl GitStore {
                 buffer.wait_for_version(version.clone())
             })
             .await?;
+        let options =
+            blame_options_from_proto(envelope.payload.keep_whitespace, envelope.payload.movement);
         let blame = this
             .update(&mut cx, |this, cx| {
-                this.blame_buffer(&buffer, Some(version), cx)
+                this.blame_buffer(&buffer, Some(version), options, cx)
             })
             .await?;
         Ok(serialize_blame_buffer_response(blame))
@@ -5085,11 +5096,13 @@ impl GitStore {
             .revision
             .parse::<git::Oid>()
             .with_context(|| format!("invalid revision {:?}", envelope.payload.revision))?;
+        let options =
+            blame_options_from_proto(envelope.payload.keep_whitespace, envelope.payload.movement);
         let (content, blame) = this
             .update(&mut cx, |this, cx| {
                 let repository = this.repositories().get(&repository_id)?;
                 Some(repository.update(cx, |repository, cx| {
-                    repository.blame_buffer_at_revision(path, revision, cx)
+                    repository.blame_buffer_at_revision(path, revision, options, cx)
                 }))
             })
             .context("missing repository")?
@@ -9274,6 +9287,123 @@ impl Repository {
         )
     }
 
+    pub fn delete_remote_tag(
+        &mut self,
+        remote: SharedString,
+        tag: String,
+        target: String,
+        askpass: AskPassDelegate,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "delete_remote_tag",
+            Some(format!("git push {remote} :refs/tags/{tag}").into()),
+            move |git_repo, cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .delete_remote_tag(
+                                remote.to_string(),
+                                tag,
+                                target,
+                                askpass,
+                                environment,
+                                cx,
+                            )
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    /// Reads for the Push dialog, which is only offered for local repositories.
+    fn read_for_push<T: Send + 'static>(
+        &mut self,
+        read: impl FnOnce(Arc<dyn GitRepository>) -> BoxFuture<'static, Result<T>> + Send + 'static,
+    ) -> oneshot::Receiver<Result<T>> {
+        self.send_job("push_dialog", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => read(backend).await,
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    pub fn push_preview(&mut self, query: PushQuery) -> oneshot::Receiver<Result<PushPreview>> {
+        self.read_for_push(move |backend| async move { backend.push_preview(query).await }.boxed())
+    }
+
+    pub fn push_outgoing(
+        &mut self,
+        tip: String,
+        remote: String,
+        target: String,
+    ) -> oneshot::Receiver<Result<Outgoing>> {
+        self.read_for_push(move |backend| {
+            async move { backend.push_outgoing(tip, remote, target).await }.boxed()
+        })
+    }
+
+    pub fn push_changed_files(
+        &mut self,
+        commits: Vec<String>,
+    ) -> oneshot::Receiver<Result<Vec<PushedFile>>> {
+        self.read_for_push(move |backend| {
+            async move { backend.push_changed_files(commits).await }.boxed()
+        })
+    }
+
+    /// A `git push`, or the `git pull` after a rejected one, with the arguments of `git::push`.
+    pub fn run_push_command(
+        &mut self,
+        arguments: Vec<String>,
+        askpass: AskPassDelegate,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<RemoteCommandOutput>> {
+        let updates_tx = self
+            .git_store()
+            .and_then(|git_store| match &git_store.read(cx).state {
+                GitStoreState::Local { downstream, .. } => downstream
+                    .as_ref()
+                    .map(|downstream| downstream.updates_tx.clone()),
+                _ => None,
+            });
+        let this = cx.weak_entity();
+        let status = format!("git {}", arguments.join(" "));
+        self.send_job(
+            "push",
+            Some(status.into()),
+            move |git_repo, mut cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        let result = backend
+                            .run_push_command(arguments, askpass, environment.clone(), cx.clone())
+                            .await;
+                        // A failed push may still have changed some of the references.
+                        Self::refresh_branch_list(&this, backend, updates_tx, &mut cx).await?;
+                        result
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn pull(
         &mut self,
         branch: Option<SharedString>,
@@ -9422,6 +9552,81 @@ impl Repository {
                         .context("Git store dropped")?;
                 }
                 Ok(())
+            },
+        )
+    }
+
+    /// Runs Update Project, Pull, Merge or Rebase.
+    pub fn integrate(
+        &mut self,
+        command: IntegrationCommand,
+        askpass: Option<AskPassDelegate>,
+    ) -> oneshot::Receiver<Result<IntegrationReport>> {
+        let label = command.label();
+        self.send_recorded_job(
+            "integrate",
+            match &command {
+                IntegrationCommand::Merge { .. } => "Git merge",
+                IntegrationCommand::Rebase { .. } => "Git rebase",
+                _ => "Git pull",
+            },
+            Vec::new(),
+            Some(label.into()),
+            move |repo, cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .integrate(command, askpass, environment.clone(), cx)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn find_commit(
+        &mut self,
+        revision: String,
+    ) -> oneshot::Receiver<Result<Option<FoundCommit>>> {
+        self.send_job("find_commit", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.find_commit(revision).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    /// Adds, removes, renames or changes a remote.
+    pub fn edit_remote(&mut self, edit: RemoteEdit) -> oneshot::Receiver<Result<()>> {
+        // The status names no address, which can carry a password.
+        let status = match &edit {
+            RemoteEdit::Add { name, .. } => format!("git remote add {name}"),
+            RemoteEdit::Remove { name } => format!("git remote remove {name}"),
+            RemoteEdit::Change { name, .. } => format!("git remote set-url {name}"),
+        };
+        self.send_job(
+            "edit_remote",
+            Some(status.into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.edit_remote(edit).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
             },
         )
     }
@@ -10445,6 +10650,31 @@ impl Repository {
         )
     }
 
+    pub fn local_changes(
+        &mut self,
+        request: LocalChangesRequest,
+    ) -> oneshot::Receiver<Result<LocalChangesOutcome>> {
+        let command = request.command();
+        self.send_recorded_job(
+            "local_changes",
+            "Git local changes",
+            Vec::new(),
+            Some(format!("git {command}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.local_changes(request, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn checkout_revision(&mut self, revision: String) -> oneshot::Receiver<Result<()>> {
         self.send_recorded_job(
             "checkout_revision",
@@ -10600,9 +10830,7 @@ impl Repository {
                         ..
                     }) => {
                         let commits = commits.iter().map(ToString::to_string).collect();
-                        backend
-                            .apply_commits(operation, commits, environment)
-                            .await
+                        backend.apply_commits(operation, commits, environment).await
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Not supported for remote projects yet")
@@ -10613,10 +10841,7 @@ impl Repository {
     }
 
     /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
-    pub fn rebase_range(
-        &mut self,
-        commits: Vec<Oid>,
-    ) -> oneshot::Receiver<Result<RebaseRange>> {
+    pub fn rebase_range(&mut self, commits: Vec<Oid>) -> oneshot::Receiver<Result<RebaseRange>> {
         self.send_job("rebase_range", None, move |repo, _cx| async move {
             match repo {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
@@ -11211,6 +11436,7 @@ impl Repository {
         &mut self,
         path: RepoPath,
         revision: Oid,
+        options: BlameOptions,
         cx: &App,
     ) -> Task<Result<(String, git::blame::Blame)>> {
         let repository_id = self.snapshot.id;
@@ -11221,7 +11447,7 @@ impl Repository {
                     RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
                         let content_task = backend
                             .load_revisions(vec![format!("{revision}:{}", path.as_unix_str())]);
-                        let blame_task = backend.blame_at_revision(path.clone(), revision);
+                        let blame_task = backend.blame_at_revision(path.clone(), revision, options);
                         let (mut contents, blame) = futures::try_join!(content_task, blame_task)?;
                         let content = contents.pop().flatten().with_context(|| {
                             format!(
@@ -11239,6 +11465,8 @@ impl Repository {
                                 repository_id: repository_id.0,
                                 path: path.as_unix_str().to_owned(),
                                 revision: revision.to_string(),
+                                keep_whitespace: !options.ignore_whitespace,
+                                movement: blame_movement_to_proto(options.movement),
                             })
                             .await?;
                         let blame = blame_from_proto(
@@ -12534,11 +12762,31 @@ impl Repository {
     }
 }
 
+fn blame_movement_to_proto(movement: BlameMovement) -> u32 {
+    match movement {
+        BlameMovement::None => 0,
+        BlameMovement::WithinFile => 1,
+        BlameMovement::AcrossFiles => 2,
+    }
+}
+
+fn blame_options_from_proto(keep_whitespace: bool, movement: u32) -> BlameOptions {
+    BlameOptions {
+        ignore_whitespace: !keep_whitespace,
+        movement: match movement {
+            1 => BlameMovement::WithinFile,
+            2 => BlameMovement::AcrossFiles,
+            _ => BlameMovement::None,
+        },
+    }
+}
+
 fn blame_at_head(
     repo: &Repository,
     repo_path: RepoPath,
     buffer: &Buffer,
     content: Rope,
+    options: BlameOptions,
     cx: &App,
 ) -> Task<Result<Option<Blame>>> {
     if buffer.encoding() == UTF_8 && !buffer.has_bom() {
@@ -12590,7 +12838,7 @@ fn blame_at_head(
         let is_unchanged = content.chunks().equals_str(&head.text);
 
         let Some(blame) = backend
-            .blame_at_revision(repo_path.clone(), revision)
+            .blame_at_revision(repo_path.clone(), revision, options)
             .await
             .with_context(|| format!("Failed to blame {:?}", repo_path.as_ref()))
             .log_err()

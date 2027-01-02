@@ -1738,12 +1738,8 @@ pub async fn open_resolved_target(
     }
 }
 
-pub fn entry_label_color(selected: bool) -> Color {
-    if selected {
-        Color::Default
-    } else {
-        Color::Muted
-    }
+pub fn entry_label_color(_selected: bool) -> Color {
+    Color::Strong
 }
 
 pub fn entry_diagnostic_aware_icon_name_and_color(

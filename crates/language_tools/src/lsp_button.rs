@@ -13,6 +13,7 @@ use language::language_settings::{EditPredictionProvider, all_language_settings}
 use client::proto;
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
+use file_icons::FileIcons;
 use gpui::{Action as _, Anchor, App, Entity, Subscription, Task, TaskExt, WeakEntity, actions};
 use language::{BinaryStatus, BufferId, ServerHealth};
 use lsp::{LanguageServerId, LanguageServerName, LanguageServerSelector};
@@ -23,7 +24,8 @@ use project::{
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    ContextMenu, ContextMenuEntry, Indicator, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, ContextMenuEntry, Indicator, PopoverMenu, PopoverMenuHandle, Tooltip,
+    prelude::*,
 };
 
 use util::{ResultExt, paths::PathExt, rel_path::RelPath};
@@ -1428,12 +1430,30 @@ impl Render for LspButton {
                 "Server with notifications",
             )
         } else {
-            (None, "All Servers Operational")
+            (
+                Some(Indicator::dot().color(Color::Success)),
+                "All Servers Operational",
+            )
+        };
+
+        // The icon of the file in front stands for the servers that serve it.
+        let file_icon = state
+            .active_editor
+            .as_ref()
+            .and_then(|active_editor| active_editor.editor.upgrade())
+            .and_then(|editor| editor.read(cx).active_buffer(cx))
+            .and_then(|buffer| {
+                let path = buffer.read(cx).file()?.path().as_std_path().to_owned();
+                FileIcons::get_icon(&path, cx)
+            });
+        let icon = match file_icon {
+            Some(path) => Icon::from_path(path),
+            None => Icon::new(IconName::FileCode),
         };
 
         let lsp_button = cx.weak_entity();
 
-        div().child(
+        div().px(spec_rems(4.)).child(
             PopoverMenu::new("lsp-tool")
                 .on_open(Rc::new(move |_window, cx| {
                     let copilot_enabled = all_language_settings(None, cx).edit_predictions.provider
@@ -1454,13 +1474,24 @@ impl Render for LspButton {
                 .anchor(Anchor::BottomLeft)
                 .with_handle(self.popover_menu_handle.clone())
                 .trigger_with_tooltip(
-                    IconButton::new("zed-lsp-tool-button", IconName::BoltOutlined)
-                        .when_some(indicator, IconButton::indicator)
-                        .icon_size(IconSize::Medium)
+                    ButtonLike::new("zed-lsp-tool-button")
                         .tab_index(0isize)
                         .aria_label("Language Servers")
-                        .when(is_restricted, |s| s.icon_color(Color::Warning))
-                        .indicator_border_color(Some(cx.theme().colors().status_bar_background)),
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    icon.size(IconSize::Small)
+                                        .when(is_restricted, |icon| icon.color(Color::Warning)),
+                                )
+                                .children(indicator.map(|indicator| {
+                                    div()
+                                        .absolute()
+                                        .right(px(-2.))
+                                        .bottom(px(-2.))
+                                        .child(indicator)
+                                })),
+                        ),
                     move |_window, cx| {
                         Tooltip::with_meta("Language Servers", Some(&ToggleMenu), description, cx)
                     },

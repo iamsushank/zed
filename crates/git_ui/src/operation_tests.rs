@@ -492,10 +492,11 @@ async fn pull_and_push_say_why_they_do_nothing(cx: &mut TestAppContext) {
     fixture
         .wait_for_message("Update failed: HEAD is detached", cx)
         .await;
+    // A detached HEAD can be pushed to a branch that is chosen in the dialog.
     cx.dispatch_action(::git::Push);
-    fixture
-        .wait_for_message("Push failed: HEAD is detached", cx)
-        .await;
+    fixture.modal::<crate::push_dialog::PushDialog>(cx).await;
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
     assert!(
         fixture
             .panel
@@ -532,7 +533,7 @@ async fn pull_asks_where_to_pull_from(cx: &mut TestAppContext) {
         })
     })
     .await;
-    cx.dispatch_action(::git::Pull);
+    cx.dispatch_action(::git::PullRebase);
     let prompt = fixture
         .modal::<crate::picker_prompt::PickerPrompt>(cx)
         .await;

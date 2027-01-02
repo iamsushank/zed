@@ -87,10 +87,14 @@ pub struct ThemeColors {
     pub ghost_element_disabled: Hsla,
     /// Text Color. Default text color used for most text.
     pub text: Hsla,
+    /// Text Color. Brighter than the default text color, for names in trees and for the labels of tool windows, tabs and the title bar.
+    pub text_strong: Hsla,
     /// Text Color. Color of muted or deemphasized text. It is a subdued version of the standard text color.
     pub text_muted: Hsla,
     /// Text Color. Color of the placeholder text typically shown in input fields to guide the user to enter valid data.
     pub text_placeholder: Hsla,
+    /// Text Color. Weaker than placeholder text, for details beside a name such as its location.
+    pub text_subtle: Hsla,
     /// Text Color. Color used for text denoting disabled elements. Typically, the color is faded or grayed out to emphasize the disabled state.
     pub text_disabled: Hsla,
     /// Text Color. Color used for emphasis or highlighting certain text, like an active filter or a matched character in a search.
@@ -370,8 +374,10 @@ pub enum ThemeColorField {
     GhostElementSelected,
     GhostElementDisabled,
     Text,
+    TextStrong,
     TextMuted,
     TextPlaceholder,
+    TextSubtle,
     TextDisabled,
     TextAccent,
     Icon,
@@ -495,8 +501,10 @@ impl ThemeColors {
             ThemeColorField::GhostElementSelected => self.ghost_element_selected,
             ThemeColorField::GhostElementDisabled => self.ghost_element_disabled,
             ThemeColorField::Text => self.text,
+            ThemeColorField::TextStrong => self.text_strong,
             ThemeColorField::TextMuted => self.text_muted,
             ThemeColorField::TextPlaceholder => self.text_placeholder,
+            ThemeColorField::TextSubtle => self.text_subtle,
             ThemeColorField::TextDisabled => self.text_disabled,
             ThemeColorField::TextAccent => self.text_accent,
             ThemeColorField::Icon => self.icon,

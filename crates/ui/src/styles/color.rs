@@ -69,6 +69,10 @@ pub enum Color {
     Player(u32),
     /// A color used to indicate selected text or UI elements.
     Selected,
+    /// Brighter than [`Color::Default`], for names in trees and for the labels of tool windows, tabs and the title bar.
+    Strong,
+    /// Weaker than [`Color::Placeholder`], for details beside a name such as its location.
+    Subtle,
     /// A color used to indicate a successful operation or status.
     Success,
     /// A version control color used to indicate a newly added file or content in version control.
@@ -106,6 +110,8 @@ impl Color {
             Color::Player(i) => cx.theme().styles.player.color_for_participant(*i).cursor,
             Color::Error => cx.theme().status().error,
             Color::Selected => cx.theme().colors().text_accent,
+            Color::Strong => cx.theme().colors().text_strong,
+            Color::Subtle => cx.theme().colors().text_subtle,
             Color::Success => cx.theme().status().success,
             Color::VersionControlAdded => cx.theme().colors().version_control_added,
             Color::VersionControlConflict => cx.theme().colors().version_control_conflict,

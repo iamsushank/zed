@@ -1,9 +1,22 @@
 use super::*;
 
+const CHANGE_LANE_WIDTH: Pixels = px(4.);
+
 impl GutterDimensions {
     /// The width of the column of the fold arrows, which ends at the border of the gutter.
     pub fn fold_area_width(&self) -> Pixels {
         px(16.)
+    }
+
+    /// Where the change bar starts in the gutter: in front of the fold arrows, or at
+    /// the left edge of a gutter which has no room there.
+    pub(super) fn change_lane_start(&self) -> Pixels {
+        let lane_and_folds = self.fold_area_width() + CHANGE_LANE_WIDTH;
+        if self.right_padding >= lane_and_folds {
+            self.width - lane_and_folds
+        } else {
+            Pixels::ZERO
+        }
     }
 }
 

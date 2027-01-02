@@ -24,7 +24,10 @@ use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header,
+        tool_window_hide_button, tool_window_options_button, tool_window_tab,
+    },
 };
 
 actions!(
@@ -654,13 +657,11 @@ impl GitToolWindow {
                     )),
             )
             .child(
-                h_flex()
-                    .gap_0p5()
+                tool_window_actions(focused || self.menu_handle.is_deployed())
                     .child(
                         PopoverMenu::new("git-tool-window-menu")
                             .trigger_with_tooltip(
-                                IconButton::new("git-tool-window-menu-trigger", IconName::Ellipsis)
-                                    .icon_size(IconSize::Small),
+                                tool_window_options_button("git-tool-window-menu-trigger"),
                                 Tooltip::text("More Actions"),
                             )
                             .with_handle(self.menu_handle.clone())
@@ -701,8 +702,7 @@ impl GitToolWindow {
                             .anchor(Anchor::TopRight),
                     )
                     .child(
-                        IconButton::new("hide-git-tool-window", IconName::Dash)
-                            .icon_size(IconSize::Small)
+                        tool_window_hide_button("hide-git-tool-window")
                             .tooltip(Tooltip::text("Hide"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
                     ),

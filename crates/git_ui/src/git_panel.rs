@@ -113,7 +113,10 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     DraggedSelection, Item, ModalView, SelectedEntry, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_tab},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header,
+        tool_window_hide_button, tool_window_options_button, tool_window_tab,
+    },
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::shelf::{ShelveChanges, ShelveSilently, ShowShelf};
@@ -490,7 +493,11 @@ fn git_panel_context_menu(
                     .separator()
                     .action("Fetch", git::Fetch.boxed_clone())
                     .action("Fetch From", git::FetchFrom.boxed_clone())
-                    .action("Pull", git::Pull.boxed_clone())
+                    .action("Update Project…", git::Pull.boxed_clone())
+                    .action("Pull…", git::PullFrom.boxed_clone())
+                    .action("Merge…", git::Merge.boxed_clone())
+                    .action("Rebase…", git::Rebase.boxed_clone())
+                    .action("Manage Remotes…", git::ManageRemotes.boxed_clone())
                     .action("Push", git::Push.boxed_clone())
                     .action("Force Push", git::ForcePush.boxed_clone())
                     .separator()
@@ -4615,10 +4622,21 @@ impl GitPanel {
     }
 
     pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.active_repository.clone() else {
-            return;
-        };
-        unstash(self.workspace.clone(), repository, None, true, window, cx);
+        self.open_git_dialog(window, cx, crate::stash_dialog::UnstashDialog::show);
+    }
+
+    /// Opening a dialog here and now would update the workspace while it dispatches the action.
+    fn open_git_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        show: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        cx.defer_in(window, move |this, window, cx| {
+            this.workspace
+                .update(cx, |workspace, cx| show(workspace, window, cx))
+                .log_err();
+        });
     }
 
     pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
@@ -4629,7 +4647,12 @@ impl GitPanel {
     }
 
     pub fn stash_all(&mut self, _: &StashAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_for_stash_message(StashKind::All, window, cx);
+        // The dialog's options need Git on this computer.
+        if self.project.read(cx).is_local() {
+            self.open_git_dialog(window, cx, crate::stash_dialog::StashDialog::show);
+        } else {
+            self.prompt_for_stash_message(StashKind::All, window, cx);
+        }
     }
 
     pub fn stash_tracked(&mut self, _: &StashTracked, window: &mut Window, cx: &mut Context<Self>) {
@@ -5353,7 +5376,9 @@ impl GitPanel {
                         this.fixup_target = None;
                         match after_commit {
                             AfterCommit::Nothing => {}
-                            AfterCommit::Push => this.push(false, false, window, cx),
+                            AfterCommit::Push => {
+                                this.open_push_dialog(active_repository_after, window, cx)
+                            }
                             AfterCommit::Rebase(target) => {
                                 BranchOperations {
                                     workspace: this.workspace.clone(),
@@ -6206,6 +6231,27 @@ impl GitPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Opens the Push dialog with the repository that was just committed to.
+    fn open_push_dialog(
+        &self,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    let target = crate::push_dialog::PushTarget {
+                        selected: Some(repository),
+                        ..Default::default()
+                    };
+                    crate::push_dialog::open(workspace, target, window, cx);
+                })
+                .log_err();
+        });
     }
 
     pub(crate) fn push(
@@ -7904,7 +7950,7 @@ impl GitPanel {
         }
     }
 
-    fn show_remote_output(
+    pub(crate) fn show_remote_output(
         &mut self,
         action: RemoteAction,
         info: RemoteCommandOutput,
@@ -9047,12 +9093,13 @@ impl GitPanel {
                     )),
             )
             .child(
-                h_flex().gap_0p5().child(self.render_panel_menu(cx)).child(
-                    IconButton::new("hide-git-panel", IconName::Dash)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Hide"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                ),
+                tool_window_actions(focused || self.changes_actions_menu_handle.is_deployed())
+                    .child(self.render_panel_menu(cx))
+                    .child(
+                        tool_window_hide_button("hide-git-panel")
+                            .tooltip(Tooltip::text("Hide"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+                    ),
             )
     }
 
@@ -9063,8 +9110,7 @@ impl GitPanel {
         div().debug_selector(|| "git-panel-menu".into()).child(
             PopoverMenu::new("git-panel-menu")
                 .trigger_with_tooltip(
-                    IconButton::new("git-panel-menu-trigger", IconName::Ellipsis)
-                        .icon_size(IconSize::Small),
+                    tool_window_options_button("git-panel-menu-trigger"),
                     Tooltip::text("More Actions"),
                 )
                 .with_handle(self.changes_actions_menu_handle.clone())

@@ -100,9 +100,11 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "contained"
+  // Layout mode of the bottom dock. Defaults to "full"
+  //   With "full", the bottom windows still end at the edge of the AI panel while it is open
+  //   at a side, so that it keeps its height.
   //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "contained",
+  "bottom_dock_layout": "full",
   // The direction that you want to split panes horizontally. Defaults to "down"
   "pane_split_direction_horizontal": "down",
   // The direction that you want to split panes vertically. Defaults to "right"
@@ -797,7 +799,7 @@
     // Whether to show fold buttons in the gutter.
     "folds": true,
     // Minimum number of characters to reserve space for in the gutter.
-    "min_line_number_digits": 4,
+    "min_line_number_digits": 2,
     // The width of the git diff hunk indicators in the gutter.
     // Use "default" to scale with font size, or {"custom": <pixels>} for a fixed width.
     "git_gutter_width": "default",
@@ -851,7 +853,7 @@
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
     // Whether to show the project search button in the status bar.
-    "button": true,
+    "button": false,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.
@@ -939,7 +941,7 @@
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.
-    "indent_size": 20,
+    "indent_size": 18,
     // Whether to reveal it in the project panel automatically,
     // when a corresponding project entry becomes active.
     // Gitignored entries are never auto revealed.
@@ -1065,7 +1067,7 @@
     // Whether to show the git status in the outline panel.
     "git_status": true,
     // Amount of indentation for nested items.
-    "indent_size": 20,
+    "indent_size": 18,
     // Whether to reveal it in the outline panel automatically,
     // when a corresponding outline entry becomes active.
     // Gitignored entries are never auto revealed.
@@ -1115,6 +1117,10 @@
     "date_style": "absolute",
   },
   "git_panel": {
+    // How Update Project takes in the incoming changes: "merge" or "rebase".
+    "update_method": "merge",
+    // Whether Update Project asks how to update before it does.
+    "show_update_options": true,
     // Show "relative" or "absolute" dates in commit history.
     "date_style": "relative",
     // Whether to show the git panel button in the status bar.
@@ -1783,7 +1789,7 @@
   // Diagnostics configuration.
   "diagnostics": {
     // Whether to show the project diagnostics button in the status bar.
-    "button": true,
+    "button": false,
     // Whether to show warnings or not by default.
     //
     // Default: true
@@ -1884,7 +1890,7 @@
     "inline_blame": {
       // Show "relative" or "absolute" dates inline and in the status bar.
       "date_style": "relative",
-      "enabled": true,
+      "enabled": false,
       // Sets a delay after which the inline blame information is shown.
       // Delay is restarted with every cursor movement.
       "delay_ms": 0,
@@ -1892,9 +1898,9 @@
       "location": "inline",
       // The amount of padding between the end of the source line and the start
       // of the inline blame in units of em widths.
-      "padding": 7,
+      "padding": 3,
       // Whether or not to display the git commit summary on the same line.
-      "show_commit_summary": false,
+      "show_commit_summary": true,
       // The minimum column number to show the inline blame information at
       "min_column": 0,
     },

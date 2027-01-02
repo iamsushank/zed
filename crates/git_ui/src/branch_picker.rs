@@ -2,6 +2,7 @@ use editor::Editor;
 use fuzzy_nucleo::StringMatchCandidate;
 
 use collections::{HashMap, HashSet};
+use git::local_changes::SwitchOperation;
 use git::repository::{Branch, delete_branch_flag};
 use git::{GitHostingProviderRegistry, normalize_branch_name, parse_git_remote_url};
 use gpui::http_client::Url;
@@ -34,6 +35,7 @@ use crate::branch_tree::{
     save_favorites,
 };
 use crate::shelf_ui::{has_conflicts, report_git_failure};
+use crate::smart_checkout;
 use git_ui_core::notifications::show_error_toast;
 
 actions!(
@@ -1788,6 +1790,19 @@ impl BranchListDelegate {
         };
         let new_branch_name = normalize_branch_name(&new_branch_name);
         let base_branch = from_branch.map(|b| b.to_string());
+        // A new branch at HEAD changes no file.
+        if let Some(base) = &base_branch {
+            self.switch(
+                SwitchOperation::NewBranch {
+                    name: new_branch_name,
+                    base: base.clone(),
+                },
+                window,
+                cx,
+            );
+            cx.emit(DismissEvent);
+            return;
+        }
         cx.spawn(async move |_, cx| {
             repo.update(cx, |repo, _| {
                 repo.create_branch(new_branch_name, base_branch)
@@ -1958,36 +1973,26 @@ impl BranchListDelegate {
             .detach();
     }
 
-    fn checkout_and_rebase(&self, branch: Branch, onto: String, window: &mut Window, cx: &mut App) {
+    /// A checkout or merge, which asks what to do if local changes are in its way.
+    fn switch(&self, operation: SwitchOperation, window: &mut Window, cx: &mut App) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
         let workspace = self.workspace.clone();
         let had_conflicts = has_conflicts(repo.read(cx));
+        let command = match &operation {
+            SwitchOperation::Branch(name) => format!("checkout {name}"),
+            SwitchOperation::Detached(revision) => format!("checkout --detach {revision}"),
+            SwitchOperation::NewBranch { name, base } => format!("switch -c {name} {base}"),
+            SwitchOperation::Merge(branch) => format!("merge {branch}"),
+            SwitchOperation::CheckoutAndRebase { branch, onto } => {
+                format!("checkout {branch} && git rebase {onto}")
+            }
+        };
         window
             .spawn(cx, async move |cx| {
-                let checkout = repo
-                    .update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
-                    .await;
-                let result = match checkout {
-                    Ok(Ok(())) => repo
-                        .update(cx, |repo, _| repo.rebase_onto(onto.clone()))
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .and_then(|result| result),
-                    Ok(Err(error)) => Err(error),
-                    Err(error) => Err(anyhow::Error::from(error)),
-                };
-                if let Err(error) = result {
-                    report_git_failure(
-                        &workspace,
-                        &repo,
-                        had_conflicts,
-                        format!("checkout {} && git rebase {onto}", branch.name()),
-                        error,
-                        cx,
-                    )
-                    .await;
+                if let Err(error) = smart_checkout::switch(&workspace, &repo, operation, cx).await {
+                    report_git_failure(&workspace, &repo, had_conflicts, command, error, cx).await;
                 }
             })
             .detach();
@@ -2064,7 +2069,14 @@ impl BranchListDelegate {
                     .map(|branch| self.unambiguous_name(branch))
                     .or_else(|| self.head_commit(cx));
                 if let Some(onto) = onto {
-                    self.checkout_and_rebase(target, onto, window, cx);
+                    self.switch(
+                        SwitchOperation::CheckoutAndRebase {
+                            branch: target.name().to_string(),
+                            onto,
+                        },
+                        window,
+                        cx,
+                    );
                 }
             }
             BranchMenuItem::RebaseCurrentOnto => {
@@ -2076,12 +2088,7 @@ impl BranchListDelegate {
                 );
             }
             BranchMenuItem::MergeIntoCurrent => {
-                self.spawn_repo_job(
-                    format!("merge {target_name}"),
-                    move |repo| repo.merge_branch(target_name),
-                    window,
-                    cx,
-                );
+                self.switch(SwitchOperation::Merge(target_name), window, cx);
             }
             BranchMenuItem::PullUsingRebase | BranchMenuItem::PullUsingMerge => {
                 let rebase = item == BranchMenuItem::PullUsingRebase;
@@ -2159,12 +2166,7 @@ impl BranchListDelegate {
             }
             BranchMenuItem::MergeIntoCurrent => {
                 // Git prefers the tag if a branch has the same name.
-                self.spawn_repo_job(
-                    format!("merge {tag}"),
-                    move |repo| repo.merge_branch(tag),
-                    window,
-                    cx,
-                );
+                self.switch(SwitchOperation::Merge(tag), window, cx);
             }
             BranchMenuItem::Delete => {
                 operations.delete_tag(tag, window, cx);
@@ -2181,12 +2183,7 @@ impl BranchListDelegate {
 
     fn checkout_tag(&self, tag: &str, window: &mut Window, cx: &mut App) {
         let revision = NamedRevision::tag(tag).reference.to_string();
-        self.spawn_repo_job(
-            format!("checkout --detach {tag}"),
-            move |repo| repo.checkout_revision(revision),
-            window,
-            cx,
-        );
+        self.switch(SwitchOperation::Detached(revision), window, cx);
     }
 
     /// Returns whether the popup should stay open, to ask for the name of a new branch.
@@ -2201,16 +2198,11 @@ impl BranchListDelegate {
             self.enter_prompt_state(PickerState::CreateBranch, window, cx);
             return true;
         }
-        let Some(repo) = self.repo.clone() else {
-            return false;
-        };
-        cx.spawn(async move |_, cx| {
-            repo.update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
-                .await??;
-
-            anyhow::Ok(())
-        })
-        .detach_and_prompt_err("Failed to change branch", window, cx, |_, _, _| None);
+        self.switch(
+            SwitchOperation::Branch(branch.name().to_string()),
+            window,
+            cx,
+        );
         false
     }
 
@@ -2246,6 +2238,7 @@ impl BranchListDelegate {
         }
 
         let workspace = self.workspace.clone();
+        let operations = self.operations();
 
         cx.spawn_in(window, async move |picker, cx| {
             if branch.is_head {
@@ -2310,6 +2303,12 @@ impl BranchListDelegate {
                 }
 
                 return Ok(());
+            }
+
+            if let Some(operations) = operations {
+                cx.update(|_, cx| {
+                    operations.offer_to_restore_branch(&branch, attempted_force, cx)
+                })?;
             }
 
             picker.update_in(cx, |picker, _, cx| {
@@ -3242,12 +3241,7 @@ impl PickerDelegate for BranchListDelegate {
                 }
                 PickerState::CheckoutRevision => {
                     let revision = value.clone();
-                    self.spawn_repo_job(
-                        format!("checkout --detach {revision}"),
-                        move |repo| repo.checkout_revision(revision),
-                        window,
-                        cx,
-                    );
+                    self.switch(SwitchOperation::Detached(revision), window, cx);
                 }
                 _ => return,
             },

@@ -2,7 +2,8 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, Rems,
-    SharedString, Styled, Task, TaskExt, Window, linear_color_stop, linear_gradient,
+    SharedString, Styled, StyledImage as _, Task, TaskExt, Window, canvas, img, linear_color_stop,
+    linear_gradient,
 };
 use platform_title_bar::TitleBarSettings;
 use project::{Project, TaskSourceKind};
@@ -24,6 +25,7 @@ use crate::TitleBar;
 use workspace::{
     Workspace,
     tasks::{RunExecutor, run_executor_unavailable, run_executors_for},
+    welcome::ProjectGlow,
 };
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
@@ -41,18 +43,48 @@ const RUN_CONFIG_RECENT_KEY_PREFIX: &str = "run_configuration_recent:";
 pub(crate) fn toolbar_chevron() -> Icon {
     Icon::new(IconName::ChevronDown)
         .size(IconSize::Medium)
-        .color(Color::Muted)
+        .color(Color::Placeholder)
 }
 
-fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
-    let start = workspace::welcome::project_color(name);
-    let end = gpui::hsla(
-        (start.h + 0.06) % 1.0,
-        start.s,
-        (start.l - 0.08).max(0.22),
-        1.,
-    );
+/// Run and Debug are drawn in the colors of their files, which an icon name cannot carry.
+fn launch_button(
+    id: &'static str,
+    drawing: &'static str,
+    enabled: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
+    let suffix = if cx.theme().appearance().is_light() {
+        ""
+    } else {
+        "_dark"
+    };
+    let hover = cx.theme().colors().ghost_element_hover;
     h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .justify_center()
+        .size(TOOLBAR_BUTTON_SIZE)
+        .rounded(px(TOOLBAR_BUTTON_RADIUS))
+        .role(gpui::Role::Button)
+        .when(enabled, |this| {
+            this.cursor_pointer().hover(move |style| style.bg(hover))
+        })
+        .child(
+            img(format!("icons/toolbar/{drawing}{suffix}.svg"))
+                .size(TOOLBAR_ICON_SIZE)
+                .when(!enabled, |this| this.grayscale(true).opacity(0.4)),
+        )
+}
+
+fn render_project_avatar(
+    name: &str,
+    glow: Option<ProjectGlow>,
+    cx: &gpui::App,
+) -> impl IntoElement {
+    let (start, end) = workspace::welcome::project_colors(name);
+    h_flex()
+        .relative()
         .flex_none()
         .justify_center()
         .size(spec_rems(20.))
@@ -66,6 +98,16 @@ fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
         .text_size(spec_rems(13.))
         .text_color(gpui::white())
         .child(workspace::welcome::project_initials(name))
+        .when_some(glow, |this, glow| {
+            this.child(
+                canvas(
+                    move |bounds, _, _| glow.set(Some((bounds.center().x, start))),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
 }
 
 impl TitleBar {
@@ -78,10 +120,15 @@ impl TitleBar {
         let show_badge = TitleBarSettings::get_global(cx).main_toolbar && is_project_selected;
         let show_chevron = self.worktree_count(cx) > 1 || show_badge;
         let label_color = if is_project_selected {
-            Color::Default
+            Color::Strong
         } else {
             Color::Muted
         };
+
+        let glow = self
+            .workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).project_glow());
 
         ButtonLike::new("project_name_trigger")
             .tab_index(0isize)
@@ -93,7 +140,7 @@ impl TitleBar {
                     .pr(spec_rems(2.))
                     .gap(spec_rems(6.))
                     .when(show_badge, |this| {
-                        this.child(render_project_avatar(display_name, cx))
+                        this.child(render_project_avatar(display_name, glow, cx))
                     })
                     .child(
                         h_flex()
@@ -859,9 +906,9 @@ impl TitleBar {
                                         div()
                                             .min_w_0()
                                             .overflow_hidden()
-                                            .child(Label::new(label).color(Color::Default)),
+                                            .child(Label::new(label).color(Color::Strong)),
                                     )
-                                    .child(toolbar_chevron()),
+                                    .child(toolbar_chevron().color(Color::Subtle)),
                             ),
                     ),
                 Tooltip::text("Run/Debug Configurations"),
@@ -925,7 +972,7 @@ impl TitleBar {
             .gap(spec_rems(10.))
             .items_center()
             .child(
-                IconButton::new("main-toolbar-build", IconName::ToolHammer)
+                IconButton::new("main-toolbar-build", IconName::BuildProject)
                     .icon_size(IconSize::Custom(TOOLBAR_ICON_SIZE))
                     .size(ButtonSize::Large)
                     .width(TOOLBAR_BUTTON_SIZE)
@@ -938,115 +985,99 @@ impl TitleBar {
                 h_flex()
                     .gap(spec_rems(4.))
                     .child(self.render_run_configuration_selector(&running_labels, cx))
-                    .when(current_running, |this| {
-                        this.child(
-                            h_flex()
-                                .id("main-toolbar-rerun")
-                                .mx(px(2.))
-                                .size(TOOLBAR_BUTTON_SIZE)
-                                .rounded(px(TOOLBAR_BUTTON_RADIUS))
-                                .bg(success_color)
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .tooltip(Tooltip::text(rerun_tooltip))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_current_configuration(window, cx)
-                                }))
-                                .child(
-                                    Icon::new(IconName::Rerun)
-                                        .size(IconSize::Medium)
-                                        .color(Color::Custom(on_filled_color)),
-                                ),
-                        )
-                    })
-                    .when(!current_running, |this| {
-                        this.child(
-                            IconButton::new("main-toolbar-run", IconName::PlayOutlined)
-                                .icon_size(IconSize::Custom(TOOLBAR_ICON_SIZE))
-                                .size(ButtonSize::Large)
-                                .width(TOOLBAR_BUTTON_SIZE)
-                                .hover_background(hover_bg)
-                                .icon_color(if has_selection {
-                                    Color::Success
-                                } else {
-                                    Color::Disabled
-                                })
-                                .disabled(!has_selection)
-                                .aria_label(run_tooltip.clone())
-                                .tooltip(Tooltip::text(run_tooltip))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_current_configuration(window, cx)
-                                })),
-                        )
-                        .child(
-                            IconButton::new("main-toolbar-debug", IconName::Debug)
-                                .icon_size(IconSize::Custom(TOOLBAR_ICON_SIZE))
-                                .size(ButtonSize::Large)
-                                .width(TOOLBAR_BUTTON_SIZE)
-                                .hover_background(hover_bg)
-                                .icon_color(if has_selection && current_debuggable {
-                                    Color::Default
-                                } else {
-                                    Color::Disabled
-                                })
-                                .disabled(!has_selection || !current_debuggable)
-                                .aria_label(debug_tooltip.clone())
-                                .tooltip(Tooltip::text(debug_tooltip))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.debug_current_configuration(window, cx)
-                                })),
-                        )
-                    })
-                    .child(if running_count > 0 {
-                        div()
-                            .relative()
-                            .flex_none()
-                            .mx(px(2.))
-                            .child(
-                                h_flex()
-                                    .id("main-toolbar-stop")
-                                    .size(TOOLBAR_BUTTON_SIZE)
-                                    .rounded(px(TOOLBAR_BUTTON_RADIUS))
-                                    .bg(error_color)
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.9))
-                                    .tooltip(Tooltip::text(stop_tooltip))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.stop_running_tasks(window, cx)
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::Stop)
-                                            .size(IconSize::Medium)
-                                            .color(Color::Custom(on_filled_color)),
-                                    ),
-                            )
-                            .when(running_count > 1, |this| {
+                    .child(
+                        h_flex()
+                            .gap(spec_rems(10.))
+                            .when(current_running, |this| {
                                 this.child(
-                                    div().absolute().right(px(6.)).bottom(px(3.)).child(
-                                        Label::new(running_count.to_string())
-                                            .size(LabelSize::XSmall)
-                                            .weight(FontWeight::SEMIBOLD)
-                                            .color(Color::Custom(on_filled_color)),
-                                    ),
+                                    h_flex()
+                                        .id("main-toolbar-rerun")
+                                        .mx(px(2.))
+                                        .size(TOOLBAR_BUTTON_SIZE)
+                                        .rounded(px(TOOLBAR_BUTTON_RADIUS))
+                                        .bg(success_color)
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.9))
+                                        .tooltip(Tooltip::text(rerun_tooltip))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run_current_configuration(window, cx)
+                                        }))
+                                        .child(
+                                            Icon::new(IconName::Rerun)
+                                                .size(IconSize::Medium)
+                                                .color(Color::Custom(on_filled_color)),
+                                        ),
                                 )
                             })
-                            .into_any_element()
-                    } else {
-                        IconButton::new("main-toolbar-stop", IconName::Stop)
-                            .icon_size(IconSize::Custom(TOOLBAR_ICON_SIZE))
-                            .size(ButtonSize::Large)
-                            .width(TOOLBAR_BUTTON_SIZE)
-                            .icon_color(Color::Disabled)
-                            .disabled(true)
-                            .aria_label(stop_tooltip.clone())
-                            .tooltip(Tooltip::text(stop_tooltip))
-                            .into_any_element()
-                    })
-                    .child(self.render_more_menu(cx)),
+                            .when(!current_running, |this| {
+                                let debug_enabled = has_selection && current_debuggable;
+                                this.child(
+                                    launch_button("main-toolbar-run", "run", has_selection, cx)
+                                        .aria_label(run_tooltip.clone())
+                                        .tooltip(Tooltip::text(run_tooltip))
+                                        .when(has_selection, |this| {
+                                            this.on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_current_configuration(window, cx)
+                                            }))
+                                        }),
+                                )
+                                .child(
+                                    launch_button("main-toolbar-debug", "debug", debug_enabled, cx)
+                                        .aria_label(debug_tooltip.clone())
+                                        .tooltip(Tooltip::text(debug_tooltip))
+                                        .when(debug_enabled, |this| {
+                                            this.on_click(cx.listener(|this, _, window, cx| {
+                                                this.debug_current_configuration(window, cx)
+                                            }))
+                                        }),
+                                )
+                            })
+                            .when(running_count > 0, |this| {
+                                this.child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .mx(px(2.))
+                                        .child(
+                                            h_flex()
+                                                .id("main-toolbar-stop")
+                                                .size(TOOLBAR_BUTTON_SIZE)
+                                                .rounded(px(TOOLBAR_BUTTON_RADIUS))
+                                                .bg(error_color)
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.opacity(0.9))
+                                                .tooltip(Tooltip::text(stop_tooltip))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.stop_running_tasks(window, cx)
+                                                }))
+                                                .child(
+                                                    Icon::new(IconName::Stop)
+                                                        .size(IconSize::Medium)
+                                                        .color(Color::Custom(on_filled_color)),
+                                                ),
+                                        )
+                                        .when(running_count > 1, |this| {
+                                            this.child(
+                                                div()
+                                                    .absolute()
+                                                    .right(px(6.))
+                                                    .bottom(px(3.))
+                                                    .child(
+                                                        Label::new(running_count.to_string())
+                                                            .size(LabelSize::XSmall)
+                                                            .weight(FontWeight::SEMIBOLD)
+                                                            .color(Color::Custom(on_filled_color)),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .child(self.render_more_menu(cx)),
+                    ),
             )
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)

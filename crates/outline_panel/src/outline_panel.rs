@@ -56,7 +56,7 @@ use ui::{
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
     OpenInTerminal, WeakItemHandle, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_title},
     item::ItemHandle,
     searchable::{SearchEvent, SearchableItem},
 };
@@ -2588,7 +2588,7 @@ impl OutlinePanel {
         let parent = self.parent_outline(outline);
         let icon = h_flex()
             .flex_none()
-            .gap_0p5()
+            .gap(spec_rems(4.))
             .child(chevron)
             .child(symbol_icon(outline_kind(outline, parent), cx))
             .into_any_element();
@@ -2996,7 +2996,7 @@ impl OutlinePanel {
 
         h_flex()
             .flex_none()
-            .gap_0p5()
+            .gap(spec_rems(4.))
             .child(leading)
             .children(trailing)
             .into_any_element()
@@ -3032,7 +3032,7 @@ impl OutlinePanel {
 
         h_flex()
             .flex_none()
-            .gap_0p5()
+            .gap(spec_rems(4.))
             .children(expand_collapse_icon)
             .children(icon)
             .into_any_element()
@@ -3054,6 +3054,16 @@ impl OutlinePanel {
             PanelEntry::Fs(FsEntry::File(file)) => file.is_deleted,
             _ => false,
         };
+        let colors = cx.theme().colors();
+        // The selection turns grey while the focus is somewhere else.
+        let selected_color = is_active.then(|| {
+            if self.focus_handle.contains_focused(window, cx) {
+                colors.element_selected
+            } else {
+                ui::inactive_selection_color(cx)
+            }
+        });
+        let hover_color = colors.ghost_element_hover;
         div()
             .text_ui(cx)
             .id(item_id.clone())
@@ -3078,6 +3088,8 @@ impl OutlinePanel {
             .cursor_pointer()
             .child(
                 ListItem::new(item_id)
+                    .tree_row()
+                    .selectable(false)
                     .indent_level(depth)
                     .indent_step_size(px(settings.indent_size))
                     .toggle_state(is_active)
@@ -3092,7 +3104,7 @@ impl OutlinePanel {
                             )
                             .child(
                                 h_flex()
-                                    .h_6()
+                                    .h(spec_rems(24.))
                                     .child(label_element)
                                     .ml_1()
                                     .when(is_deleted, |this| this.line_through())
@@ -3113,21 +3125,11 @@ impl OutlinePanel {
                         },
                     )),
             )
-            .border_1()
-            .border_r_2()
-            .rounded_none()
-            .hover(|style| {
-                if is_active {
-                    style
-                } else {
-                    let hover_color = cx.theme().colors().ghost_element_hover;
-                    style.bg(hover_color).border_color(hover_color)
-                }
+            .rounded(px(4.))
+            .map(|this| match selected_color {
+                Some(selected_color) => this.bg(selected_color),
+                None => this.hover(move |style| style.bg(hover_color)),
             })
-            .when(
-                is_active && self.focus_handle.contains_focused(window, cx),
-                |div| div.border_color(cx.theme().colors().panel_focused_border),
-            )
     }
 
     fn entry_name(&self, worktree_id: &WorktreeId, entry: &FsEntryPath, cx: &App) -> String {
@@ -5435,6 +5437,7 @@ impl OutlinePanel {
                 .with_sizing_behavior(ListSizingBehavior::Infer)
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .with_width_from_item(self.max_width_item_index)
+                .px(spec_rems(12.))
                 .track_scroll(&self.scroll_handle)
                 .when(show_indent_guides, |list| {
                     list.with_decoration(
@@ -5448,7 +5451,8 @@ impl OutlinePanel {
                                 }
                             })
                             .with_render_fn(cx.entity(), move |outline_panel, params, _, _| {
-                                const LEFT_OFFSET: Pixels = ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                // Puts a guide under the middle of the arrow of its level.
+                                let left_offset = ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET - px(8.);
 
                                 let indent_size = params.indent_size;
                                 let item_height = params.item_height;
@@ -5464,7 +5468,7 @@ impl OutlinePanel {
                                     .map(|(ix, layout)| {
                                         let bounds = Bounds::new(
                                             point(
-                                                layout.offset.x * indent_size + LEFT_OFFSET,
+                                                layout.offset.x * indent_size + left_offset,
                                                 layout.offset.y * item_height,
                                             ),
                                             size(px(1.), layout.length * item_height),
@@ -6049,7 +6053,7 @@ impl Render for OutlinePanel {
                 tool_window_header()
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child(Label::new("Structure")),
+                    .child(tool_window_title("Structure")),
             )
             .child(self.render_filter_footer(pinned, cx))
             .when_some(search_query_text, |outline_panel, query_text| {
@@ -13845,7 +13849,7 @@ test/
         let bounds = render_outline_row(panel, entry, cx);
         let position = point(
             if click_arrow {
-                bounds.left() + px(15.)
+                bounds.left() + px(8.)
             } else {
                 bounds.center().x
             },

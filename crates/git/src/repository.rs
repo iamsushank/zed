@@ -1,7 +1,10 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::integrate::{self, FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit};
+use crate::local_changes::{self, LocalChangesOutcome, LocalChangesRequest};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
+use crate::push::{self, Outgoing, PushPreview, PushQuery, PushedFile};
 use crate::rebase::{self, RebaseRange, RebaseStep};
 use crate::stash::GitStash;
 use crate::status::{
@@ -946,6 +949,27 @@ pub trait GitRepository: Send + Sync {
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
 
+    /// Deletes a tag on a remote, unless it points elsewhere there than to `target`.
+    fn delete_remote_tag(
+        &self,
+        _remote: String,
+        _tag: String,
+        _target: String,
+        _askpass: AskPassDelegate,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<()>> {
+        async { anyhow::bail!("Not supported by this repository") }.boxed()
+    }
+
+    fn local_changes(
+        &self,
+        _request: LocalChangesRequest,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        async { anyhow::bail!("Not supported by this repository") }.boxed()
+    }
+
     fn check_access(&self) -> BoxFuture<'_, Result<GitAccess>> {
         async move { Ok(GitAccess::Yes) }.boxed()
     }
@@ -1049,12 +1073,14 @@ pub trait GitRepository: Send + Sync {
         path: RepoPath,
         content: Rope,
         line_ending: LineEnding,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>>;
 
     fn blame_at_revision(
         &self,
         path: RepoPath,
         revision: Oid,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>>;
 
     /// Returns the absolute path to the repository. For worktrees, this will be the path to the
@@ -1171,6 +1197,26 @@ pub trait GitRepository: Send + Sync {
 
     fn get_all_remotes(&self) -> BoxFuture<'_, Result<Vec<Remote>>>;
 
+    /// Runs Update Project, Pull, Merge or Rebase. One that stopped at conflicts has not failed.
+    fn integrate(
+        &self,
+        _command: IntegrationCommand,
+        _askpass: Option<AskPassDelegate>,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<IntegrationReport>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// Looks up a revision as it is typed. `None` if it names no commit.
+    fn find_commit(&self, _revision: String) -> BoxFuture<'_, Result<Option<FoundCommit>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn edit_remote(&self, _edit: RemoteEdit) -> BoxFuture<'_, Result<()>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     fn remove_remote(&self, name: String) -> BoxFuture<'_, Result<()>>;
 
     fn create_remote(&self, name: String, url: String) -> BoxFuture<'_, Result<()>>;
@@ -1268,6 +1314,34 @@ pub trait GitRepository: Send + Sync {
         _message: String,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn push_preview(&self, _query: PushQuery) -> BoxFuture<'_, Result<PushPreview>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn push_outgoing(
+        &self,
+        _tip: String,
+        _remote: String,
+        _target: String,
+    ) -> BoxFuture<'_, Result<Outgoing>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn push_changed_files(&self, _commits: Vec<String>) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// Runs `git push` or the `git pull` after a rejected one, as `crate::push` builds them.
+    fn run_push_command(
+        &self,
+        _arguments: Vec<String>,
+        _askpass: AskPassDelegate,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
@@ -1636,6 +1710,69 @@ impl GitRepository for RealGitRepository {
                 operation::control_operation(&git_binary, &git_dir, kind, control).await
             })
             .boxed()
+    }
+
+    fn push_preview(&self, query: PushQuery) -> BoxFuture<'_, Result<PushPreview>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::preview(&git_binary?, &query).await })
+            .boxed()
+    }
+
+    fn push_outgoing(
+        &self,
+        tip: String,
+        remote: String,
+        target: String,
+    ) -> BoxFuture<'_, Result<Outgoing>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::outgoing(&git_binary?, &tip, &remote, &target).await })
+            .boxed()
+    }
+
+    fn push_changed_files(&self, commits: Vec<String>) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::changed_files(&git_binary?, &commits).await })
+            .boxed()
+    }
+
+    fn run_push_command(
+        &self,
+        arguments: Vec<String>,
+        askpass: AskPassDelegate,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
+        let working_directory = self.command_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        // Note: Do not spawn this command on the background thread, it might pop open the
+        // credential helper which we want to block on.
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH, can't push")?;
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory,
+                git_directory,
+                executor,
+                is_trusted,
+            );
+            git.run_remote_command(Some(askpass), &env, &arguments, |command| {
+                command
+                    // The lines about the references are read, so they must not be translated.
+                    .env("LC_MESSAGES", "C")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+            })
+            .await
+            .map_err(push::without_credentials)
+        }
+        .boxed()
     }
 
     fn run_commit_operation(
@@ -2618,6 +2755,22 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn local_changes(
+        &self,
+        request: LocalChangesRequest,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let mut environment = env.as_ref().clone();
+                // Git must take the prepared messages instead of waiting for an editor.
+                environment.insert("GIT_EDITOR".into(), "true".into());
+                local_changes::run(git?.envs(environment), request).await
+            })
+            .boxed()
+    }
+
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>> {
         let git = self.git_binary_in_worktree();
         self.executor
@@ -2914,56 +3067,7 @@ impl GitRepository for RealGitRepository {
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>> {
         let git_binary = self.git_binary_in_worktree();
         self.executor
-            .spawn(async move {
-                let git_binary = git_binary?;
-                let local_ref = format!("refs/heads/{name}");
-                if git_binary
-                    .run(&["show-ref", "--verify", "--quiet", &local_ref])
-                    .await
-                    .is_ok()
-                {
-                    git_binary.run(&["checkout", &name]).await?;
-                    return anyhow::Ok(());
-                }
-
-                let remote_ref = format!("refs/remotes/{name}");
-                if git_binary
-                    .run(&["show-ref", "--verify", "--quiet", &remote_ref])
-                    .await
-                    .is_ok()
-                {
-                    let name = match git_binary.run(&["symbolic-ref", &remote_ref]).await {
-                        Ok(resolved) => resolved
-                            .strip_prefix("refs/remotes/")
-                            .map(str::to_owned)
-                            .unwrap_or(name),
-                        Err(_) => name,
-                    };
-                    let remotes = git_binary.run(&["remote"]).await?;
-                    let (_, branch_name) = split_remote_branch(&name, remotes.lines())
-                        .or_else(|| name.split_once('/'))
-                        .context("Unexpected branch format")?;
-                    let local_branch_ref = format!("refs/heads/{branch_name}");
-                    if git_binary
-                        .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
-                        .await
-                        .is_ok()
-                    {
-                        git_binary
-                            .run(&["branch", "--set-upstream-to", &name, branch_name])
-                            .await?;
-                    } else {
-                        git_binary
-                            .run(&["branch", "--track", branch_name, &name])
-                            .await?;
-                    }
-
-                    git_binary.run(&["checkout", branch_name]).await?;
-                    return anyhow::Ok(());
-                }
-
-                anyhow::bail!("Branch '{}' not found", name);
-            })
+            .spawn(async move { switch_branch(&git_binary?, name, false).await })
             .boxed()
     }
 
@@ -3113,13 +3217,14 @@ impl GitRepository for RealGitRepository {
         path: RepoPath,
         content: Rope,
         line_ending: LineEnding,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>> {
         let git = self.git_binary_in_worktree();
 
         self.executor
             .spawn(async move {
                 let git = git?;
-                crate::blame::Blame::for_path(&git, &path, &content, line_ending).await
+                crate::blame::Blame::for_path(&git, &path, &content, line_ending, options).await
             })
             .boxed()
     }
@@ -3128,13 +3233,14 @@ impl GitRepository for RealGitRepository {
         &self,
         path: RepoPath,
         revision: Oid,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>> {
         let git = self.git_binary_in_worktree();
 
         self.executor
             .spawn(async move {
                 let git = git?;
-                crate::blame::Blame::for_path_at_revision(&git, &path, revision).await
+                crate::blame::Blame::for_path_at_revision(&git, &path, revision, options).await
             })
             .boxed()
     }
@@ -3558,6 +3664,51 @@ impl GitRepository for RealGitRepository {
         .boxed()
     }
 
+    fn delete_remote_tag(
+        &self,
+        remote: String,
+        tag: String,
+        target: String,
+        askpass: AskPassDelegate,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<()>> {
+        let working_directory = self.command_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH, can't push")?;
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory,
+                git_directory,
+                executor,
+                is_trusted,
+            );
+            let reference = format!("refs/tags/{tag}");
+            let pushed = git
+                .run_remote_command(Some(askpass), &env, &["push"], |command| {
+                    command
+                        .arg(format!("--force-with-lease={reference}:{target}"))
+                        .arg(remote)
+                        .arg(format!(":{reference}"))
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                })
+                .await;
+            match pushed {
+                Err(error) if !format!("{error:#}").contains("remote ref does not exist") => {
+                    Err(error)
+                }
+                _ => Ok(()),
+            }
+        }
+        .boxed()
+    }
+
     fn pull(
         &self,
         branch_name: Option<String>,
@@ -3674,6 +3825,63 @@ impl GitRepository for RealGitRepository {
                     name: remote_name.trim().to_string().into(),
                 }));
             })
+            .boxed()
+    }
+
+    fn integrate(
+        &self,
+        command: IntegrationCommand,
+        askpass: Option<AskPassDelegate>,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<IntegrationReport>> {
+        let working_directory = self.working_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        // Like a pull, not on the background thread: it might ask for credentials.
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH")?;
+            let environment = operation::environment(&env);
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory?,
+                git_directory.clone(),
+                executor,
+                is_trusted,
+            )
+            .envs(environment.clone());
+            let arguments = command.arguments()?;
+            let preparation = integrate::prepare(&git, &git_directory, &command).await?;
+            let result = if command.needs_remote() {
+                git.run_remote_command(askpass, &environment, &arguments, |command| {
+                    command
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                })
+                .await
+                .map(|_| ())
+            } else {
+                git.run(&arguments).await.map(|_| ())
+            };
+            integrate::report(&git, &git_directory, &command, preparation, result).await
+        }
+        .boxed()
+    }
+
+    fn find_commit(&self, revision: String) -> BoxFuture<'_, Result<Option<FoundCommit>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { integrate::find_commit(&git_binary?, &revision).await })
+            .boxed()
+    }
+
+    fn edit_remote(&self, edit: RemoteEdit) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary();
+        self.executor
+            .spawn(async move { integrate::edit_remote(&git_binary, &edit).await })
             .boxed()
     }
 
@@ -4525,7 +4733,7 @@ impl GitBinary {
 
     /// Git, credential helpers, and SSH have separate prompting mechanisms, so
     /// omitting an askpass delegate must configure more than Zed's prompt path.
-    async fn run_remote_command<S>(
+    pub(crate) async fn run_remote_command<S>(
         &self,
         askpass: Option<AskPassDelegate>,
         env: &HashMap<String, String>,
@@ -4715,6 +4923,67 @@ fn access_from_failed_rev_parse(error: GitBinaryCommandError) -> Result<GitAcces
     } else {
         Err(anyhow::Error::from(error))
     }
+}
+
+/// Checks out a local branch, or the local branch of a branch of a remote.
+pub(crate) async fn switch_branch(git_binary: &GitBinary, name: String, force: bool) -> Result<()> {
+    async fn checkout(git_binary: &GitBinary, name: &str, force: bool) -> Result<()> {
+        let mut arguments = vec!["checkout"];
+        if force {
+            arguments.push("--force");
+        }
+        arguments.push(name);
+        git_binary.run(&arguments).await?;
+        Ok(())
+    }
+
+    let local_ref = format!("refs/heads/{name}");
+    if git_binary
+        .run(&["show-ref", "--verify", "--quiet", &local_ref])
+        .await
+        .is_ok()
+    {
+        checkout(git_binary, &name, force).await?;
+        return anyhow::Ok(());
+    }
+
+    let remote_ref = format!("refs/remotes/{name}");
+    if git_binary
+        .run(&["show-ref", "--verify", "--quiet", &remote_ref])
+        .await
+        .is_ok()
+    {
+        let name = match git_binary.run(&["symbolic-ref", &remote_ref]).await {
+            Ok(resolved) => resolved
+                .strip_prefix("refs/remotes/")
+                .map(str::to_owned)
+                .unwrap_or(name),
+            Err(_) => name,
+        };
+        let remotes = git_binary.run(&["remote"]).await?;
+        let (_, branch_name) = split_remote_branch(&name, remotes.lines())
+            .or_else(|| name.split_once('/'))
+            .context("Unexpected branch format")?;
+        let local_branch_ref = format!("refs/heads/{branch_name}");
+        if git_binary
+            .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
+            .await
+            .is_ok()
+        {
+            git_binary
+                .run(&["branch", "--set-upstream-to", &name, branch_name])
+                .await?;
+        } else {
+            git_binary
+                .run(&["branch", "--track", branch_name, &name])
+                .await?;
+        }
+
+        checkout(git_binary, branch_name, force).await?;
+        return anyhow::Ok(());
+    }
+
+    anyhow::bail!("Branch '{}' not found", name);
 }
 
 #[derive(Error, Debug)]
@@ -7319,7 +7588,11 @@ mod tests {
         let second_sha = git_command_output(repo_dir.path(), ["rev-parse", "HEAD"]);
 
         let blame_at_head = repo
-            .blame_at_revision(repo_path(file_name), second_sha.parse().unwrap())
+            .blame_at_revision(
+                repo_path(file_name),
+                second_sha.parse().unwrap(),
+                crate::blame::BlameOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7347,7 +7620,11 @@ mod tests {
         );
 
         let blame_at_first = repo
-            .blame_at_revision(repo_path(file_name), first_sha.parse().unwrap())
+            .blame_at_revision(
+                repo_path(file_name),
+                first_sha.parse().unwrap(),
+                crate::blame::BlameOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7358,6 +7635,69 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(first_sha.clone(), 0..1)]
         );
+    }
+
+    #[gpui::test]
+    async fn test_blame_options(cx: &mut TestAppContext) {
+        use crate::blame::{BlameMovement, BlameOptions};
+
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_init_repo(repo_dir.path());
+        let moved = "a long line which is moved to another place in this file\n";
+        let kept = "a long line which stays where it has been all along\n";
+        fs::write(repo_dir.path().join("file.txt"), format!("{moved}{kept}")).unwrap();
+        git_command(repo_dir.path(), ["add", "-A"]);
+        git_command(repo_dir.path(), ["commit", "-m", "First commit"]);
+        let first_sha = git_command_output(repo_dir.path(), ["rev-parse", "HEAD"]);
+        let repo = RealGitRepository::new(
+            &repo_dir.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        let committed_lines = async |content: String, options: BlameOptions| {
+            repo.blame(
+                repo_path("file.txt"),
+                Rope::from(content),
+                LineEnding::Unix,
+                options,
+            )
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|entry| entry.sha.to_string() == first_sha)
+            .map(|entry| entry.range.len())
+            .sum::<usize>()
+        };
+
+        let indented = format!("    {moved}{kept}");
+        assert_eq!(
+            committed_lines(indented.clone(), BlameOptions::default()).await,
+            2
+        );
+        let keep_whitespace = BlameOptions {
+            ignore_whitespace: false,
+            movement: BlameMovement::None,
+        };
+        assert_eq!(committed_lines(indented, keep_whitespace).await, 1);
+
+        let swapped = format!("{kept}{moved}");
+        assert_eq!(
+            committed_lines(swapped.clone(), BlameOptions::default()).await,
+            1
+        );
+        for movement in [BlameMovement::WithinFile, BlameMovement::AcrossFiles] {
+            let options = BlameOptions {
+                ignore_whitespace: true,
+                movement,
+            };
+            assert_eq!(committed_lines(swapped.clone(), options).await, 2);
+        }
     }
 
     #[gpui::test]
@@ -7384,6 +7724,7 @@ mod tests {
                 repo_path("untracked.txt"),
                 Rope::from("line\n".repeat(1 << 20)),
                 LineEnding::Unix,
+                crate::blame::BlameOptions::default(),
             )
             .await
             .unwrap();
