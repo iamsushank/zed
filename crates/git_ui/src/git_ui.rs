@@ -59,6 +59,7 @@ pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod git_tool_window;
+mod integration;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -76,6 +77,7 @@ pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
 pub mod unstaged_diff;
+mod update_dialog;
 mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;
@@ -233,12 +235,7 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
-                });
+                update_dialog::show(workspace, window, cx);
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
@@ -1752,6 +1749,8 @@ mod history_action_tests;
 
 #[cfg(test)]
 mod operation_tests;
+#[cfg(test)]
+mod pull_tests;
 
 #[cfg(test)]
 mod worktrees_tab_tests;

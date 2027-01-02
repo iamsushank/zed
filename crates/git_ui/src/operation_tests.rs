@@ -532,7 +532,7 @@ async fn pull_asks_where_to_pull_from(cx: &mut TestAppContext) {
         })
     })
     .await;
-    cx.dispatch_action(::git::Pull);
+    cx.dispatch_action(::git::PullRebase);
     let prompt = fixture
         .modal::<crate::picker_prompt::PickerPrompt>(cx)
         .await;

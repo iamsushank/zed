@@ -1015,6 +1015,16 @@ pub struct GitPanelSettingsContent {
     ///
     /// Default: expanded
     pub commit_editor: Option<GitPanelCommitEditor>,
+
+    /// How Update Project takes in the incoming changes.
+    ///
+    /// Default: merge
+    pub update_method: Option<GitUpdateMethod>,
+
+    /// Whether Update Project asks how to update before it does.
+    ///
+    /// Default: true
+    pub show_update_options: Option<bool>,
 }
 
 #[with_fallible_options]

@@ -6419,6 +6419,7 @@ dependencies = [
  "merge_editor",
  "multi_buffer",
  "notifications",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",

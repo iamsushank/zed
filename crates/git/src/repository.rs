@@ -1,4 +1,5 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::integrate::{self, FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
@@ -1170,6 +1171,26 @@ pub trait GitRepository: Send + Sync {
     fn get_branch_remote(&self, branch: String) -> BoxFuture<'_, Result<Option<Remote>>>;
 
     fn get_all_remotes(&self) -> BoxFuture<'_, Result<Vec<Remote>>>;
+
+    /// Runs Update Project, Pull, Merge or Rebase. One that stopped at conflicts has not failed.
+    fn integrate(
+        &self,
+        _command: IntegrationCommand,
+        _askpass: Option<AskPassDelegate>,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<IntegrationReport>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// Looks up a revision as it is typed. `None` if it names no commit.
+    fn find_commit(&self, _revision: String) -> BoxFuture<'_, Result<Option<FoundCommit>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn edit_remote(&self, _edit: RemoteEdit) -> BoxFuture<'_, Result<()>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
 
     fn remove_remote(&self, name: String) -> BoxFuture<'_, Result<()>>;
 
@@ -3674,6 +3695,63 @@ impl GitRepository for RealGitRepository {
                     name: remote_name.trim().to_string().into(),
                 }));
             })
+            .boxed()
+    }
+
+    fn integrate(
+        &self,
+        command: IntegrationCommand,
+        askpass: Option<AskPassDelegate>,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<IntegrationReport>> {
+        let working_directory = self.working_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        // Like a pull, not on the background thread: it might ask for credentials.
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH")?;
+            let environment = operation::environment(&env);
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory?,
+                git_directory.clone(),
+                executor,
+                is_trusted,
+            )
+            .envs(environment.clone());
+            let arguments = command.arguments()?;
+            let preparation = integrate::prepare(&git, &git_directory, &command).await?;
+            let result = if command.needs_remote() {
+                git.run_remote_command(askpass, &environment, &arguments, |command| {
+                    command
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                })
+                .await
+                .map(|_| ())
+            } else {
+                git.run(&arguments).await.map(|_| ())
+            };
+            integrate::report(&git, &git_directory, &command, preparation, result).await
+        }
+        .boxed()
+    }
+
+    fn find_commit(&self, revision: String) -> BoxFuture<'_, Result<Option<FoundCommit>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { integrate::find_commit(&git_binary?, &revision).await })
+            .boxed()
+    }
+
+    fn edit_remote(&self, edit: RemoteEdit) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary();
+        self.executor
+            .spawn(async move { integrate::edit_remote(&git_binary, &edit).await })
             .boxed()
     }
 

@@ -6876,9 +6876,37 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn git_panel_section() -> [SettingsPageItem; 21] {
+    fn git_panel_section() -> [SettingsPageItem; 23] {
         [
             SettingsPageItem::SectionHeader("Commit"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Update Method",
+                description: "How Update Project takes in the incoming changes.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("git_panel.update_method"),
+                    pick: |content| content.git_panel.as_ref()?.update_method.as_ref(),
+                    write: |content, value, _| {
+                        content.git_panel.get_or_insert_default().update_method = value
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Options Before Update",
+                description: "Ask how to update before Update Project does it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("git_panel.show_update_options"),
+                    pick: |content| content.git_panel.as_ref()?.show_update_options.as_ref(),
+                    write: |content, value, _| {
+                        content.git_panel.get_or_insert_default().show_update_options = value
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Date Style",
                 description: "Show relative or absolute dates in commit history.",
