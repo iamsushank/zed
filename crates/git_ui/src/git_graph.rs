@@ -924,6 +924,8 @@ pub(crate) enum CommitRelation {
     Child,
 }
 
+const LINE_BLOCK_ROWS: usize = 128;
+
 enum AllCommitCount {
     NotLoaded,
     Loading(usize),
@@ -1017,6 +1019,9 @@ struct GraphData {
     /// Commits of the current branch that were not added yet. Children come before their
     /// parents, so one pass finds the whole branch.
     head_branch_parents: HashSet<Oid>,
+    remote_branch_names: HashSet<String>,
+    /// For each block of `LINE_BLOCK_ROWS` rows, the indices of the lines that touch it.
+    line_blocks: Vec<Vec<usize>>,
     /// How many commits there were when all of them were last coloured.
     colored_count: usize,
     #[cfg(test)]
@@ -1039,6 +1044,8 @@ impl GraphData {
             active_commit_lines_by_parent: HashMap::default(),
             tracks_head_branch: false,
             head_branch_parents: HashSet::default(),
+            remote_branch_names: HashSet::default(),
+            line_blocks: Vec::new(),
             colored_count: 0,
             #[cfg(test)]
             recolor_count: 0,
@@ -1057,6 +1064,7 @@ impl GraphData {
         self.parent_to_lanes.clear();
         self.commits.clear();
         self.lines.clear();
+        self.line_blocks.clear();
         self.active_commit_lines.clear();
         self.active_commit_lines_by_parent.clear();
         self.head_branch_parents.clear();
@@ -1075,6 +1083,50 @@ impl GraphData {
             })
     }
 
+    fn push_line(&mut self, line: CommitLine) {
+        let index = self.lines.len();
+        let first_block = line.full_interval.start / LINE_BLOCK_ROWS;
+        let last_block = line.full_interval.end / LINE_BLOCK_ROWS;
+        if self.line_blocks.len() <= last_block {
+            self.line_blocks.resize_with(last_block + 1, Vec::new);
+        }
+        for block in self
+            .line_blocks
+            .iter_mut()
+            .take(last_block + 1)
+            .skip(first_block)
+        {
+            block.push(index);
+        }
+        self.lines.push(Rc::new(line));
+    }
+
+    /// The lines that touch the rows from `first_row` to `last_row`, each once and in the order
+    /// of `lines`, without looking at those far from these rows.
+    fn lines_touching(&self, first_row: usize, last_row: usize) -> Vec<&Rc<CommitLine>> {
+        let first_block = first_row / LINE_BLOCK_ROWS;
+        let block_count = (last_row / LINE_BLOCK_ROWS + 1).saturating_sub(first_block);
+        let mut indices = self
+            .line_blocks
+            .iter()
+            .skip(first_block)
+            .take(block_count)
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        if block_count > 1 {
+            indices.sort_unstable();
+            indices.dedup();
+        }
+        indices
+            .into_iter()
+            .filter_map(|index| self.lines.get(index))
+            .filter(|line| {
+                line.full_interval.start <= last_row && line.full_interval.end >= first_row
+            })
+            .collect()
+    }
+
     /// Takes the names of the remotes from the branches, and recolours if they changed.
     fn set_remotes(&mut self, branches: &[Branch]) {
         let remotes = branches
@@ -1082,6 +1134,11 @@ impl GraphData {
             .filter_map(|branch| branch.remote_name())
             .map(str::to_string)
             .collect::<HashSet<_>>();
+        self.remote_branch_names = branches
+            .iter()
+            .filter(|branch| branch.is_remote())
+            .map(|branch| branch.name().to_string())
+            .collect();
         if self.remotes != remotes {
             self.remotes = remotes;
             self.recolor();
@@ -1229,7 +1286,7 @@ impl GraphData {
                     if let Some(commit_line) =
                         state.to_commit_lines(commit_row, lane_column, commit_lane)
                     {
-                        self.lines.push(Rc::new(commit_line));
+                        self.push_line(commit_line);
                     }
                 }
             }
@@ -2058,6 +2115,8 @@ struct SidebarContent {
     /// The branches of the repository of this Log, and where each is among them by name.
     branches: Arc<[Branch]>,
     branch_indices: HashMap<SharedString, usize>,
+    /// The filter text, in lower case.
+    filter: String,
 }
 
 /// Every group of the branches, except those that hold the selected branch.
@@ -2259,6 +2318,7 @@ impl GitGraph {
             rows,
             branches,
             branch_indices,
+            filter,
         }
     }
 
@@ -2993,8 +3053,17 @@ impl GitGraph {
             date_filter_menu_handle: PopoverMenuHandle::default(),
             paths_filter_menu_handle: PopoverMenuHandle::default(),
         };
-        cx.observe(&this.branch_sidebar_filter, |this, _, cx| {
-            this.invalidate_sidebar();
+        cx.observe(&this.branch_sidebar_filter, |this, editor, cx| {
+            // The editor also notifies while its cursor blinks.
+            let text = editor.read(cx).text(cx).to_lowercase();
+            if this
+                .sidebar_content
+                .borrow()
+                .as_ref()
+                .is_some_and(|content| content.filter != text)
+            {
+                this.invalidate_sidebar();
+            }
             cx.notify();
         })
         .detach();
@@ -5584,12 +5653,8 @@ impl GitGraph {
         let rows = self.graph_data.commits[viewport_range.clone()].to_vec();
         let commit_lines: Vec<_> = self
             .graph_data
-            .lines
-            .iter()
-            .filter(|line| {
-                line.full_interval.start <= viewport_range.end
-                    && line.full_interval.end >= viewport_range.start
-            })
+            .lines_touching(viewport_range.start, viewport_range.end)
+            .into_iter()
             .cloned()
             .collect();
 

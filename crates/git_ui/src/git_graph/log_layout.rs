@@ -558,12 +558,11 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
         row.reserve_lane(commit.lane as f32);
     }
 
-    for line in &data.lines {
-        if line.full_interval.start >= graphs.range.end
-            || line.full_interval.end < graphs.range.start
-        {
-            continue;
-        }
+    let lines = match graphs.range.end.checked_sub(1) {
+        Some(last_row) => data.lines_touching(graphs.range.start, last_row),
+        None => Vec::new(),
+    };
+    for line in lines {
         let color = line.color.get();
         let mut lane = line.child_column as f32;
         let mut row = line.full_interval.start;
@@ -824,25 +823,7 @@ impl GitGraph {
                 (index, self.graph_data.commits.get(index).cloned())
             })
             .collect::<Vec<_>>();
-        let remote_names = repository
-            .as_ref()
-            .filter(|_| {
-                commits.iter().any(|(_, commit)| {
-                    commit
-                        .as_ref()
-                        .is_some_and(|commit| !commit.data.ref_names.is_empty())
-                })
-            })
-            .map(|repository| {
-                repository
-                    .read(cx)
-                    .branch_list
-                    .iter()
-                    .filter(|branch| branch.is_remote())
-                    .map(|branch| branch.name().to_string())
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
+        let remote_names = &self.graph_data.remote_branch_names;
         let marks_current_branch = self.marks_current_branch(cx);
         let is_focused = self.is_list_focused(window, cx);
         let (pixel, layout) = self.log_column_layout(window, cx);
@@ -2456,6 +2437,54 @@ mod tests {
         assert_eq!(data.recolor_count, 1);
         let color = |row: usize| data.commits.get(row).map(|commit| commit.color.get());
         assert_eq!(color(1099), color(999));
+    }
+
+    #[test]
+    fn the_index_of_lines_finds_what_a_walk_over_all_of_them_finds() {
+        // A side branch that spans many blocks beside short merges.
+        let mut history = (2..=1000u32)
+            .rev()
+            .map(|number| {
+                let parents = match number {
+                    1000 => vec![999, 3],
+                    _ if number.is_multiple_of(7) && number > 10 => {
+                        vec![number - 1, number - 5]
+                    }
+                    _ => vec![number - 1],
+                };
+                (number, parents)
+            })
+            .collect::<Vec<_>>();
+        history.push((1, Vec::new()));
+        let edges = history
+            .iter()
+            .map(|(number, parents)| (*number, parents.as_slice(), ""))
+            .collect::<Vec<_>>();
+        let mut data = GraphData::new();
+        data.add_commits(&commits(&edges));
+
+        for (first, last) in [
+            (0, 0),
+            (0, 39),
+            (127, 128),
+            (100, 400),
+            (500, 540),
+            (960, 999),
+        ] {
+            let walked = data
+                .lines
+                .iter()
+                .filter(|line| line.full_interval.start <= last && line.full_interval.end >= first)
+                .map(Rc::as_ptr)
+                .collect::<Vec<_>>();
+            let found = data
+                .lines_touching(first, last)
+                .into_iter()
+                .map(Rc::as_ptr)
+                .collect::<Vec<_>>();
+            assert!(!walked.is_empty());
+            assert_eq!(found, walked, "{first}..={last}");
+        }
     }
 
     /// `count` commits in one line, every fifth of them a merge.
