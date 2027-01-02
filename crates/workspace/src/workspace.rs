@@ -147,7 +147,7 @@ pub use toolbar::{
     PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
 };
 pub use ui;
-use ui::{Tooltip, Window, prelude::*};
+use ui::{Window, prelude::*};
 use url::Url;
 use util::{
     ResultExt, TryFutureExt,
@@ -2046,6 +2046,9 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
+        for dock in [&left_dock, &bottom_dock, &right_dock] {
+            cx.observe(dock, Self::remember_stripe_button).detach();
+        }
         let left_dock_buttons = cx.new(|cx| PanelButtons::new(left_dock.clone(), cx));
         let bottom_dock_buttons = cx.new(|cx| PanelButtons::new(bottom_dock.clone(), cx));
         let right_dock_buttons = cx.new(|cx| PanelButtons::new(right_dock.clone(), cx));
@@ -2735,6 +2738,94 @@ impl Workspace {
         .detach_and_log_err(cx);
     }
 
+    fn stripe_button_storage_key(&self, panel_key: &str) -> Option<String> {
+        let workspace_id = self
+            .database_id()
+            .map(|id| i64::from(id).to_string())
+            .or(self.session_id())?;
+        Some(format!("{workspace_id}:{panel_key}"))
+    }
+
+    fn persisted_stripe_button(&self, panel_key: &str, cx: &App) -> Option<bool> {
+        let key = self.stripe_button_storage_key(panel_key)?;
+        let stored = db::kvp::KeyValueStore::global(cx)
+            .scoped(dock::STRIPE_BUTTON_KEY)
+            .read(&key)
+            .log_err()
+            .flatten()?;
+        serde_json::from_str(&stored).log_err()
+    }
+
+    fn persist_stripe_button(&self, panel_key: &str, shown: bool, cx: &mut App) {
+        let Some(key) = self.stripe_button_storage_key(panel_key) else {
+            return;
+        };
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        cx.background_spawn(async move {
+            let scope = kvp.scoped(dock::STRIPE_BUTTON_KEY);
+            scope.write(key, serde_json::to_string(&shown)?).await
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Opening a tool window adds its button to the stripe.
+    fn remember_stripe_button(&mut self, dock: Entity<Dock>, cx: &mut Context<Self>) {
+        let changed = dock.update(cx, |dock, cx| {
+            let name = dock.visible_panel()?.persistent_name();
+            dock.set_stripe_button(name, true, cx)
+        });
+        if let Some(panel_key) = changed {
+            self.persist_stripe_button(panel_key, true, cx);
+        }
+    }
+
+    pub(crate) fn hide_stripe_button(
+        &mut self,
+        panel_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for dock in self.all_docks().map(Clone::clone) {
+            let changed = dock.update(cx, |dock, cx| {
+                if dock
+                    .visible_panel()
+                    .is_some_and(|panel| panel.persistent_name() == panel_name)
+                {
+                    dock.set_open(false, window, cx);
+                }
+                dock.set_stripe_button(panel_name, false, cx)
+            });
+            if let Some(panel_key) = changed {
+                self.persist_stripe_button(panel_key, false, cx);
+            }
+        }
+        self.focus_center_pane(window, cx);
+        self.serialize_workspace(window, cx);
+    }
+
+    /// Opens and focuses the tool window with this persistent name.
+    pub(crate) fn show_panel(
+        &mut self,
+        panel_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for dock in self.all_docks().map(Clone::clone) {
+            let Some(index) = dock.read(cx).panel_index_for_persistent_name(panel_name, cx) else {
+                continue;
+            };
+            self.dismiss_zoomed_items_to_reveal(Some(dock.read(cx).position()), window, cx);
+            dock.update(cx, |dock, cx| {
+                dock.activate_panel(index, window, cx);
+                dock.set_open(true, window, cx);
+                if let Some(panel) = dock.active_panel() {
+                    panel.activation_focus_handle(cx).focus(window, cx);
+                }
+            });
+            self.serialize_workspace(window, cx);
+        }
+    }
+
     pub fn set_panel_size_state<T: Panel>(
         &mut self,
         size_state: dock::PanelSizeState,
@@ -2910,10 +3001,15 @@ impl Workspace {
                     })
                 });
 
+        let stripe_button = self.persisted_stripe_button(T::panel_key(), cx);
+
         dock.update(cx, |dock, cx| {
             let index = dock.add_panel(panel.clone(), self.weak_self.clone(), window, cx);
             if let Some(size_state) = persisted_size_state {
                 dock.set_panel_size_state(&panel, size_state, cx);
+            }
+            if let Some(shown) = stripe_button {
+                dock.restore_stripe_button(T::panel_key(), shown);
             }
             index
         });
@@ -8481,23 +8577,6 @@ impl Workspace {
         Some(container)
     }
 
-    fn render_problems_stripe_button(cx: &App) -> impl IntoElement {
-        let deploy_action = cx.build_action("diagnostics::Deploy", None).log_err();
-        dock::stripe_button(
-            "problems-stripe-button",
-            IconName::Warning,
-            "Problems",
-            false,
-            cx,
-        )
-        .tooltip(Tooltip::text("Problems"))
-        .on_click(move |_, window, cx| {
-            if let Some(action) = deploy_action.as_ref() {
-                window.dispatch_action(action.boxed_clone(), cx);
-            }
-        })
-    }
-
     fn render_stripe(&self, position: DockPosition, cx: &App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let islands = WorkspaceSettings::get_global(cx).islands_layout;
@@ -8529,9 +8608,16 @@ impl Workspace {
             DockPosition::Right => stripe.child(self.stripe_buttons.right.clone()),
             _ => stripe
                 .child(self.stripe_buttons.left.clone())
+                .child(dock::more_tool_windows(
+                    self.weak_self.clone(),
+                    [
+                        self.left_dock.clone(),
+                        self.bottom_dock.clone(),
+                        self.right_dock.clone(),
+                    ],
+                ))
                 .child(div().flex_1())
-                .child(self.stripe_buttons.bottom.clone())
-                .child(Self::render_problems_stripe_button(cx)),
+                .child(self.stripe_buttons.bottom.clone()),
         }
     }
 
@@ -21035,6 +21121,131 @@ mod tests {
             );
             assert!(!first_panel.read(cx).zoomed);
             assert!(second_panel.read(cx).zoomed);
+        });
+    }
+
+    struct OnUseTestPanel {
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<PanelEvent> for OnUseTestPanel {}
+
+    impl Focusable for OnUseTestPanel {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for OnUseTestPanel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.focus_handle)
+        }
+    }
+
+    impl Panel for OnUseTestPanel {
+        fn persistent_name() -> &'static str {
+            "DebugPanel"
+        }
+
+        fn panel_key() -> &'static str {
+            "DebugPanel"
+        }
+
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Bottom
+        }
+
+        fn position_is_valid(&self, position: DockPosition) -> bool {
+            position == DockPosition::Bottom
+        }
+
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(200.)
+        }
+
+        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+            Some(ui::IconName::Debug)
+        }
+
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            Some("Debug Panel")
+        }
+
+        fn toggle_action(&self) -> Box<dyn Action> {
+            ToggleSecondTestPanel.boxed_clone()
+        }
+
+        fn activation_priority(&self) -> u32 {
+            7
+        }
+    }
+
+    #[gpui::test]
+    async fn test_stripe_buttons_appear_on_use_and_can_be_hidden(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let project = project_with_worktree(cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let unlisted = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace
+                    .all_docks()
+                    .iter()
+                    .flat_map(|dock| dock.read(cx).panels_without_stripe_button(window, cx))
+                    .map(|panel| panel.title.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_random_database_id();
+            let panel = cx.new(|cx| OnUseTestPanel {
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-Debug").is_none());
+        assert_eq!(unlisted(&workspace, cx), ["Debug"]);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_panel("DebugPanel", window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-Debug").is_some());
+        assert_eq!(unlisted(&workspace, cx), Vec::<String>::new());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_panel::<OnUseTestPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("ICON-Debug").is_some(),
+            "a window that was opened once keeps its button"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.persisted_stripe_button("DebugPanel", cx),
+                Some(true)
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_panel("DebugPanel", window, cx);
+            workspace.hide_stripe_button("DebugPanel", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(unlisted(&workspace, cx), ["Debug"]);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.bottom_dock().read(cx).is_open());
+            assert_eq!(
+                workspace.persisted_stripe_button("DebugPanel", cx),
+                Some(false)
+            );
         });
     }
 
