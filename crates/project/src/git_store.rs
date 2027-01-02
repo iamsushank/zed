@@ -9275,6 +9275,42 @@ impl Repository {
         )
     }
 
+    pub fn delete_remote_tag(
+        &mut self,
+        remote: SharedString,
+        tag: String,
+        target: String,
+        askpass: AskPassDelegate,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "delete_remote_tag",
+            Some(format!("git push {remote} :refs/tags/{tag}").into()),
+            move |git_repo, cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .delete_remote_tag(
+                                remote.to_string(),
+                                tag,
+                                target,
+                                askpass,
+                                environment,
+                                cx,
+                            )
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn pull(
         &mut self,
         branch: Option<SharedString>,

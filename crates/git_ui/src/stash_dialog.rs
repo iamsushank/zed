@@ -107,11 +107,22 @@ fn run_request(
                         .update(cx, |workspace, cx| show_message(workspace, success, cx))
                         .log_err();
                 }
-                Ok(LocalChangesOutcome::Conflicts(paths)) => {
+                Ok(
+                    LocalChangesOutcome::Conflicts(paths)
+                    | LocalChangesOutcome::StoppedWithChangesStashed(paths),
+                ) => {
                     workspace
                         .update_in(cx, |_, window, cx| {
                             resolve_conflicts(repository, paths, window, cx)
                         })
+                        .log_err();
+                }
+                Ok(
+                    LocalChangesOutcome::RestoreFailed(message)
+                    | LocalChangesOutcome::CopyFailed(message),
+                ) => {
+                    workspace
+                        .update(cx, |workspace, cx| show_problem(workspace, message, cx))
                         .log_err();
                 }
                 Err(error) => report_failure(&workspace, command, error, cx),

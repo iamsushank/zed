@@ -8,9 +8,11 @@ use crate::{
     git_panel::{GitPanel, RemoteOperationKind},
     picker_prompt,
     shelf_ui::{has_conflicts, report_git_failure, show_message, show_problem},
+    smart_checkout,
 };
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
+use git::local_changes::SwitchOperation;
 use git::operation::Refusal;
 use git::repository::{
     Branch, FetchOptions, LogSource, PushOptions, Remote, UpstreamTracking, split_remote_branch,
@@ -177,13 +179,15 @@ impl BranchOperations {
                 let repository = this.repository.clone();
                 let name = branch.name().to_string();
                 let command = format!("git pull {remote}");
+                let operation = SwitchOperation::Branch(name);
+                if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx).await?
+                {
+                    return Ok(());
+                }
                 this.run_on_remote(
                     RemoteOperationKind::Pull,
                     command,
                     async move |askpass, cx| {
-                        repository
-                            .update(cx, |repository, _| repository.change_branch(name))
-                            .await??;
                         repository
                             .update(cx, |repository, cx| {
                                 repository.pull(None, remote, false, askpass, cx)

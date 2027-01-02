@@ -1,7 +1,10 @@
 //! The dialogs of stashes, of checkouts that local changes are in the way of, and of worktrees.
 
+use crate::branch_operations::BranchOperations;
 use crate::shelf_tests::{Fixture, git, open, open_prepared, wait_until};
+use crate::smart_checkout::LocalChangesDialog;
 use crate::stash_dialog::{StashDialog, UnstashDialog, branch_name_error};
+use git::local_changes::SwitchMode;
 use gpui::{TestAppContext, VisualTestContext};
 
 async fn show_stash_dialog(
@@ -167,4 +170,129 @@ async fn a_stash_that_cannot_be_restored_is_kept(cx: &mut TestAppContext) {
     wait_until("the failure", cx, |cx| !fixture.messages(cx).is_empty()).await;
     assert_eq!(fixture.read("a"), "in the way\n");
     assert_eq!(stash_list(&fixture).len(), 2);
+}
+
+/// `main` with a local change of `a` that the branch `other` changes too.
+fn change_in_the_way(root: &std::path::Path) {
+    std::fs::write(root.join("a"), "1\n2\n3\n4\n5\n").unwrap();
+    git(root, &["add", "a"]);
+    git(root, &["commit", "-q", "-m", "one"]);
+    git(root, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(root.join("a"), "other\n2\n3\n4\n5\n").unwrap();
+    git(root, &["commit", "-q", "-am", "other"]);
+    git(root, &["checkout", "-q", "main"]);
+}
+
+async fn check_out(
+    fixture: &Fixture,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<LocalChangesDialog> {
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    let operations = BranchOperations {
+        workspace: fixture.workspace.downgrade(),
+        repository,
+    };
+    cx.update(|window, cx| operations.checkout_local_branch(name.to_string(), window, cx));
+    fixture.modal::<LocalChangesDialog>(cx).await
+}
+
+fn current_branch(fixture: &Fixture) -> String {
+    git(&fixture.root, &["branch", "--show-current"])
+        .trim()
+        .to_string()
+}
+
+#[gpui::test]
+async fn smart_checkout_brings_the_changes_along(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+    fixture.write("a", "1\n2\n3\n4\nmine\n");
+
+    let dialog = check_out(&fixture, "other", cx).await;
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.files.clone()),
+        ["a"]
+    );
+    dialog.update_in(cx, |dialog, _, cx| dialog.choose(SwitchMode::Smart, cx));
+    fixture.wait_for_message("Checked out other", cx).await;
+
+    assert_eq!(current_branch(&fixture), "other");
+    assert_eq!(fixture.read("a"), "other\n2\n3\n4\nmine\n");
+    assert_eq!(stash_list(&fixture), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn smart_checkout_with_conflicts_keeps_the_stash(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+    fixture.write("a", "mine\n2\n3\n4\n5\n");
+
+    let dialog = check_out(&fixture, "other", cx).await;
+    dialog.update_in(cx, |dialog, _, cx| dialog.choose(SwitchMode::Smart, cx));
+    fixture.wait_for_message("kept in the stash", cx).await;
+
+    assert_eq!(current_branch(&fixture), "other");
+    assert!(fixture.read("a").contains("mine"));
+    assert_eq!(stash_list(&fixture).len(), 1);
+}
+
+#[gpui::test]
+async fn force_checkout_discards_and_cancel_does_nothing(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+    fixture.write("a", "mine\n");
+
+    let dialog = check_out(&fixture, "other", cx).await;
+    dialog.update_in(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(menu::Cancel), cx)
+    });
+    wait_until("the dialog to close", cx, |cx| !fixture.has_modal(cx)).await;
+    assert_eq!(current_branch(&fixture), "main");
+    assert_eq!(fixture.read("a"), "mine\n");
+
+    let dialog = check_out(&fixture, "other", cx).await;
+    dialog.update_in(cx, |dialog, _, cx| dialog.choose(SwitchMode::Force, cx));
+    fixture.wait_for_message("Checked out other", cx).await;
+    assert_eq!(current_branch(&fixture), "other");
+    assert_eq!(fixture.read("a"), "other\n2\n3\n4\n5\n");
+    assert_eq!(stash_list(&fixture), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn an_untracked_file_in_the_way_is_named(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            change_in_the_way(root);
+            git(root, &["checkout", "-q", "other"]);
+            std::fs::write(root.join("b"), "theirs\n").unwrap();
+            git(root, &["add", "b"]);
+            git(root, &["commit", "-q", "-m", "b"]);
+            git(root, &["checkout", "-q", "main"]);
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    fixture.write("b", "mine\n");
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    let operations = BranchOperations {
+        workspace: fixture.workspace.downgrade(),
+        repository,
+    };
+    cx.update(|window, cx| operations.checkout_local_branch("other".into(), window, cx));
+    wait_until("the question", cx, |cx| cx.has_pending_prompt()).await;
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "Untracked files prevent checkout");
+    assert!(detail.contains("\nb\n"), "{detail}");
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+    assert_eq!(current_branch(&fixture), "main");
+    assert_eq!(fixture.read("b"), "mine\n");
 }

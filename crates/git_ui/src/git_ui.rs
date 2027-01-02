@@ -74,6 +74,7 @@ mod shelf_tab;
 mod shelf_tests;
 mod shelf_tree;
 mod shelf_ui;
+pub(crate) mod smart_checkout;
 pub mod solo_diff_view;
 pub mod staged_diff;
 pub(crate) mod stash_dialog;
