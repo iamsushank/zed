@@ -1,7 +1,7 @@
 //! Merge…: a branch into the current branch.
 
 use crate::{
-    choice_field::{Choice, ChoiceField, ChoiceMade},
+    choice_field::{ChoiceField, ChoiceMade},
     dialog_options::{self, OptionSpec, Options, Remembered},
     integration::{self, Integration, Purpose},
     shelf_ui::{confirm_button, dialog_frame, show_problem},
@@ -10,10 +10,7 @@ use editor::{
     Editor,
     actions::{Backtab, Tab},
 };
-use git::{
-    integrate::{IntegrationCommand, MergeOptions},
-    repository::Branch,
-};
+use git::integrate::{IntegrationCommand, MergeOptions};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, WeakEntity, Window,
@@ -59,35 +56,6 @@ pub(crate) fn show(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     workspace.toggle_modal(window, cx, |window, cx| {
         MergeDialog::new(handle, repositories, active, remembered, window, cx)
     });
-}
-
-/// The local branches but the current one, then those of the remotes, by their full names.
-fn branch_choices(branches: &[Branch]) -> Vec<Choice> {
-    let mut sorted = branches
-        .iter()
-        .filter(|branch| !branch.is_head && !branch.ref_name.ends_with("/HEAD"))
-        .collect::<Vec<_>>();
-    sorted.sort_by(|first, second| {
-        (first.is_remote(), first.name()).cmp(&(second.is_remote(), second.name()))
-    });
-    sorted
-        .iter()
-        .map(|branch| {
-            let choice = Choice::new(branch.ref_name.clone(), branch.name().to_string());
-            let is_ambiguous = sorted
-                .iter()
-                .any(|other| other.ref_name != branch.ref_name && other.name() == branch.name());
-            if is_ambiguous {
-                choice.detail(if branch.is_remote() {
-                    "Remote"
-                } else {
-                    "Local"
-                })
-            } else {
-                choice
-            }
-        })
-        .collect()
 }
 
 pub(crate) struct MergeDialog {
@@ -182,7 +150,11 @@ impl MergeDialog {
                     Ok(Err(error)) => return this.show_error(error, cx),
                     Err(error) => return this.show_error(error.into(), cx),
                 };
-                let choices = branch_choices(&branches);
+                let choices = dialog_options::branch_choices(
+                    branches
+                        .iter()
+                        .filter(|branch| !branch.is_head && !branch.ref_name.ends_with("/HEAD")),
+                );
                 let exists =
                     |name: &SharedString| choices.iter().any(|choice| &choice.value == name);
                 let upstream = this

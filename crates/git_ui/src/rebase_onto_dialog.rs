@@ -258,20 +258,9 @@ impl RebaseOntoDialog {
             .update(cx, |field, cx| field.set_choices(local, chosen, window, cx));
 
         let rebased = format!("refs/heads/{}", self.rebased(cx));
-        let mut bases = self
-            .branches
-            .iter()
-            .filter(|branch| {
-                branch.ref_name.as_ref() != rebased && !branch.ref_name.ends_with("/HEAD")
-            })
-            .collect::<Vec<_>>();
-        bases.sort_by(|first, second| {
-            (first.is_remote(), first.name()).cmp(&(second.is_remote(), second.name()))
-        });
-        let mut bases = bases
-            .into_iter()
-            .map(|branch| Choice::new(branch.ref_name.clone(), branch.name().to_string()))
-            .collect::<Vec<_>>();
+        let mut bases = dialog_options::branch_choices(self.branches.iter().filter(|branch| {
+            branch.ref_name.as_ref() != rebased && !branch.ref_name.ends_with("/HEAD")
+        }));
         bases.extend(
             self.tags
                 .iter()

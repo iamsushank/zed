@@ -17906,7 +17906,7 @@ mod tests {
         *captured_menu.borrow_mut() = None;
         let outside_first_frame = click_remote_dropdown(cx);
         assert_menu_shortcut(&outside_first_frame, "Fetch From", None);
-        assert_menu_shortcut(&outside_first_frame, "Update Project…", Some("Shift-F12"));
+        assert_menu_shortcut(&outside_first_frame, "Pull", Some("Shift-F12"));
         draw_panel_frames(cx);
         let outside_menu = captured_menu
             .borrow()

@@ -33,6 +33,21 @@ impl Choice {
     }
 }
 
+/// What the open list shows for what was typed.
+#[derive(Default)]
+struct Matches {
+    /// Positions in the choices.
+    choices: Vec<usize>,
+    /// Whether what was typed is offered as a value after them.
+    offers_typed: bool,
+}
+
+impl Matches {
+    fn len(&self) -> usize {
+        self.choices.len() + usize::from(self.offers_typed)
+    }
+}
+
 /// The user chose another value.
 pub(crate) struct ChoiceMade;
 
@@ -44,6 +59,10 @@ pub(crate) struct ChoiceField {
     accepts_typed: bool,
     is_open: bool,
     query: String,
+    /// Kept, because a repository can have thousands of branches and the list is drawn often.
+    matches: Matches,
+    #[cfg(test)]
+    match_computations: usize,
     highlighted: usize,
     scroll_handle: UniformListScrollHandle,
     _subscriptions: [Subscription; 2],
@@ -64,6 +83,7 @@ impl ChoiceField {
                 // Showing the value edits the buffer as well.
                 if text != this.shown_text().as_ref() {
                     this.query = text;
+                    this.update_matches();
                     this.is_open = true;
                     this.highlighted = 0;
                     cx.notify();
@@ -87,6 +107,9 @@ impl ChoiceField {
             accepts_typed: false,
             is_open: false,
             query: String::new(),
+            matches: Matches::default(),
+            #[cfg(test)]
+            match_computations: 0,
             highlighted: 0,
             scroll_handle: UniformListScrollHandle::new(),
             _subscriptions: [edits, blur],
@@ -148,25 +171,42 @@ impl ChoiceField {
             )
     }
 
-    fn matches(&self) -> Vec<Choice> {
-        let query = self.query.trim().to_lowercase();
-        let mut matches = self
+    fn update_matches(&mut self) {
+        #[cfg(test)]
+        {
+            self.match_computations += 1;
+        }
+        let typed = self.query.trim();
+        let query = typed.to_lowercase();
+        let choices = self
             .choices
             .iter()
-            .filter(|choice| choice.label.to_lowercase().contains(&query))
-            .cloned()
-            .collect::<Vec<_>>();
-        let typed = self.query.trim();
-        if self.accepts_typed
+            .enumerate()
+            .filter(|(_, choice)| choice.label.to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect();
+        let offers_typed = self.accepts_typed
             && !typed.is_empty()
             && !self
                 .choices
                 .iter()
-                .any(|choice| choice.label.as_ref() == typed)
-        {
-            matches.push(Choice::new(typed.to_string(), typed.to_string()));
+                .any(|choice| choice.label.as_ref() == typed);
+        self.matches = Matches {
+            choices,
+            offers_typed,
+        };
+    }
+
+    fn matched(&self, position: usize) -> Option<Choice> {
+        match self.matches.choices.get(position) {
+            Some(&index) => self.choices.get(index).cloned(),
+            None => {
+                (self.matches.offers_typed && position == self.matches.choices.len()).then(|| {
+                    let typed = self.query.trim().to_string();
+                    Choice::new(typed.clone(), typed)
+                })
+            }
         }
-        matches
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -175,6 +215,7 @@ impl ChoiceField {
         }
         self.is_open = true;
         self.query.clear();
+        self.update_matches();
         self.highlighted = self
             .choices
             .iter()
@@ -214,7 +255,7 @@ impl ChoiceField {
             self.open(window, cx);
             return;
         }
-        let count = self.matches().len();
+        let count = self.matches.len();
         if count > 0 {
             self.highlighted =
                 (self.highlighted as isize + offset).rem_euclid(count as isize) as usize;
@@ -230,7 +271,7 @@ impl ChoiceField {
             cx.propagate();
             return;
         }
-        match self.matches().into_iter().nth(self.highlighted) {
+        match self.matched(self.highlighted) {
             Some(choice) => self.choose(choice.value, window, cx),
             None => self.close(window, cx),
         }
@@ -246,9 +287,9 @@ impl ChoiceField {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let matches = self.matches();
-        let rows = matches.len().clamp(1, VISIBLE_ROWS);
-        let is_empty = matches.is_empty();
+        let count = self.matches.len();
+        let rows = count.clamp(1, VISIBLE_ROWS);
+        let is_empty = count == 0;
         div().absolute().top_full().left_0().w_full().child(
             deferred(
                 v_flex()
@@ -264,12 +305,11 @@ impl ChoiceField {
                         this.child(
                             uniform_list(
                                 "choices",
-                                matches.len(),
+                                count,
                                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                                    let matches = this.matches();
                                     range
                                         .filter_map(|index| {
-                                            let choice = matches.get(index)?.clone();
+                                            let choice = this.matched(index)?;
                                             Some(this.render_row(index, choice, cx))
                                         })
                                         .collect()
@@ -311,7 +351,7 @@ impl ChoiceField {
                     .min_w_0()
                     .child(Label::new(choice.label.clone()).truncate()),
             )
-            .children(choice.detail.clone().map(|detail| {
+            .children(choice.detail.map(|detail| {
                 Label::new(detail)
                     .size(LabelSize::Small)
                     .color(Color::Muted)
@@ -366,5 +406,42 @@ impl Render for ChoiceField {
                     ),
             )
             .when(self.is_open, |this| this.child(self.render_list(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn matches_are_not_computed_for_every_draw(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let (field, cx) = cx.add_window_view(|window, cx| ChoiceField::new("Branch", window, cx));
+        field.update_in(cx, |field, window, cx| {
+            let choices = (0..2000)
+                .map(|number| {
+                    let name = format!("branch-{number}");
+                    Choice::new(name.clone(), name)
+                })
+                .collect();
+            field.set_choices(choices, None, window, cx);
+            field.open(window, cx);
+        });
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        field.read_with(cx, |field, _| {
+            assert_eq!(field.matches.len(), 2000);
+            assert_eq!(field.match_computations, 1);
+        });
     }
 }

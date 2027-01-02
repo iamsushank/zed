@@ -1,10 +1,11 @@
 //! What the Pull, Merge and Rebase dialogs share: the options behind "Modify options", where they
 //! are remembered, and the selection of the repository.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::choice_field::{Choice, ChoiceField};
 use db::kvp::KeyValueStore;
+use git::repository::Branch;
 use gpui::{App, Entity, FocusHandle, WeakEntity, Window};
 use project::git_store::Repository;
 use serde::{Deserialize, Serialize};
@@ -165,6 +166,34 @@ pub(crate) fn remember(
         .detach_and_log_err(cx);
 }
 
+/// The local branches, then those of the remotes, by their full names. Where two of them are
+/// shown by one name, each says which it is.
+pub(crate) fn branch_choices<'a>(branches: impl Iterator<Item = &'a Branch>) -> Vec<Choice> {
+    let mut sorted = branches.collect::<Vec<_>>();
+    sorted.sort_by(|first, second| {
+        (first.is_remote(), first.name()).cmp(&(second.is_remote(), second.name()))
+    });
+    let mut counts = HashMap::<&str, usize>::new();
+    for branch in &sorted {
+        *counts.entry(branch.name()).or_default() += 1;
+    }
+    sorted
+        .iter()
+        .map(|branch| {
+            let choice = Choice::new(branch.ref_name.clone(), branch.name().to_string());
+            if counts.get(branch.name()).is_some_and(|count| *count > 1) {
+                choice.detail(if branch.is_remote() {
+                    "Remote"
+                } else {
+                    "Local"
+                })
+            } else {
+                choice
+            }
+        })
+        .collect()
+}
+
 /// The choice of the repository, which a project with one repository does not have.
 pub(crate) fn repository_choices(repositories: &[Entity<Repository>], cx: &App) -> Vec<Choice> {
     repositories
@@ -231,6 +260,33 @@ mod tests {
         ("--squash", &[]),
         ("--no-verify", &[]),
     ];
+
+    #[test]
+    fn branches_of_one_name_say_where_they_are() {
+        let branches = [
+            "refs/remotes/origin/a",
+            "refs/heads/origin/a",
+            "refs/heads/b",
+        ]
+        .map(|ref_name| Branch {
+            ref_name: ref_name.into(),
+            is_head: false,
+            upstream: None,
+            most_recent_commit: None,
+        });
+        let shown = branch_choices(branches.iter())
+            .into_iter()
+            .map(|choice| (choice.value, choice.detail))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                ("refs/heads/b".into(), None),
+                ("refs/heads/origin/a".into(), Some("Local".into())),
+                ("refs/remotes/origin/a".into(), Some("Remote".into())),
+            ]
+        );
+    }
 
     #[test]
     fn excluded_options_stay_away() {
