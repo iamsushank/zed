@@ -9,6 +9,7 @@ use crate::{
     picker_prompt,
     shelf_ui::{has_conflicts, report_git_failure, show_message, show_problem},
     smart_checkout,
+    worktree_dialog::NewWorktreeDialog,
 };
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
@@ -770,7 +771,8 @@ impl BranchOperations {
         );
     }
 
-    /// The new worktree is detached at `target` and gets a random name.
+    /// Opens the New Worktree dialog on `target`. Where that cannot work, the new worktree is
+    /// detached at `target` and gets a random name.
     pub fn new_worktree(
         &self,
         target: NamedRevision,
@@ -778,6 +780,27 @@ impl BranchOperations {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let is_local = self
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.project().read(cx).is_local())
+            .log_err()
+            .unwrap_or(false);
+        if is_local {
+            self.update_workspace(
+                move |this, workspace, window, cx| {
+                    NewWorktreeDialog::show(
+                        workspace,
+                        this.repository.clone(),
+                        Some(target.reference),
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         self.run(
             "worktree add",
             async move |this, cx| {

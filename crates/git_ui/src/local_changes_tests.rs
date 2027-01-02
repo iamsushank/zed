@@ -4,6 +4,7 @@ use crate::branch_operations::BranchOperations;
 use crate::shelf_tests::{Fixture, git, open, open_prepared, wait_until};
 use crate::smart_checkout::LocalChangesDialog;
 use crate::stash_dialog::{StashDialog, UnstashDialog, branch_name_error};
+use crate::worktree_dialog::NewWorktreeDialog;
 use git::local_changes::{LocalChangesRequest, SwitchMode};
 use git::repository::Remote;
 use gpui::{TestAppContext, VisualTestContext};
@@ -398,4 +399,110 @@ async fn a_tag_is_deleted_on_the_remote_unless_it_moved_there(cx: &mut TestAppCo
     delete("moved", cx);
     fixture.wait_for_message("push --delete moved", cx).await;
     assert_eq!(git(&remote, &["tag", "--list"]), "moved\n");
+}
+
+async fn new_worktree(
+    fixture: &Fixture,
+    source: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<NewWorktreeDialog> {
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    wait_until("the branches", cx, |cx| {
+        repository.read_with(cx, |repository, _| repository.branch_list.len() == 2)
+    })
+    .await;
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        let source = Some(source.to_string().into());
+        NewWorktreeDialog::show(workspace, repository, source, window, cx)
+    });
+    let dialog = fixture.modal::<NewWorktreeDialog>(cx).await;
+    wait_until("the sources", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog
+                .creation(cx)
+                .err()
+                .is_none_or(|error| error != "Choose what to check out")
+        })
+    })
+    .await;
+    dialog
+}
+
+#[gpui::test]
+async fn a_new_worktree_of_a_branch_gets_the_local_files(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            change_in_the_way(root);
+            std::fs::write(root.join(".gitignore"), "local/\n").unwrap();
+            std::fs::write(root.join(".worktreeinclude"), "local/\n").unwrap();
+            std::fs::create_dir(root.join("local")).unwrap();
+            std::fs::write(root.join("local/settings"), "mine\n").unwrap();
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+
+    let dialog = new_worktree(&fixture, "refs/heads/other", cx).await;
+    let path = dialog.read_with(cx, |dialog, cx| dialog.creation(cx).ok().unwrap().path);
+    assert_eq!(path, fixture.root.with_file_name("repo-other"));
+    dialog.update_in(cx, |dialog, window, cx| dialog.create(false, window, cx));
+    fixture.wait_for_message("Created worktree at", cx).await;
+    assert_eq!(git(&path, &["branch", "--show-current"]), "other\n");
+    assert_eq!(
+        std::fs::read_to_string(path.join("local/settings")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[gpui::test]
+async fn a_checked_out_branch_needs_a_new_one(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+
+    let dialog = new_worktree(&fixture, "refs/heads/main", cx).await;
+    wait_until("the worktrees", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog
+                .creation(cx)
+                .ok()
+                .is_some_and(|creation| creation.path.ends_with("repo-main-wt"))
+        })
+    })
+    .await;
+    dialog.update_in(cx, |dialog, _, cx| {
+        dialog.creates_branch = Some(false);
+        let error = dialog.creation(cx).err().unwrap();
+        assert!(error.contains("already checked out"), "{error}");
+        dialog.creates_branch = Some(true);
+    });
+    let path = dialog.read_with(cx, |dialog, cx| dialog.creation(cx).ok().unwrap().path);
+    dialog.update_in(cx, |dialog, window, cx| dialog.create(false, window, cx));
+    fixture.wait_for_message("Created worktree at", cx).await;
+    assert_eq!(git(&path, &["branch", "--show-current"]), "main-wt\n");
+}
+
+#[gpui::test]
+async fn a_worktree_that_git_refuses_leaves_the_dialog_open(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+    let target = fixture.root.with_file_name("repo-other");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("occupied"), "").unwrap();
+
+    let dialog = new_worktree(&fixture, "refs/heads/other", cx).await;
+    dialog.update_in(cx, |dialog, window, cx| dialog.create(false, window, cx));
+    cx.run_until_parked();
+    wait_until("the failure", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| dialog.has_failed())
+    })
+    .await;
+    assert!(fixture.has_modal(cx));
+    assert_eq!(
+        std::fs::read_to_string(target.join("occupied")).unwrap(),
+        ""
+    );
 }

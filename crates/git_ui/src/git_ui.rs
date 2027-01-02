@@ -80,6 +80,7 @@ pub mod staged_diff;
 pub(crate) mod stash_dialog;
 pub mod stash_picker;
 pub mod unstaged_diff;
+mod worktree_dialog;
 mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;

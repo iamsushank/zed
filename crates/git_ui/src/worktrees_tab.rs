@@ -1,5 +1,6 @@
 //! The worktrees of the active repository, in the Git tool window.
 
+use crate::worktree_dialog::NewWorktreeDialog;
 use git::repository::WorktreeDetails;
 use git_ui_core::worktree_picker::open_worktree_paths_in_new_window;
 use gpui::{
@@ -440,7 +441,26 @@ impl WorktreesTab {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.dispatch_action(Box::new(zed_actions::git::Worktree), cx);
+        let local = self
+            .workspace
+            .read_with(cx, |workspace, cx| {
+                let project = workspace.project().read(cx);
+                project.active_repository(cx).filter(|_| project.is_local())
+            })
+            .ok()
+            .flatten();
+        let Some(repository) = local else {
+            window.dispatch_action(Box::new(zed_actions::git::Worktree), cx);
+            return;
+        };
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    NewWorktreeDialog::show(workspace, repository, None, window, cx)
+                })
+                .log_err();
+        });
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
