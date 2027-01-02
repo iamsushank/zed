@@ -1884,7 +1884,7 @@
     "inline_blame": {
       // Show "relative" or "absolute" dates inline and in the status bar.
       "date_style": "relative",
-      "enabled": true,
+      "enabled": false,
       // Sets a delay after which the inline blame information is shown.
       // Delay is restarted with every cursor movement.
       "delay_ms": 0,
@@ -1892,9 +1892,9 @@
       "location": "inline",
       // The amount of padding between the end of the source line and the start
       // of the inline blame in units of em widths.
-      "padding": 7,
+      "padding": 3,
       // Whether or not to display the git commit summary on the same line.
-      "show_commit_summary": false,
+      "show_commit_summary": true,
       // The minimum column number to show the inline blame information at
       "min_column": 0,
     },

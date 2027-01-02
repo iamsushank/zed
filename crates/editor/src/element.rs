@@ -13038,6 +13038,18 @@ mod tests {
         }
 
         init_test(cx, |_| {});
+        cx.update(|cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git
+                        .get_or_insert_default()
+                        .inline_blame
+                        .get_or_insert_default()
+                        .enabled = Some(true);
+                });
+            });
+        });
         cx.update(|cx| crate::git::set_blame_renderer(FixedWidthBlameRenderer, cx));
 
         let fs = project::FakeFs::new(cx.executor());

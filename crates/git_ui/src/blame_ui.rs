@@ -46,11 +46,26 @@ fn format_blame_text(blame_entry: &BlameEntry, style: settings::GitDateStyle, cx
         .inline_blame
         .show_commit_summary;
 
-    match blame_entry.summary.as_ref() {
-        Some(summary) if summary_enabled => {
-            format!("{author}, {timestamp} - {summary}")
-        }
-        _ => format!("{author}, {timestamp}"),
+    inline_blame_label(
+        blame_entry.sha.is_zero(),
+        author,
+        &timestamp,
+        blame_entry.summary.as_deref().filter(|_| summary_enabled),
+    )
+}
+
+fn inline_blame_label(
+    uncommitted: bool,
+    author: &str,
+    timestamp: &str,
+    summary: Option<&str>,
+) -> String {
+    if uncommitted {
+        return "You, now · Uncommitted changes".to_string();
+    }
+    match summary {
+        Some(summary) => format!("{author}, {timestamp} · {summary}"),
+        None => format!("{author}, {timestamp}"),
     }
 }
 
@@ -365,9 +380,7 @@ impl BlameRenderer for GitBlameRenderer {
                 .font(style.font())
                 .text_color(cx.theme().status().hint)
                 .line_height(style.line_height)
-                .child(Icon::new(IconName::FileGit).color(Color::Hint))
                 .child(text)
-                .gap_2()
                 .into_any(),
         )
     }
@@ -1211,4 +1224,25 @@ fn existing_blame_editor(
             let blob = (file.as_ref() as &dyn std::any::Any).downcast_ref::<GitBlob>()?;
             (blob.path == *path).then_some(editor)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inline_blame_label;
+
+    #[test]
+    fn inline_blame_reads_as_in_openidea() {
+        assert_eq!(
+            inline_blame_label(false, "Ada", "2 days ago", Some("Fix the bug")),
+            "Ada, 2 days ago · Fix the bug"
+        );
+        assert_eq!(
+            inline_blame_label(false, "Ada", "2 days ago", None),
+            "Ada, 2 days ago"
+        );
+        assert_eq!(
+            inline_blame_label(true, "Not Committed Yet", "now", Some("")),
+            "You, now · Uncommitted changes"
+        );
+    }
 }
