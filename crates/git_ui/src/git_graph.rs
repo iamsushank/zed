@@ -3999,6 +3999,11 @@ impl GitGraph {
             self.repo_id = repo_id;
             self.clear_selection();
             self.invalidate_state(cx);
+            if let Some(repository) = self.get_repository(cx) {
+                self.graph_data
+                    .set_remotes(&repository.read(cx).branch_list);
+            }
+            self.invalidate_sidebar();
             if self.embedded_mode {
                 self.git_identity = None;
                 self.load_git_identity(cx);
@@ -9031,6 +9036,8 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
         let commits = generate_random_commit_dag(&mut rng, 10, false);
         fs.set_graph_commits(Path::new("/project_a/.git"), commits.clone());
+        fs.insert_branches(Path::new("/project_a/.git"), &["main", "first"]);
+        fs.insert_branches(Path::new("/project_b/.git"), &["main", "second"]);
 
         let project = Project::test(
             fs.clone(),
@@ -9087,8 +9094,36 @@ mod tests {
             "graph data should have been loaded, got 0 commits"
         );
 
+        let sidebar_branches = |graph: &GitGraph, cx: &App| {
+            graph
+                .sidebar_content(cx)
+                .branches
+                .iter()
+                .map(|branch| branch.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let branches_of = |repository: &Entity<Repository>, cx: &App| {
+            repository
+                .read(cx)
+                .branch_list
+                .iter()
+                .map(|branch| branch.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        git_graph.read_with(&*cx, |graph, cx| {
+            assert_eq!(
+                sidebar_branches(graph, cx),
+                branches_of(&first_repository, cx)
+            );
+        });
+
         git_graph.update(cx, |graph, cx| {
             graph.set_repo_id(second_repository.read(cx).id, cx)
+        });
+        git_graph.read_with(&*cx, |graph, cx| {
+            let branches = branches_of(&second_repository, cx);
+            assert_ne!(branches, branches_of(&first_repository, cx));
+            assert_eq!(sidebar_branches(graph, cx), branches);
         });
         cx.run_until_parked();
 
