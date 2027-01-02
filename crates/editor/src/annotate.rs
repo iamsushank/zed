@@ -485,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn movement_toggles_match_openidea() {
+    fn movement_toggles_match_the_design() {
         let mut options = AnnotateOptions::default();
         options.toggle_movement_across_files();
         assert_eq!(options.movement, BlameMovement::AcrossFiles);

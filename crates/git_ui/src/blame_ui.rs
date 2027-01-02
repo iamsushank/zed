@@ -1231,7 +1231,7 @@ mod tests {
     use super::inline_blame_label;
 
     #[test]
-    fn inline_blame_reads_as_in_openidea() {
+    fn inline_blame_reads_as_in_the_design() {
         assert_eq!(
             inline_blame_label(false, "Ada", "2 days ago", Some("Fix the bug")),
             "Ada, 2 days ago · Fix the bug"
