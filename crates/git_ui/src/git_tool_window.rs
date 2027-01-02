@@ -397,7 +397,7 @@ impl GitToolWindow {
         let Some(repo_id) = self.active_repo_id(cx) else {
             return;
         };
-        let graph = self.new_log(repo_id, window, cx);
+        let graph = self.new_log(repo_id, LogSource::Branch("HEAD".into()), window, cx);
         self.next_log_id += 1;
         let id = self.next_log_id;
         self.further_logs.push(FurtherLog {
@@ -417,24 +417,54 @@ impl GitToolWindow {
         cx.notify();
     }
 
+    /// Shows a branch or tag of another repository in the tab of `graph`, which is replaced,
+    /// since a Log reads one repository.
+    fn show_in_repository(
+        &mut self,
+        graph: &Entity<GitGraph>,
+        event: &git_graph::ShowInRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_id = event.repository_id;
+        let Some(repository) = self
+            .git_store
+            .read(cx)
+            .repositories()
+            .get(&repository_id)
+            .cloned()
+        else {
+            return;
+        };
+        let replacement = self.new_log(repository_id, event.log_source.clone(), window, cx);
+        if let Some(log) = self.further_logs.iter_mut().find(|log| &log.graph == graph) {
+            log.repo_id = repository_id;
+            log.graph = replacement;
+        } else {
+            self.git_graph = Some((repository_id, replacement));
+            // The first Log follows the active repository.
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        }
+        cx.notify();
+    }
+
     fn new_log(
         &self,
         repo_id: RepositoryId,
+        log_source: LogSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<GitGraph> {
         let git_store = self.git_store.clone();
         let workspace = self.workspace.clone();
-        cx.new(|cx| {
-            GitGraph::new_embedded(
-                repo_id,
-                git_store,
-                workspace,
-                Some(LogSource::Branch("HEAD".into())),
-                window,
-                cx,
-            )
+        let graph = cx.new(|cx| {
+            GitGraph::new_embedded(repo_id, git_store, workspace, Some(log_source), window, cx)
+        });
+        cx.subscribe_in(&graph, window, |this, graph, event, window, cx| {
+            this.show_in_repository(graph, event, window, cx)
         })
+        .detach();
+        graph
     }
 
     /// The Log that the window shows, if it shows one.
@@ -457,7 +487,7 @@ impl GitToolWindow {
         {
             return Some(graph.clone());
         }
-        let graph = self.new_log(repo_id, window, cx);
+        let graph = self.new_log(repo_id, LogSource::Branch("HEAD".into()), window, cx);
         self.git_graph = Some((repo_id, graph.clone()));
         Some(graph)
     }

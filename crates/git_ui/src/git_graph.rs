@@ -1750,10 +1750,13 @@ pub struct GitGraph {
     branch_sidebar_filter: Entity<Editor>,
     branch_sidebar_collapsed: HashSet<SharedString>,
     branch_tree_focus: FocusHandle,
+    sidebar_tags: HashMap<RepositoryId, Vec<String>>,
+    _sidebar_tags_task: Task<()>,
     embedded_mode: bool,
     view_options: LogViewOptions,
     column_drag: Option<log_layout::ColumnDrag>,
     recent_filters: Vec<log_layout::RecentFilters>,
+    saving_filters: Task<()>,
     branch_favorites: std::collections::HashSet<String>,
     git_identity: Option<GitIdentity>,
     _git_identity_task: Task<()>,
@@ -1775,7 +1778,87 @@ pub struct GitGraph {
 #[derive(Clone)]
 enum BranchSidebarTarget {
     Source(LogSource),
+    OtherRepository(RepositoryId, LogSource),
     Toggle(SharedString),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarSection {
+    Local,
+    Remote,
+    Tags,
+}
+
+impl SidebarSection {
+    const ALL: [Self; 3] = [Self::Local, Self::Remote, Self::Tags];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+            Self::Tags => "tags",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Remote => "Remote",
+            Self::Tags => "Tags",
+        }
+    }
+}
+
+/// A Log was asked to show a branch or tag of another repository.
+pub(crate) struct ShowInRepository {
+    pub repository_id: RepositoryId,
+    pub log_source: LogSource,
+}
+
+impl EventEmitter<ShowInRepository> for GitGraph {}
+
+/// Compares names so that numbers in them count as numbers: `v9` comes before `v10`.
+fn natural_order(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_rest = left;
+    let mut right_rest = right;
+    loop {
+        let (Some(first_left), Some(first_right)) =
+            (left_rest.chars().next(), right_rest.chars().next())
+        else {
+            return left_rest.len().cmp(&right_rest.len()).then(left.cmp(right));
+        };
+        if first_left.is_ascii_digit() && first_right.is_ascii_digit() {
+            let split = |text: &str| {
+                let end = text
+                    .find(|character: char| !character.is_ascii_digit())
+                    .unwrap_or(text.len());
+                let (digits, rest) = text.split_at(end);
+                (digits.trim_start_matches('0').to_string(), rest.len())
+            };
+            let (left_number, left_length) = split(left_rest);
+            let (right_number, right_length) = split(right_rest);
+            let order = left_number
+                .len()
+                .cmp(&right_number.len())
+                .then_with(|| left_number.cmp(&right_number));
+            if order.is_ne() {
+                return order;
+            }
+            left_rest = left_rest
+                .get(left_rest.len() - left_length..)
+                .unwrap_or_default();
+            right_rest = right_rest
+                .get(right_rest.len() - right_length..)
+                .unwrap_or_default();
+        } else {
+            let order = first_left.to_lowercase().cmp(first_right.to_lowercase());
+            if order.is_ne() {
+                return order;
+            }
+            left_rest = left_rest.get(first_left.len_utf8()..).unwrap_or_default();
+            right_rest = right_rest.get(first_right.len_utf8()..).unwrap_or_default();
+        }
+    }
 }
 
 type BranchSidebarGroups = Vec<(Option<String>, Vec<(String, String)>)>;
@@ -1951,6 +2034,12 @@ impl GitGraph {
                 BranchSidebarTarget::Source(log_source) => {
                     this.set_log_source(log_source.clone(), cx)
                 }
+                BranchSidebarTarget::OtherRepository(repository_id, log_source) => {
+                    cx.emit(ShowInRepository {
+                        repository_id: *repository_id,
+                        log_source: log_source.clone(),
+                    })
+                }
                 BranchSidebarTarget::Toggle(key) => {
                     if !this.branch_sidebar_collapsed.remove(key) {
                         this.branch_sidebar_collapsed.insert(key.clone());
@@ -1959,6 +2048,245 @@ impl GitGraph {
                 }
             }))
             .into_any_element()
+    }
+
+    /// The repositories of the project with their names and branches, by name.
+    fn sidebar_repositories(&self, cx: &App) -> Vec<(RepositoryId, SharedString, Arc<[Branch]>)> {
+        let mut repositories = self
+            .git_store
+            .read(cx)
+            .repositories()
+            .iter()
+            .map(|(&id, repository)| {
+                let repository = repository.read(cx);
+                let name = repository
+                    .work_directory_abs_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (id, SharedString::from(name), repository.branch_list.clone())
+            })
+            .collect::<Vec<_>>();
+        repositories.sort_by(|(left_id, left, _), (right_id, right, _)| {
+            left.cmp(right).then(left_id.cmp(right_id))
+        });
+        repositories
+    }
+
+    /// Reads the tags for the branches, of every repository when they are grouped by it.
+    fn load_sidebar_tags(&mut self, cx: &mut Context<Self>) {
+        let grouped = self.view_options.group_branches_by_repository;
+        let requests = self
+            .git_store
+            .read(cx)
+            .repositories()
+            .iter()
+            .filter(|(id, _)| grouped || **id == self.repo_id)
+            .map(|(&id, repository)| (id, repository.clone()))
+            .collect::<Vec<_>>();
+        let requests = requests
+            .into_iter()
+            .map(|(id, repository)| (id, repository.update(cx, |repository, _| repository.tags())))
+            .collect::<Vec<_>>();
+        self._sidebar_tags_task = cx.spawn(async move |this, cx| {
+            for (id, request) in requests {
+                // Remote projects cannot list tags, which leaves their group out.
+                let Some(mut tags) = request.await.log_err().and_then(|tags| tags.log_err()) else {
+                    continue;
+                };
+                tags.sort_by(|left, right| natural_order(right, left));
+                let updated = this.update(cx, |this, cx| {
+                    this.sidebar_tags.insert(id, tags);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// One of Local, Remote and Tags, with the refs of each of `repositories` below a row with
+    /// its name if they are `grouped`.
+    fn push_sidebar_section(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        section: SidebarSection,
+        repositories: &[(RepositoryId, SharedString, Arc<[Branch]>)],
+        grouped: bool,
+        matches_filter: &dyn Fn(&str) -> bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let section_key = section.key();
+        let lists = repositories
+            .iter()
+            .map(|(id, repository_name, branches)| {
+                let mut names = match section {
+                    SidebarSection::Local | SidebarSection::Remote => branches
+                        .iter()
+                        .filter(|branch| branch.is_remote() == (section == SidebarSection::Remote))
+                        .map(|branch| branch.name().to_string())
+                        .collect::<Vec<_>>(),
+                    SidebarSection::Tags => self.sidebar_tags.get(id).cloned().unwrap_or_default(),
+                };
+                names.retain(|name| matches_filter(name));
+                if section != SidebarSection::Tags {
+                    names.sort();
+                }
+                (*id, repository_name, branches, names)
+            })
+            .filter(|(.., names)| !names.is_empty())
+            .collect::<Vec<_>>();
+        if lists.is_empty() {
+            return;
+        }
+
+        let chevron = |collapsed: bool| {
+            Some(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+        };
+        let section_collapsed = self
+            .branch_sidebar_collapsed
+            .contains(&SharedString::new_static(section_key));
+        rows.push(self.branch_sidebar_row(
+            ElementId::Name(format!("git-graph-sidebar-section-{section_key}").into()),
+            0,
+            chevron(section_collapsed),
+            IconName::Folder,
+            Color::Muted,
+            section.label(),
+            false,
+            BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
+            None,
+            window,
+            cx,
+        ));
+        if section_collapsed {
+            return;
+        }
+
+        for (repository_id, repository_name, branches, names) in lists {
+            let mut depth = 1;
+            let mut key_prefix = section_key.to_string();
+            if grouped {
+                key_prefix = format!("{section_key}:{}", repository_id.to_proto());
+                let key = SharedString::from(key_prefix.clone());
+                let collapsed = self.branch_sidebar_collapsed.contains(&key);
+                rows.push(self.branch_sidebar_row(
+                    ElementId::Name(format!("git-graph-sidebar-repository-{key}").into()),
+                    depth,
+                    chevron(collapsed),
+                    IconName::Blocks,
+                    Color::Muted,
+                    repository_name.clone(),
+                    false,
+                    BranchSidebarTarget::Toggle(key),
+                    None,
+                    window,
+                    cx,
+                ));
+                if collapsed {
+                    continue;
+                }
+                depth += 1;
+            }
+
+            let head_name = branches
+                .iter()
+                .find(|branch| branch.is_head)
+                .map(|branch| branch.name().to_string());
+            let groups = match section {
+                SidebarSection::Tags => vec![(
+                    None,
+                    names
+                        .iter()
+                        .map(|name| (name.clone(), name.clone()))
+                        .collect(),
+                )],
+                _ => sidebar_groups(
+                    &names,
+                    section == SidebarSection::Remote,
+                    self.view_options.group_branches_by_directory,
+                ),
+            };
+            for (folder, entries) in groups {
+                let mut depth = depth;
+                if let Some(folder) = &folder {
+                    let folder_key: SharedString = format!("{key_prefix}:{folder}").into();
+                    let folder_collapsed = self.branch_sidebar_collapsed.contains(&folder_key);
+                    rows.push(self.branch_sidebar_row(
+                        ElementId::Name(format!("git-graph-sidebar-folder-{folder_key}").into()),
+                        depth,
+                        chevron(folder_collapsed),
+                        IconName::Folder,
+                        Color::Muted,
+                        folder.clone(),
+                        false,
+                        BranchSidebarTarget::Toggle(folder_key),
+                        None,
+                        window,
+                        cx,
+                    ));
+                    if folder_collapsed {
+                        continue;
+                    }
+                    depth += 1;
+                }
+                for (full_name, label) in entries {
+                    let revision = if section == SidebarSection::Tags
+                        && branches.iter().any(|branch| branch.name() == full_name)
+                    {
+                        // Git would take the branch of that name.
+                        format!("tags/{full_name}")
+                    } else {
+                        full_name.clone()
+                    };
+                    let log_source = LogSource::Branch(revision.into());
+                    let (icon, icon_color) = match section {
+                        SidebarSection::Tags => (IconName::Tag, Color::Muted),
+                        SidebarSection::Local if head_name.as_ref() == Some(&full_name) => {
+                            (IconName::GitCurrentBranch, Color::Warning)
+                        }
+                        _ if self.embedded_mode && self.branch_favorites.contains(&full_name) => {
+                            (IconName::StarFilled, Color::Warning)
+                        }
+                        _ => (IconName::GitBranch, Color::Muted),
+                    };
+                    let is_own = repository_id == self.repo_id;
+                    let detail = (section == SidebarSection::Local)
+                        .then(|| {
+                            branches
+                                .iter()
+                                .find(|branch| !branch.is_remote() && branch.name() == full_name)
+                        })
+                        .flatten()
+                        .and_then(branch_detail);
+                    rows.push(self.branch_sidebar_row(
+                        ElementId::Name(
+                            format!("git-graph-sidebar-branch-{key_prefix}-{full_name}").into(),
+                        ),
+                        depth,
+                        None,
+                        icon,
+                        icon_color,
+                        label,
+                        is_own && self.log_source == log_source,
+                        if is_own {
+                            BranchSidebarTarget::Source(log_source)
+                        } else {
+                            BranchSidebarTarget::OtherRepository(repository_id, log_source)
+                        },
+                        detail,
+                        window,
+                        cx,
+                    ));
+                }
+            }
+        }
     }
 
     fn render_branch_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1970,26 +2298,10 @@ impl GitGraph {
         let matches_filter =
             |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
 
-        let mut local_names = Vec::new();
-        let mut remote_names = Vec::new();
-        let mut head_name = None;
-        for branch in branches.iter() {
-            if !matches_filter(branch.name()) {
-                continue;
-            }
-            if branch.is_remote() {
-                remote_names.push(branch.name().to_string());
-            } else {
-                local_names.push(branch.name().to_string());
-            }
-        }
-        for branch in branches.iter() {
-            if branch.is_head {
-                head_name = Some(branch.name().to_string());
-            }
-        }
-        local_names.sort();
-        remote_names.sort();
+        let head_name = branches
+            .iter()
+            .find(|branch| branch.is_head)
+            .map(|branch| branch.name().to_string());
 
         let mut rows: Vec<AnyElement> = Vec::new();
         // The Log of the tool window has its branch filter for this.
@@ -2026,102 +2338,23 @@ impl GitGraph {
             cx,
         ));
 
-        for (section_key, section_label, names, split_first) in [
-            ("local", "Local", local_names, false),
-            ("remote", "Remote", remote_names, true),
-        ] {
-            if names.is_empty() {
-                continue;
-            }
-            let section_collapsed = self
-                .branch_sidebar_collapsed
-                .contains(&SharedString::new_static(section_key));
-            rows.push(self.branch_sidebar_row(
-                ElementId::Name(format!("git-graph-sidebar-section-{section_key}").into()),
-                0,
-                Some(if section_collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                }),
-                IconName::Folder,
-                Color::Muted,
-                section_label,
-                false,
-                BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
-                None,
+        let repositories = self.sidebar_repositories(cx);
+        let grouped = self.view_options.group_branches_by_repository && repositories.len() > 1;
+        let shown = if grouped {
+            repositories
+        } else {
+            vec![(self.repo_id, SharedString::default(), branches.clone())]
+        };
+        for section in SidebarSection::ALL {
+            self.push_sidebar_section(
+                &mut rows,
+                section,
+                &shown,
+                grouped,
+                &matches_filter,
                 window,
                 cx,
-            ));
-            if section_collapsed {
-                continue;
-            }
-            let by_directory = self.view_options.group_branches_by_directory;
-            for (folder, entries) in sidebar_groups(&names, split_first, by_directory) {
-                let mut depth = 1;
-                if let Some(folder) = &folder {
-                    let folder_key: SharedString = format!("{section_key}:{folder}").into();
-                    let folder_collapsed = self.branch_sidebar_collapsed.contains(&folder_key);
-                    rows.push(self.branch_sidebar_row(
-                        ElementId::Name(format!("git-graph-sidebar-folder-{folder_key}").into()),
-                        1,
-                        Some(if folder_collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        }),
-                        IconName::Folder,
-                        Color::Muted,
-                        folder.clone(),
-                        false,
-                        BranchSidebarTarget::Toggle(folder_key),
-                        None,
-                        window,
-                        cx,
-                    ));
-                    if folder_collapsed {
-                        continue;
-                    }
-                    depth = 2;
-                }
-                for (full_name, label) in entries {
-                    let log_source = LogSource::Branch(full_name.clone().into());
-                    let is_current =
-                        section_key == "local" && head_name.as_ref() == Some(&full_name);
-                    let (icon, icon_color) = if is_current {
-                        (IconName::GitCurrentBranch, Color::Warning)
-                    } else if self.embedded_mode && self.branch_favorites.contains(&full_name) {
-                        (IconName::StarFilled, Color::Warning)
-                    } else {
-                        (IconName::GitBranch, Color::Muted)
-                    };
-                    rows.push(
-                        self.branch_sidebar_row(
-                            ElementId::Name(
-                                format!("git-graph-sidebar-branch-{section_key}-{full_name}")
-                                    .into(),
-                            ),
-                            depth,
-                            None,
-                            icon,
-                            icon_color,
-                            label,
-                            self.log_source == log_source,
-                            BranchSidebarTarget::Source(log_source),
-                            (section_key == "local")
-                                .then(|| {
-                                    branches.iter().find(|branch| {
-                                        !branch.is_remote() && branch.name() == full_name
-                                    })
-                                })
-                                .flatten()
-                                .and_then(branch_detail),
-                            window,
-                            cx,
-                        ),
-                    );
-                }
-            }
+            );
         }
 
         let colors = cx.theme().colors();
@@ -2567,6 +2800,8 @@ impl GitGraph {
             nav_history: None,
             branch_sidebar_filter,
             branch_tree_focus: cx.focus_handle(),
+            sidebar_tags: HashMap::default(),
+            _sidebar_tags_task: Task::ready(()),
             branch_sidebar_collapsed: HashSet::default(),
             embedded_mode,
             view_options: if embedded_mode {
@@ -2576,6 +2811,7 @@ impl GitGraph {
             },
             column_drag: None,
             recent_filters,
+            saving_filters: Task::ready(()),
             branch_favorites: Default::default(),
             git_identity: None,
             _git_identity_task: Task::ready(()),
@@ -2604,6 +2840,7 @@ impl GitGraph {
         .detach();
 
         this.fetch_initial_graph_data(cx);
+        this.load_sidebar_tags(cx);
         if embedded_mode {
             this.load_git_identity(cx);
             this.load_branch_favorites(cx);
@@ -2687,6 +2924,7 @@ impl GitGraph {
                 }
             }
             RepositoryEvent::TagsChanged => {
+                self.load_sidebar_tags(cx);
                 self.invalidate_state(cx);
             }
             RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
@@ -4104,6 +4342,7 @@ impl GitGraph {
         if self.embedded_mode {
             self.load_branch_favorites(cx);
         }
+        self.load_sidebar_tags(cx);
     }
 
     fn display_row_to_commit_idx(&self, row_idx: usize) -> usize {
@@ -4347,6 +4586,8 @@ impl GitGraph {
                 .as_ref()
                 .map(|branch| (branch.name(), branch.is_remote())),
         );
+        self.branch_sidebar_collapsed
+            .insert(SharedString::new_static(SidebarSection::Tags.key()));
         cx.notify();
     }
 
@@ -4509,6 +4750,26 @@ impl GitGraph {
                 window.dispatch_action(git::Fetch.boxed_clone(), cx);
             }),
         )
+        .when(self.git_store.read(cx).repositories().len() > 1, |rail| {
+            rail.child(
+                button(
+                    "git-log-group-by-repository",
+                    IconName::Blocks,
+                    "Group by Repository",
+                )
+                .toggle_state(self.view_options.group_branches_by_repository)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_view_options(
+                        |options| {
+                            options.group_branches_by_repository =
+                                !options.group_branches_by_repository
+                        },
+                        cx,
+                    );
+                    this.load_sidebar_tags(cx);
+                })),
+            )
+        })
         .child(
             button(
                 "git-log-group-by-directory",

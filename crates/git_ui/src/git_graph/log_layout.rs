@@ -206,6 +206,7 @@ pub(super) struct LogViewOptions {
     highlight_merge_commits: bool,
     highlight_current_branch: bool,
     pub(super) group_branches_by_directory: bool,
+    pub(super) group_branches_by_repository: bool,
     /// Widths that the user chose, in the order of `LogColumn`.
     column_widths: [Option<u16>; 3],
     column_order: [ColumnSlot; 4],
@@ -226,6 +227,7 @@ impl Default for LogViewOptions {
             highlight_merge_commits: true,
             highlight_current_branch: true,
             group_branches_by_directory: true,
+            group_branches_by_repository: false,
             column_widths: [None; 3],
             column_order: DEFAULT_COLUMN_ORDER,
             show_column_headers: false,
@@ -1642,7 +1644,14 @@ pub(super) fn load_recent_filters(
         .collect()
 }
 
-fn save_recent_filters(work_directory: &std::path::Path, filters: &[RecentFilters], cx: &App) {
+/// Writes after `previous`: tasks of their own may run in any order, and an older list must not
+/// end up over a newer one.
+fn save_recent_filters(
+    work_directory: &std::path::Path,
+    filters: &[RecentFilters],
+    previous: Task<()>,
+    cx: &App,
+) -> Task<()> {
     let stored = filters
         .iter()
         .map(|filters| StoredFilters {
@@ -1661,12 +1670,14 @@ fn save_recent_filters(work_directory: &std::path::Path, filters: &[RecentFilter
         })
         .collect::<Vec<_>>();
     let Some(serialized) = serde_json::to_string(&stored).log_err() else {
-        return;
+        return previous;
     };
     let key = recent_filters_key(work_directory);
     let store = KeyValueStore::global(cx);
-    cx.background_spawn(async move { store.write_kvp(key, serialized).await })
-        .detach_and_log_err(cx);
+    cx.background_spawn(async move {
+        previous.await;
+        store.write_kvp(key, serialized).await.log_err();
+    })
 }
 
 impl RecentFilters {
@@ -1778,9 +1789,11 @@ impl GitGraph {
         self.recent_filters.insert(0, filters);
         self.recent_filters.truncate(RECENT_FILTERS_LIMIT);
         if let Some(repository) = self.get_repository(cx) {
-            save_recent_filters(
+            let previous = std::mem::replace(&mut self.saving_filters, Task::ready(()));
+            self.saving_filters = save_recent_filters(
                 &repository.read(cx).work_directory_abs_path,
                 &self.recent_filters,
+                previous,
                 cx,
             );
         }
@@ -2184,6 +2197,32 @@ mod tests {
         })
     }
 
+    #[test]
+    fn numbers_in_names_are_ordered_as_numbers() {
+        let mut tags = ["v1.9", "v1.10", "beta", "v1.2", "Alpha"];
+        tags.sort_by(|left, right| natural_order(right, left));
+        assert_eq!(tags, ["v1.10", "v1.9", "v1.2", "beta", "Alpha"]);
+    }
+
+    #[gpui::test]
+    async fn the_branches_have_a_group_of_tags(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            git(root, &["tag", "v2"]);
+            git(root, &["tag", "v10"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        wait_until("the tags", cx, |cx| {
+            graph.read_with(cx, |graph, _| {
+                graph.sidebar_tags.get(&graph.repo_id)
+                    == Some(&vec!["v10".to_string(), "v2".to_string()])
+            })
+        })
+        .await;
+    }
+
     #[gpui::test]
     async fn recent_filters_are_kept_for_the_next_log(cx: &mut TestAppContext) {
         let prepare = |root: &std::path::Path| {
@@ -2198,9 +2237,13 @@ mod tests {
             graph.date_filter = Some(DateFilter::Last7Days);
             graph.remember_filters(cx);
         });
-        cx.run_until_parked();
         let expected = graph.read_with(cx, |graph, _| graph.recent_filters.clone());
         assert_eq!(expected.len(), 2);
+        // The database writes on a thread of its own.
+        wait_until("the stored filters", cx, |cx| {
+            cx.update(|_, cx| load_recent_filters(&fixture.root, cx) == expected)
+        })
+        .await;
 
         let next = open(&fixture, cx);
         next.read_with(cx, |graph, _| assert!(graph.recent_filters == expected));
