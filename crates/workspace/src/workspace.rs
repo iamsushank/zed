@@ -21289,6 +21289,10 @@ mod tests {
             "DebugPanel"
         }
 
+        fn tool_window() -> crate::dock::ToolWindow {
+            crate::dock::ToolWindow::new("Debug", ui::IconName::Debug, 20.).on_use()
+        }
+
         fn position(&self, _: &Window, _: &App) -> DockPosition {
             DockPosition::Bottom
         }
@@ -21539,6 +21543,10 @@ mod tests {
 
         fn panel_key() -> &'static str {
             "SecondTestPanel"
+        }
+
+        fn tool_window() -> crate::dock::ToolWindow {
+            crate::dock::ToolWindow::new("Second Test", ui::IconName::Check, 30.)
         }
 
         fn position(&self, _: &Window, _: &App) -> DockPosition {

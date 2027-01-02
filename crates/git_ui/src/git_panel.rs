@@ -11934,6 +11934,10 @@ impl Panel for GitPanel {
         GIT_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Commit", ui::IconName::GitCommit, 1.)
+    }
+
     fn position(&self, _: &Window, cx: &App) -> DockPosition {
         GitPanelSettings::get_global(cx).dock
     }

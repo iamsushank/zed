@@ -15,7 +15,7 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 use ui::{
     ButtonLike, Clickable, ContextMenu, ContextMenuEntry, CountBadge, Divider, DividerColor,
     IconButton, KeyBinding, PopoverMenu, Tooltip, prelude::*, right_click_menu,
@@ -378,9 +378,48 @@ pub enum PanelEvent {
 
 pub use proto::PanelId;
 
+/// What the bars, the menus and the docks need to know about a tool window, also while it was
+/// never opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolWindow {
+    /// The name in headers, menus and tooltips.
+    pub title: &'static str,
+    /// Stands in while the panel itself offers no icon, as some do before their first use.
+    pub icon: IconName,
+    /// The place among the windows of one side, smallest first.
+    pub order: f32,
+    /// Whether the window starts in the second area of its side.
+    pub is_secondary: bool,
+    /// Whether the window has no button on a bar until it was first opened.
+    pub is_on_use: bool,
+}
+
+impl ToolWindow {
+    pub const fn new(title: &'static str, icon: IconName, order: f32) -> Self {
+        Self {
+            title,
+            icon,
+            order,
+            is_secondary: false,
+            is_on_use: false,
+        }
+    }
+
+    pub const fn secondary(mut self) -> Self {
+        self.is_secondary = true;
+        self
+    }
+
+    pub const fn on_use(mut self) -> Self {
+        self.is_on_use = true;
+        self
+    }
+}
+
 pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn persistent_name() -> &'static str;
     fn panel_key() -> &'static str;
+    fn tool_window() -> ToolWindow;
     /// The `Focusable::focus_handle` root identifies the panel's subtree for containment checks
     /// and must be tracked by the panel's root element. This method returns the handle that should
     /// receive focus when the panel is activated, such as a filter, commit, or message editor; it
@@ -454,6 +493,7 @@ pub trait PanelHandle: Send + Sync {
     fn panel_id(&self) -> EntityId;
     fn persistent_name(&self) -> &'static str;
     fn panel_key(&self) -> &'static str;
+    fn tool_window(&self) -> ToolWindow;
     fn position(&self, window: &Window, cx: &App) -> DockPosition;
     fn position_is_valid(&self, position: DockPosition, cx: &App) -> bool;
     fn set_position(&self, position: DockPosition, window: &mut Window, cx: &mut App);
@@ -512,6 +552,10 @@ where
 
     fn panel_key(&self) -> &'static str {
         T::panel_key()
+    }
+
+    fn tool_window(&self) -> ToolWindow {
+        T::tool_window()
     }
 
     fn position(&self, window: &Window, cx: &App) -> DockPosition {
@@ -751,61 +795,6 @@ pub(crate) const PANEL_SIZE_STATE_KEY: &str = "dock_panel_size";
 
 pub(crate) const STRIPE_BUTTON_KEY: &str = "tool_window_stripe_button";
 
-/// A tool window that has no stripe button until it was first opened. The title and the icon
-/// stand in while the panel offers none, as it does before its first run.
-struct OnUsePanel {
-    name: &'static str,
-    title: &'static str,
-    icon: IconName,
-}
-
-const ON_USE_PANELS: &[OnUsePanel] = &[
-    OnUsePanel {
-        name: "DebugPanel",
-        title: "Debug",
-        icon: IconName::Debug,
-    },
-    OnUsePanel {
-        name: "ServicesPanel",
-        title: "Services",
-        icon: IconName::Services,
-    },
-    OnUsePanel {
-        name: "TodoPanel",
-        title: "TODO",
-        icon: IconName::ListTodo,
-    },
-    OnUsePanel {
-        name: "TestRunnerPanel",
-        title: "Test Results",
-        icon: IconName::CheckDouble,
-    },
-    OnUsePanel {
-        name: "HttpClientPanel",
-        title: "HTTP Client",
-        icon: IconName::Send,
-    },
-    OnUsePanel {
-        name: "DatabasePanel",
-        title: "Database",
-        icon: IconName::Database,
-    },
-    OnUsePanel {
-        name: "CoveragePanel",
-        title: "Coverage",
-        icon: IconName::Coverage,
-    },
-    OnUsePanel {
-        name: "ProfilerPanel",
-        title: "Profiler",
-        icon: IconName::Profiler,
-    },
-];
-
-fn on_use_panel(name: &str) -> Option<&'static OnUsePanel> {
-    ON_USE_PANELS.iter().find(|panel| panel.name == name)
-}
-
 /// A tool window that is listed behind "More Tool Windows".
 pub(crate) struct UnlistedPanel {
     pub(crate) name: &'static str,
@@ -979,7 +968,7 @@ impl Dock {
         is_shown
             || entry
                 .stripe_button
-                .unwrap_or_else(|| on_use_panel(entry.panel.persistent_name()).is_none())
+                .unwrap_or_else(|| !entry.panel.tool_window().is_on_use)
     }
 
     pub(crate) fn panels_without_stripe_button(
@@ -994,22 +983,14 @@ impl Dock {
                 !self.has_stripe_button(*index, entry) && entry.panel.enabled(cx)
             })
             .filter_map(|(_, entry)| {
-                let name = entry.panel.persistent_name();
-                let on_use = on_use_panel(name);
+                let tool_window = entry.panel.tool_window();
                 let icon = entry
                     .panel
                     .icon(window, cx)
-                    .or_else(|| on_use.map(|panel| panel.icon))?;
-                let title: SharedString = match on_use {
-                    Some(panel) => panel.title.into(),
-                    None => {
-                        let tooltip = entry.panel.icon_tooltip(window, cx)?;
-                        tooltip.strip_suffix(" Panel").unwrap_or(tooltip).into()
-                    }
-                };
+                    .or_else(|| tool_window.is_on_use.then_some(tool_window.icon))?;
                 Some(UnlistedPanel {
-                    name,
-                    title,
+                    name: entry.panel.persistent_name(),
+                    title: tool_window.title.into(),
                     icon,
                     action: entry.panel.toggle_action(window, cx),
                 })
@@ -1926,16 +1907,16 @@ impl Render for PanelButtons {
 
         let dock_entity = self.dock.clone();
         let workspace = dock.workspace.clone();
-        let mut has_preceding_button = false;
+        let mut has_primary_button = false;
         let separator_color = cx.theme().colors().border;
         let mut entries: Vec<_> = dock.panel_entries.iter().enumerate().collect();
-        if is_stripe && dock_position == DockPosition::Right {
-            // The right bar starts with Notifications and the AI panel, whatever their
-            // activation priorities say about the other places that list panels.
-            entries.sort_by_key(|(_, entry)| match entry.panel.persistent_name() {
-                "NotificationsPanel" => 0,
-                "AgentPanel" => 1,
-                _ => 2,
+        if is_stripe {
+            entries.sort_by(|(_, first), (_, second)| {
+                let (first, second) = (first.panel.tool_window(), second.panel.tool_window());
+                first
+                    .is_secondary
+                    .cmp(&second.is_secondary)
+                    .then(first.order.total_cmp(&second.order))
             });
         }
         let mut buttons: Vec<_> = entries
@@ -1945,25 +1926,25 @@ impl Render for PanelButtons {
                     return None;
                 }
                 let name = entry.panel.persistent_name();
-                let icon = entry.panel.icon(window, cx).or_else(|| {
-                    on_use_panel(name)
-                        .filter(|_| is_stripe)
-                        .map(|panel| panel.icon)
-                })?;
-                let icon_tooltip = entry
+                let tool_window = entry.panel.tool_window();
+                let icon = entry
                     .panel
-                    .icon_tooltip(window, cx)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("can't render a panel button without an icon tooltip")
-                    })
-                    .log_err()?;
-                // The stripe's primary tool windows are set apart from the ones about
-                // the open file, which start with Structure.
-                let is_separated = is_stripe
-                    && dock_position == DockPosition::Left
-                    && icon == IconName::ListTree
-                    && has_preceding_button;
-                has_preceding_button = true;
+                    .icon(window, cx)
+                    .or_else(|| (is_stripe && tool_window.is_on_use).then_some(tool_window.icon))?;
+                let icon_tooltip = if is_stripe {
+                    tool_window.title
+                } else {
+                    entry
+                        .panel
+                        .icon_tooltip(window, cx)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("can't render a panel button without an icon tooltip")
+                        })
+                        .log_err()?
+                };
+                // A line sets the windows of the second area apart from those of the first.
+                let is_separated = tool_window.is_secondary && mem::take(&mut has_primary_button);
+                has_primary_button |= is_stripe && !tool_window.is_secondary;
                 let panel = entry.panel.clone();
                 let supports_flexible = panel.supports_flexible_size(cx);
                 let currently_flexible = panel.has_flexible_size(window, cx);
@@ -2320,6 +2301,10 @@ pub mod test {
 
         fn panel_key() -> &'static str {
             "TestPanel"
+        }
+
+        fn tool_window() -> ToolWindow {
+            ToolWindow::new("Test", IconName::Check, 100.)
         }
 
         fn position(&self, _window: &Window, _: &App) -> super::DockPosition {

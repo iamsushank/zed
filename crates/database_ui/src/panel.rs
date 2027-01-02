@@ -1312,6 +1312,10 @@ impl Panel for DatabasePanel {
         "database_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Database", IconName::Database, 20.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Right
     }

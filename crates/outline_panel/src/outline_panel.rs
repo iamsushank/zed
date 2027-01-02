@@ -5876,6 +5876,10 @@ impl Panel for OutlinePanel {
         OUTLINE_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Structure", IconName::ListTree, 20.).secondary()
+    }
+
     fn position(&self, _: &Window, cx: &App) -> DockPosition {
         match OutlinePanelSettings::get_global(cx).dock {
             DockSide::Left => DockPosition::Left,

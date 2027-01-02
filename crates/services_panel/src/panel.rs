@@ -1919,6 +1919,10 @@ impl Panel for ServicesPanel {
         "services_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Services", IconName::Services, 8.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

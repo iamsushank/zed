@@ -758,6 +758,10 @@ impl Panel for CoveragePanel {
         "coverage_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Coverage", IconName::Coverage, 30.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Right
     }
