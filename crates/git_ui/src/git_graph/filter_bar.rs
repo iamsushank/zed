@@ -323,13 +323,10 @@ impl GitGraph {
                         ButtonLike::new(SharedString::from(format!("{}-trigger", filter.id())))
                             .child(label),
                     )
-                    .menu({
-                        let graph = graph.clone();
-                        move |window, cx| {
-                            Some(ContextMenu::build(window, cx, |menu, _, cx| {
-                                filter.menu(&graph, menu, cx)
-                            }))
-                        }
+                    .menu(move |window, cx| {
+                        Some(ContextMenu::build(window, cx, |menu, _, cx| {
+                            filter.menu(&graph, menu, cx)
+                        }))
                     })
                     .anchor(Anchor::TopLeft),
             )
