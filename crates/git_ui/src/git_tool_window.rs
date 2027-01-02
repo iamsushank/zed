@@ -36,6 +36,8 @@ actions!(
         ActivateConsoleTab,
         /// Activates the Worktrees tab in the Git tool window.
         ActivateWorktreesTab,
+        /// Opens another Log in a tab of the Git tool window.
+        OpenLogTab,
     ]
 );
 
@@ -43,8 +45,18 @@ actions!(
 enum GitToolWindowTab {
     Git,
     Log,
+    /// One of the further Log tabs, by its id.
+    FurtherLog(usize),
     Console,
     Worktrees,
+}
+
+/// A Log in a tab of its own, which can be closed.
+struct FurtherLog {
+    id: usize,
+    label: SharedString,
+    repo_id: RepositoryId,
+    graph: Entity<GitGraph>,
 }
 
 /// The Git commands that were run, as `git::console` keeps them.
@@ -238,6 +250,8 @@ pub struct GitToolWindow {
     git_store: Entity<GitStore>,
     active_tab: GitToolWindowTab,
     git_graph: Option<(RepositoryId, Entity<GitGraph>)>,
+    further_logs: Vec<FurtherLog>,
+    next_log_id: usize,
     worktrees_tab: Option<Entity<WorktreesTab>>,
     console_tab: Option<Entity<ConsoleTab>>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -284,6 +298,14 @@ impl GitToolWindow {
                 {
                     this.git_graph = None;
                 }
+                let repositories = this.git_store.read(cx).repositories();
+                this.further_logs
+                    .retain(|log| repositories.contains_key(&log.repo_id));
+                if let GitToolWindowTab::FurtherLog(id) = this.active_tab
+                    && this.further_log(id).is_none()
+                {
+                    this.active_tab = GitToolWindowTab::Log;
+                }
                 cx.notify();
             }
             _ => {}
@@ -296,6 +318,8 @@ impl GitToolWindow {
             git_store,
             active_tab: GitToolWindowTab::Log,
             git_graph: None,
+            further_logs: Vec::new(),
+            next_log_id: 0,
             worktrees_tab: None,
             console_tab: None,
             menu_handle: PopoverMenuHandle::default(),
@@ -353,7 +377,72 @@ impl GitToolWindow {
                     tab.focus_handle(cx).focus(window, cx);
                 });
             }
+            GitToolWindowTab::FurtherLog(id) => {
+                if let Some(graph) = self.further_log(id) {
+                    graph.focus_handle(cx).focus(window, cx);
+                }
+            }
             GitToolWindowTab::Git | GitToolWindowTab::Console => {}
+        }
+    }
+
+    fn further_log(&self, id: usize) -> Option<Entity<GitGraph>> {
+        self.further_logs
+            .iter()
+            .find(|log| log.id == id)
+            .map(|log| log.graph.clone())
+    }
+
+    fn open_log_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo_id) = self.active_repo_id(cx) else {
+            return;
+        };
+        let graph = self.new_log(repo_id, window, cx);
+        self.next_log_id += 1;
+        let id = self.next_log_id;
+        self.further_logs.push(FurtherLog {
+            id,
+            label: format!("Log: Log {}", self.further_logs.len() + 1).into(),
+            repo_id,
+            graph,
+        });
+        self.set_active_tab(GitToolWindowTab::FurtherLog(id), window, cx);
+    }
+
+    fn close_log_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.further_logs.retain(|log| log.id != id);
+        if self.active_tab == GitToolWindowTab::FurtherLog(id) {
+            self.set_active_tab(GitToolWindowTab::Log, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn new_log(
+        &self,
+        repo_id: RepositoryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<GitGraph> {
+        let git_store = self.git_store.clone();
+        let workspace = self.workspace.clone();
+        cx.new(|cx| {
+            GitGraph::new_embedded(
+                repo_id,
+                git_store,
+                workspace,
+                Some(LogSource::Branch("HEAD".into())),
+                window,
+                cx,
+            )
+        })
+    }
+
+    /// The Log that the window shows, if it shows one.
+    fn shown_log(&self) -> Option<Entity<GitGraph>> {
+        match self.active_tab {
+            GitToolWindowTab::Log => self.git_graph.as_ref().map(|(_, graph)| graph.clone()),
+            GitToolWindowTab::FurtherLog(id) => self.further_log(id),
+            _ => None,
         }
     }
 
@@ -368,18 +457,7 @@ impl GitToolWindow {
         {
             return Some(graph.clone());
         }
-        let git_store = self.git_store.clone();
-        let workspace = self.workspace.clone();
-        let graph = cx.new(|cx| {
-            GitGraph::new_embedded(
-                repo_id,
-                git_store,
-                workspace,
-                Some(LogSource::Branch("HEAD".into())),
-                window,
-                cx,
-            )
-        });
+        let graph = self.new_log(repo_id, window, cx);
         self.git_graph = Some((repo_id, graph.clone()));
         Some(graph)
     }
@@ -432,6 +510,33 @@ impl GitToolWindow {
                         GitToolWindowTab::Log,
                         ActivateLogTab.boxed_clone(),
                     ))
+                    .children(self.further_logs.iter().map(|log| {
+                        let id = log.id;
+                        tool_window_tab(
+                            ("git-tool-window-further-log-tab", id),
+                            log.label.clone(),
+                            active_tab == GitToolWindowTab::FurtherLog(id),
+                            focused,
+                            cx,
+                        )
+                        .items_center()
+                        .child(
+                            IconButton::new(("git-tool-window-close-log-tab", id), IconName::Close)
+                                .shape(ui::IconButtonShape::Square)
+                                .size(ButtonSize::None)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Close Tab"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_log_tab(id, window, cx);
+                                })),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_active_tab(GitToolWindowTab::FurtherLog(id), window, cx);
+                            },
+                        ))
+                    }))
                     .child(pill(
                         "git-tool-window-console-tab",
                         "Console",
@@ -467,8 +572,9 @@ impl GitToolWindow {
                                         .entry("Refresh", None, move |_, cx| {
                                             panel
                                                 .update(cx, |this, cx| match this.active_tab {
-                                                    GitToolWindowTab::Log => {
-                                                        if let Some((_, graph)) = &this.git_graph {
+                                                    GitToolWindowTab::Log
+                                                    | GitToolWindowTab::FurtherLog(_) => {
+                                                        if let Some(graph) = this.shown_log() {
                                                             graph.update(cx, |graph, cx| {
                                                                 graph.refresh(cx);
                                                             });
@@ -587,9 +693,7 @@ impl EventEmitter<PanelEvent> for GitToolWindow {}
 
 impl Focusable for GitToolWindow {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.active_tab == GitToolWindowTab::Log
-            && let Some((_, graph)) = &self.git_graph
-        {
+        if let Some(graph) = self.shown_log() {
             return graph.focus_handle(cx);
         }
         if self.active_tab == GitToolWindowTab::Worktrees
@@ -623,6 +727,10 @@ impl Render for GitToolWindow {
                         .into_any_element()
                 }
             }
+            GitToolWindowTab::FurtherLog(id) => div()
+                .size_full()
+                .children(self.further_log(id))
+                .into_any_element(),
             GitToolWindowTab::Console => {
                 let tab = self
                     .console_tab
@@ -640,6 +748,9 @@ impl Render for GitToolWindow {
             .id("git-tool-window")
             .key_context("GitToolWindow")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &OpenLogTab, window, cx| {
+                this.open_log_tab(window, cx);
+            }))
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.render_tab_bar(window, cx))
@@ -696,5 +807,41 @@ impl Panel for GitToolWindow {
 
     fn activation_priority(&self) -> u32 {
         12
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shelf_tests::{git, open_prepared};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn further_logs_open_in_tabs_which_can_be_closed(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let window = fixture.workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let handle = workspace.weak_handle();
+            cx.new(|cx| GitToolWindow::new(handle, project, window, cx))
+        });
+        window.update_in(cx, |window_, window, cx| {
+            window_.open_log_tab(window, cx);
+            window_.open_log_tab(window, cx);
+            let labels = window_
+                .further_logs
+                .iter()
+                .map(|log| log.label.as_ref())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, ["Log: Log 1", "Log: Log 2"]);
+            assert_eq!(window_.active_tab, GitToolWindowTab::FurtherLog(2));
+
+            window_.close_log_tab(2, window, cx);
+            assert_eq!(window_.active_tab, GitToolWindowTab::Log);
+            assert_eq!(window_.further_logs.len(), 1);
+        });
     }
 }

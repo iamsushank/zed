@@ -1671,7 +1671,7 @@ impl CommitFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum DateFilter {
     Last24Hours,
     Last7Days,
@@ -2404,6 +2404,16 @@ impl GitGraph {
         }
         let log_source = log_source.unwrap_or_default();
         let log_order = LogOrder::default();
+        let recent_filters = git_store
+            .read(cx)
+            .repositories()
+            .get(&repo_id)
+            .filter(|_| embedded_mode)
+            .map(|repository| {
+                let work_directory = repository.read(cx).work_directory_abs_path.clone();
+                log_layout::load_recent_filters(&work_directory, cx)
+            })
+            .unwrap_or_default();
 
         cx.subscribe(&git_store, |this, _, event, cx| match event {
             GitStoreEvent::RepositoryUpdated(updated_repo_id, repo_event, _) => {
@@ -2565,7 +2575,7 @@ impl GitGraph {
                 LogViewOptions::default()
             },
             column_drag: None,
-            recent_filters: Vec::new(),
+            recent_filters,
             branch_favorites: Default::default(),
             git_identity: None,
             _git_identity_task: Task::ready(()),
@@ -3114,7 +3124,10 @@ impl GitGraph {
             .collect()
     }
 
-    fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_column_drag(window, cx) {
+            return;
+        }
         self.clear_selection();
         cx.emit(ItemEvent::Edit);
         cx.notify();

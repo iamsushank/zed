@@ -24,7 +24,7 @@ const COLUMN_MAX_WIDTH: f32 = 800.;
 const SUBJECT_BASIS_WIDTH: f32 = 220.;
 const ROW_SPACING: f32 = 8.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum LogColumn {
     Author,
     Date,
@@ -49,6 +49,44 @@ impl LogColumn {
             Self::Hash => 2,
         }
     }
+}
+
+/// A column of the commit list; `None` is the commit message, which takes the room that is left.
+type ColumnSlot = Option<LogColumn>;
+
+const DEFAULT_COLUMN_ORDER: [ColumnSlot; 4] = [
+    None,
+    Some(LogColumn::Author),
+    Some(LogColumn::Date),
+    Some(LogColumn::Hash),
+];
+
+fn column_title(slot: ColumnSlot) -> &'static str {
+    match slot {
+        None => "Commit",
+        Some(LogColumn::Author) => "Author",
+        Some(LogColumn::Date) => "Date",
+        Some(LogColumn::Hash) => "Hash",
+    }
+}
+
+/// `order` with `source` moved before or behind `target`.
+fn moved_column(
+    order: [ColumnSlot; 4],
+    source: ColumnSlot,
+    target: ColumnSlot,
+    after: bool,
+) -> [ColumnSlot; 4] {
+    if source == target {
+        return order;
+    }
+    let mut moved = order.to_vec();
+    moved.retain(|slot| *slot != source);
+    let Some(position) = moved.iter().position(|slot| *slot == target) else {
+        return order;
+    };
+    moved.insert(position + usize::from(after), source);
+    moved.try_into().unwrap_or(order)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,48 +121,77 @@ fn column_layout(row_width: f32, widths: [Option<f32>; 3]) -> ColumnLayout {
 }
 
 /// The widths after the divider on the left edge of `column` moved `distance` to the right.
-/// Only the columns on both sides of the divider change; the message takes up the rest.
+/// `order` holds the shown columns. Only the columns on both sides of the divider change; the
+/// message takes up the rest.
 fn resized_columns(
     widths: [u16; 3],
-    shown: [bool; 3],
-    column: LogColumn,
+    order: &[ColumnSlot],
+    column: ColumnSlot,
     distance: f32,
 ) -> [u16; 3] {
     let clamp = |width: f32| width.clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH).round();
     let mut resized = widths;
-    let index = column.index();
-    let Some(&width) = widths.get(index) else {
+    // The first column has no divider that could move.
+    let Some(previous) = order
+        .iter()
+        .position(|slot| *slot == column)
+        .and_then(|position| order.get(position.checked_sub(1)?))
+        .copied()
+    else {
         return widths;
     };
-    let previous = shown
-        .iter()
-        .take(index)
-        .rposition(|shown| *shown)
-        .and_then(|previous| Some((previous, *widths.get(previous)?)));
-    let new_width = match previous {
-        Some((previous, previous_width)) => {
-            let left = clamp(previous_width as f32 + distance);
-            if let Some(slot) = resized.get_mut(previous) {
-                *slot = left as u16;
-            }
-            clamp(width as f32 + previous_width as f32 - left)
+    let width_of = |column: LogColumn| widths.get(column.index()).map(|&width| width as f32);
+    let mut set = |column: LogColumn, width: f32| {
+        if let Some(slot) = resized.get_mut(column.index()) {
+            *slot = width as u16;
         }
-        None => clamp(width as f32 - distance),
     };
-    if let Some(slot) = resized.get_mut(index) {
-        *slot = new_width as u16;
+    match (previous, column) {
+        (Some(previous), Some(column)) => {
+            if let Some((previous_width, width)) = width_of(previous).zip(width_of(column)) {
+                let left = clamp(previous_width + distance);
+                set(previous, left);
+                set(column, clamp(width + previous_width - left));
+            }
+        }
+        (None, Some(column)) => {
+            if let Some(width) = width_of(column) {
+                set(column, clamp(width - distance));
+            }
+        }
+        (Some(previous), None) => {
+            if let Some(width) = width_of(previous) {
+                set(previous, clamp(width + distance));
+            }
+        }
+        (None, None) => {}
     }
     resized
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ColumnDrag {
-    column: LogColumn,
+    column: ColumnSlot,
     start_x: Pixels,
     widths: [u16; 3],
 }
 
 struct DraggedColumnDivider;
+
+/// A column header that is dragged to another place.
+struct DraggedColumnHeader {
+    column: ColumnSlot,
+}
+
+impl Render for DraggedColumnHeader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .rounded(px(4.))
+            .bg(cx.theme().colors().elevated_surface_background)
+            .child(Label::new(column_title(self.column)).color(Color::Muted))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -141,6 +208,9 @@ pub(super) struct LogViewOptions {
     pub(super) group_branches_by_directory: bool,
     /// Widths that the user chose, in the order of `LogColumn`.
     column_widths: [Option<u16>; 3],
+    column_order: [ColumnSlot; 4],
+    show_column_headers: bool,
+    show_column_dividers: bool,
 }
 
 impl Default for LogViewOptions {
@@ -157,6 +227,9 @@ impl Default for LogViewOptions {
             highlight_current_branch: true,
             group_branches_by_directory: true,
             column_widths: [None; 3],
+            column_order: DEFAULT_COLUMN_ORDER,
+            show_column_headers: false,
+            show_column_dividers: false,
         }
     }
 }
@@ -172,10 +245,14 @@ const SHOW_OPTIONS: [ViewOption; 3] = [
         &mut options.references_on_the_left
     }),
 ];
-const COLUMN_OPTIONS: [ViewOption; 3] = [
+const COLUMN_OPTIONS: [ViewOption; 5] = [
     ("Author", |options| &mut options.show_author),
     ("Date", |options| &mut options.show_date),
     ("Hash", |options| &mut options.show_hash),
+    ("Column Headers", |options| &mut options.show_column_headers),
+    ("Column Dividers", |options| {
+        &mut options.show_column_dividers
+    }),
 ];
 const HIGHLIGHT_OPTIONS: [ViewOption; 3] = [
     ("My Commits", |options| &mut options.highlight_my_commits),
@@ -198,6 +275,28 @@ impl LogViewOptions {
 
     fn shown_columns(&self) -> [bool; 3] {
         [self.show_author, self.show_date, self.show_hash]
+    }
+
+    fn shows(&self, slot: ColumnSlot) -> bool {
+        slot.is_none_or(|column| {
+            self.shown_columns()
+                .get(column.index())
+                .is_some_and(|shown| *shown)
+        })
+    }
+
+    /// The shown columns from left to right.
+    fn shown_order(&self) -> Vec<ColumnSlot> {
+        // A stored order that lacks a column or names one twice is not one of ours.
+        let complete = DEFAULT_COLUMN_ORDER
+            .iter()
+            .all(|slot| self.column_order.contains(slot));
+        let order = if complete {
+            self.column_order
+        } else {
+            DEFAULT_COLUMN_ORDER
+        };
+        order.into_iter().filter(|&slot| self.shows(slot)).collect()
     }
 
     pub(super) fn load(cx: &App) -> Self {
@@ -677,6 +776,9 @@ impl GitGraph {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
             )
+            .flex()
+            .flex_col()
+            .children(self.render_column_headers(window, cx))
             .child(
                 Table::new(1)
                     .interactable(&self.table_interaction_state)
@@ -740,26 +842,8 @@ impl GitGraph {
             .unwrap_or_default();
         let marks_current_branch = self.marks_current_branch(cx);
         let is_focused = self.is_list_focused(window, cx);
-        // The list knows its width before it asks for the rows.
-        let row_width = self
-            .table_interaction_state
-            .read(cx)
-            .scroll_handle
-            .0
-            .borrow()
-            .last_item_size
-            .map_or(window.viewport_size().width, |size| size.item.width);
-        let pixel = spec_rems(1.).to_pixels(window.rem_size());
-        let shown = options.shown_columns();
-        let layout = column_layout(
-            row_width / pixel,
-            LogColumn::ALL.map(|column| {
-                shown
-                    .get(column.index())
-                    .is_some_and(|shown| *shown)
-                    .then(|| options.column_width(column) as f32)
-            }),
-        );
+        let (pixel, layout) = self.log_column_layout(window, cx);
+        let order = options.shown_order();
         let spacing = pixel * layout.spacing;
 
         commits
@@ -840,6 +924,7 @@ impl GitGraph {
                         });
                     render_row_graph(graph, commit.lane, commit.color.get(), is_head, background)
                 });
+                let first = order.first().copied();
                 let column = |column: LogColumn, text: SharedString, weight: Option<FontWeight>| {
                     let width = layout.columns.get(column.index()).copied();
                     div()
@@ -855,10 +940,13 @@ impl GitGraph {
                                     .truncate(),
                             ),
                         )
-                        .child(self.render_column_divider(index, column, cx))
+                        .when(first != Some(Some(column)), |this| {
+                            this.child(self.render_column_divider(Some(index), Some(column), cx))
+                        })
                 };
 
                 let message = h_flex()
+                    .relative()
                     .flex_none()
                     .w(pixel * layout.subject)
                     .h_full()
@@ -874,7 +962,37 @@ impl GitGraph {
                             .overflow_hidden()
                             .child(subject),
                     )
-                    .children(references_after);
+                    .children(references_after)
+                    .when(first != Some(None), |this| {
+                        this.child(self.render_column_divider(Some(index), None, cx))
+                    });
+
+                let mut message = Some(message);
+                let mut cells = Vec::with_capacity(order.len());
+                for &slot in &order {
+                    match slot {
+                        None => cells.extend(message.take().map(IntoElement::into_any_element)),
+                        Some(LogColumn::Author) => cells.push(
+                            column(
+                                LogColumn::Author,
+                                author.clone(),
+                                is_mine.then_some(FontWeight::SEMIBOLD),
+                            )
+                            .into_any_element(),
+                        ),
+                        Some(LogColumn::Date) => cells.push(
+                            column(LogColumn::Date, time.clone().into(), None).into_any_element(),
+                        ),
+                        Some(LogColumn::Hash) => cells.push(
+                            column(
+                                LogColumn::Hash,
+                                commit.data.sha.display_short().into(),
+                                None,
+                            )
+                            .into_any_element(),
+                        ),
+                    }
+                }
 
                 vec![
                     h_flex()
@@ -882,58 +1000,99 @@ impl GitGraph {
                         .w_full()
                         .px(spacing)
                         .gap(spacing)
-                        .child(message)
-                        .when(options.show_author, |row| {
-                            row.child(column(
-                                LogColumn::Author,
-                                author,
-                                is_mine.then_some(FontWeight::SEMIBOLD),
-                            ))
-                        })
-                        .when(options.show_date, |row| {
-                            row.child(column(LogColumn::Date, time.into(), None))
-                        })
-                        .when(options.show_hash, |row| {
-                            row.child(column(
-                                LogColumn::Hash,
-                                commit.data.sha.display_short().into(),
-                                None,
-                            ))
-                        })
+                        .children(cells)
                         .into_any_element(),
                 ]
             })
             .collect()
     }
 
-    /// The invisible strip on the left edge of a column, which resizes it.
+    /// The widths of the columns, in pixels of the reference design, and the size of one.
+    fn log_column_layout(&self, window: &Window, cx: &App) -> (Pixels, ColumnLayout) {
+        // The list knows its width before it asks for the rows.
+        let row_width = self
+            .table_interaction_state
+            .read(cx)
+            .scroll_handle
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(window.viewport_size().width, |size| size.item.width);
+        let pixel = spec_rems(1.).to_pixels(window.rem_size());
+        let options = self.view_options;
+        let layout = column_layout(
+            row_width / pixel,
+            LogColumn::ALL.map(|column| {
+                options
+                    .shows(Some(column))
+                    .then(|| options.column_width(column) as f32)
+            }),
+        );
+        (pixel, layout)
+    }
+
+    /// The strip on the left edge of a column, which resizes it. Its line is only painted if
+    /// dividers are turned on; the header, which has no commit, also shows a grip.
     fn render_column_divider(
         &self,
-        commit_index: usize,
-        column: LogColumn,
+        commit_index: Option<usize>,
+        slot: ColumnSlot,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let name = slot.map_or_else(|| "Commit".to_string(), |column| format!("{column:?}"));
+        let row = commit_index.map_or_else(|| "header".to_string(), |index| index.to_string());
+        let shows_line = self.view_options.show_column_dividers;
+        let colors = cx.theme().colors();
         div()
-            .id(("git-log-column-divider", commit_index * 3 + column.index()))
-            .debug_selector(|| format!("git-log-column-divider-{commit_index}-{column:?}"))
+            .id(SharedString::from(format!(
+                "git-log-column-divider-{row}-{name}"
+            )))
+            .debug_selector(|| format!("git-log-column-divider-{row}-{name}"))
             .absolute()
             .top_0()
             .left(spec_rems(-4.))
             .w(spec_rems(8.))
             .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_col_resize()
+            .when(shows_line, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(spec_rems(4.))
+                        .w(px(1.))
+                        .h_full()
+                        .bg(colors.border),
+                )
+                .when(commit_index.is_none(), |this| {
+                    this.child(
+                        div()
+                            .w(px(2.))
+                            .h(spec_rems(16.))
+                            .rounded(px(1.))
+                            .bg(colors.text_disabled),
+                    )
+                })
+            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if event.click_count == 2 {
-                        this.reset_column_width(column, cx);
+                        if let Some(column) = slot {
+                            this.reset_column_width(column, cx);
+                        }
                         return;
                     }
+                    // Escape reaches the list while the divider is dragged.
+                    window.focus(&this.focus_handle, cx);
                     let widths =
                         LogColumn::ALL.map(|column| this.view_options.column_width(column));
                     this.column_drag = Some(ColumnDrag {
-                        column,
+                        column: slot,
                         start_x: event.position.x,
                         widths,
                     });
@@ -943,6 +1102,179 @@ impl GitGraph {
             .on_drag(DraggedColumnDivider, |_, _, _, cx| cx.new(|_| gpui::Empty))
     }
 
+    /// The names of the columns, by which they are dragged to another place.
+    pub(super) fn render_column_headers(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.view_options.show_column_headers {
+            return None;
+        }
+        let (pixel, layout) = self.log_column_layout(window, cx);
+        let spacing = pixel * layout.spacing;
+        let order = self.view_options.shown_order();
+        let colors = cx.theme().colors();
+        let accent = colors.border_focused;
+        let cells = order.iter().enumerate().map(|(position, &slot)| {
+            let width = match slot {
+                None => layout.subject,
+                Some(column) => layout
+                    .columns
+                    .get(column.index())
+                    .copied()
+                    .unwrap_or_default(),
+            };
+            let source_of_drop = order.clone();
+            div()
+                .id(SharedString::from(format!(
+                    "git-log-column-header-{}",
+                    column_title(slot)
+                )))
+                .relative()
+                .flex_none()
+                .h_full()
+                .w(pixel * width)
+                .cursor_pointer()
+                .child(
+                    h_flex().size_full().pl(spacing).overflow_hidden().child(
+                        Label::new(column_title(slot))
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .when(position > 0, |this| {
+                    this.child(self.render_column_divider(None, slot, cx))
+                })
+                .drag_over::<DraggedColumnHeader>(move |style, _, _, _| {
+                    style.bg(accent.opacity(0.25))
+                })
+                .on_drag(
+                    DraggedColumnHeader { column: slot },
+                    move |_, _, window, cx| {
+                        cx.stop_propagation();
+                        window.refresh();
+                        cx.new(|_| DraggedColumnHeader { column: slot })
+                    },
+                )
+                .on_drop(
+                    cx.listener(move |this, dragged: &DraggedColumnHeader, _, cx| {
+                        let from = source_of_drop
+                            .iter()
+                            .position(|other| *other == dragged.column);
+                        let after = from.is_some_and(|from| from < position);
+                        this.move_column(dragged.column, slot, after, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.deploy_column_menu(event.position, slot, window, cx);
+                    }),
+                )
+        });
+        Some(
+            h_flex()
+                .flex_none()
+                .h(ROW_HEIGHT)
+                .w_full()
+                .px(spacing)
+                .gap(spacing)
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .children(cells.collect::<Vec<_>>())
+                .into_any_element(),
+        )
+    }
+
+    fn move_column(
+        &mut self,
+        source: ColumnSlot,
+        target: ColumnSlot,
+        after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_view_options(
+            |options| {
+                options.column_order = moved_column(options.column_order, source, target, after)
+            },
+            cx,
+        );
+    }
+
+    fn deploy_column_menu(
+        &mut self,
+        position: Point<Pixels>,
+        slot: ColumnSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.view_options.shown_order();
+        let index = order.iter().position(|other| *other == slot);
+        let left = index.and_then(|index| order.get(index.checked_sub(1)?).copied());
+        let right = index.and_then(|index| order.get(index + 1).copied());
+        let graph = cx.weak_entity();
+        let context_menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (label, target, after) in [("Move Left", left, false), ("Move Right", right, true)]
+            {
+                let graph = graph.clone();
+                if let Some(target) = target {
+                    menu = menu.entry(label, None, move |_, cx| {
+                        graph
+                            .update(cx, |graph, cx| graph.move_column(slot, target, after, cx))
+                            .log_err();
+                    });
+                }
+            }
+            if let Some(column) = slot {
+                let reset = graph.clone();
+                let hide = graph.clone();
+                menu = menu
+                    .entry("Reset Width", None, move |_, cx| {
+                        reset
+                            .update(cx, |graph, cx| graph.reset_column_width(column, cx))
+                            .log_err();
+                    })
+                    .separator()
+                    .entry("Hide Column", None, move |_, cx| {
+                        hide.update(cx, |graph, cx| {
+                            graph.update_view_options(
+                                |options| match column {
+                                    LogColumn::Author => options.show_author = false,
+                                    LogColumn::Date => options.show_date = false,
+                                    LogColumn::Hash => options.show_hash = false,
+                                },
+                                cx,
+                            )
+                        })
+                        .log_err();
+                    });
+            }
+            menu
+        });
+        self.set_context_menu(context_menu, position, None, window, cx);
+    }
+
+    /// Ends a drag of a column or of its divider; false if there is none.
+    pub(super) fn cancel_column_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let resizing = self.column_drag.is_some();
+        self.finish_column_drag(cx);
+        let dragging = cx.has_active_drag();
+        if dragging {
+            cx.stop_active_drag(window);
+        }
+        resizing || dragging
+    }
+
     fn drag_column(&mut self, pointer_x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.column_drag else {
             return;
@@ -950,7 +1282,7 @@ impl GitGraph {
         let distance = (pointer_x - drag.start_x) / spec_rems(1.).to_pixels(window.rem_size());
         let resized = resized_columns(
             drag.widths,
-            self.view_options.shown_columns(),
+            &self.view_options.shown_order(),
             drag.column,
             distance,
         );
@@ -1110,6 +1442,10 @@ impl GitGraph {
                             let focus_handle = tab_focus_handle.clone();
                             Some(ContextMenu::build(window, cx, move |menu, _, _| {
                                 menu.context(focus_handle)
+                                    .action(
+                                        "In Tool Window",
+                                        crate::git_tool_window::OpenLogTab.boxed_clone(),
+                                    )
                                     .action("In Editor", Open.boxed_clone())
                             }))
                         },
@@ -1194,12 +1530,12 @@ impl GitGraph {
                         let graph = graph.clone();
                         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                             for (header, options) in [
-                                ("Show", SHOW_OPTIONS),
-                                ("Columns", COLUMN_OPTIONS),
-                                ("Highlight", HIGHLIGHT_OPTIONS),
+                                ("Show", SHOW_OPTIONS.as_slice()),
+                                ("Columns", COLUMN_OPTIONS.as_slice()),
+                                ("Highlight", HIGHLIGHT_OPTIONS.as_slice()),
                             ] {
                                 menu = menu.header(header);
-                                for (label, option) in options {
+                                for &(label, option) in options {
                                     let graph = graph.clone();
                                     let mut current = current;
                                     menu = menu.toggleable_entry(
@@ -1257,6 +1593,81 @@ pub(super) struct RecentFilters {
 }
 
 const RECENT_FILTERS_LIMIT: usize = 10;
+
+/// `RecentFilters` as they are kept between sessions.
+#[derive(Serialize, Deserialize)]
+struct StoredFilters {
+    branch: Option<String>,
+    path: Option<String>,
+    user: Option<String>,
+    date: Option<DateFilter>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    regex: bool,
+}
+
+fn recent_filters_key(work_directory: &std::path::Path) -> String {
+    format!(
+        "git_log_recent_filters:{}",
+        work_directory.to_string_lossy()
+    )
+}
+
+pub(super) fn load_recent_filters(
+    work_directory: &std::path::Path,
+    cx: &App,
+) -> Vec<RecentFilters> {
+    KeyValueStore::global(cx)
+        .read_kvp(&recent_filters_key(work_directory))
+        .log_err()
+        .flatten()
+        .and_then(|stored| serde_json::from_str::<Vec<StoredFilters>>(&stored).log_err())
+        .unwrap_or_default()
+        .into_iter()
+        .take(RECENT_FILTERS_LIMIT)
+        .map(|stored| RecentFilters {
+            log_source: match (stored.branch, stored.path) {
+                (Some(branch), _) => LogSource::Branch(branch.into()),
+                (None, Some(path)) => RepoPath::new(&path)
+                    .log_err()
+                    .map_or(LogSource::All, LogSource::Path),
+                (None, None) => LogSource::All,
+            },
+            user: stored.user.map(Into::into),
+            date: stored.date,
+            text: stored.text,
+            regex: stored.regex,
+        })
+        .collect()
+}
+
+fn save_recent_filters(work_directory: &std::path::Path, filters: &[RecentFilters], cx: &App) {
+    let stored = filters
+        .iter()
+        .map(|filters| StoredFilters {
+            branch: match &filters.log_source {
+                LogSource::Branch(name) => Some(name.to_string()),
+                _ => None,
+            },
+            path: match &filters.log_source {
+                LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+                _ => None,
+            },
+            user: filters.user.as_ref().map(ToString::to_string),
+            date: filters.date,
+            text: filters.text.clone(),
+            regex: filters.regex,
+        })
+        .collect::<Vec<_>>();
+    let Some(serialized) = serde_json::to_string(&stored).log_err() else {
+        return;
+    };
+    let key = recent_filters_key(work_directory);
+    let store = KeyValueStore::global(cx);
+    cx.background_spawn(async move { store.write_kvp(key, serialized).await })
+        .detach_and_log_err(cx);
+}
 
 impl RecentFilters {
     fn label(&self) -> String {
@@ -1366,6 +1777,13 @@ impl GitGraph {
         self.recent_filters.retain(|recent| *recent != filters);
         self.recent_filters.insert(0, filters);
         self.recent_filters.truncate(RECENT_FILTERS_LIMIT);
+        if let Some(repository) = self.get_repository(cx) {
+            save_recent_filters(
+                &repository.read(cx).work_directory_abs_path,
+                &self.recent_filters,
+                cx,
+            );
+        }
     }
 
     fn apply_filters(
@@ -1526,36 +1944,79 @@ mod tests {
     #[test]
     fn a_divider_moves_width_between_its_neighbours() {
         let widths = [130, 140, 72];
-        let all = [true; 3];
+        let order = DEFAULT_COLUMN_ORDER;
+        let (author, date, hash) = (
+            Some(LogColumn::Author),
+            Some(LogColumn::Date),
+            Some(LogColumn::Hash),
+        );
         // The message gives the first column its room, and takes it back.
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, -20.),
+            resized_columns(widths, &order, author, -20.),
             [150, 140, 72]
         );
+        assert_eq!(resized_columns(widths, &order, date, 20.), [150, 120, 72]);
+        assert_eq!(resized_columns(widths, &order, date, -200.), [40, 230, 72]);
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Date, 20.),
-            [150, 120, 72]
-        );
-        assert_eq!(
-            resized_columns(widths, all, LogColumn::Date, -200.),
-            [40, 230, 72]
-        );
-        assert_eq!(
-            resized_columns(widths, [false, true, true], LogColumn::Date, 10.),
+            resized_columns(widths, &[None, date, hash], date, 10.),
             [130, 130, 72]
         );
         assert_eq!(
-            resized_columns(widths, [true, false, true], LogColumn::Hash, 10.),
+            resized_columns(widths, &[None, author, hash], hash, 10.),
             [140, 140, 62]
         );
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, -5000.),
+            resized_columns(widths, &order, author, -5000.),
             [800, 140, 72]
         );
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, 5000.),
+            resized_columns(widths, &order, author, 5000.),
             [40, 140, 72]
         );
+        // Behind the message, its divider resizes the column before it.
+        assert_eq!(
+            resized_columns(widths, &[author, None, date], None, 10.),
+            [140, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, &[author, None], author, 10.),
+            widths
+        );
+    }
+
+    #[test]
+    fn columns_are_moved_before_and_behind_others() {
+        let (author, date, hash) = (
+            Some(LogColumn::Author),
+            Some(LogColumn::Date),
+            Some(LogColumn::Hash),
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, date, None, false),
+            [date, None, author, hash]
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, None, hash, true),
+            [author, date, hash, None]
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, date, date, true),
+            DEFAULT_COLUMN_ORDER
+        );
+    }
+
+    #[test]
+    fn a_stored_order_that_is_not_complete_is_not_used() {
+        let options: LogViewOptions =
+            serde_json::from_str(r#"{"column_order":["Date","Date",null,"Hash"]}"#)
+                .expect("the options are valid");
+        assert_eq!(
+            options.shown_order(),
+            [None, Some(LogColumn::Author), Some(LogColumn::Date)]
+        );
+        let options: LogViewOptions = serde_json::from_str("{}").expect("the options are valid");
+        assert_eq!(options.column_order, DEFAULT_COLUMN_ORDER);
+        assert!(!options.show_column_headers && !options.show_column_dividers);
     }
 
     #[test]
@@ -1724,6 +2185,28 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn recent_filters_are_kept_for_the_next_log(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        graph.update(cx, |graph, cx| {
+            graph.set_log_source(LogSource::Branch("main".into()), cx);
+            graph.user_filter = Some("Test".into());
+            graph.date_filter = Some(DateFilter::Last7Days);
+            graph.remember_filters(cx);
+        });
+        cx.run_until_parked();
+        let expected = graph.read_with(cx, |graph, _| graph.recent_filters.clone());
+        assert_eq!(expected.len(), 2);
+
+        let next = open(&fixture, cx);
+        next.read_with(cx, |graph, _| assert!(graph.recent_filters == expected));
+    }
+
+    #[gpui::test]
     async fn an_unmerged_branch_is_deleted_only_when_forced(cx: &mut TestAppContext) {
         let prepare = |root: &std::path::Path| {
             git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
@@ -1866,6 +2349,9 @@ mod tests {
         };
         load(GraphData::new());
         let data = load(GraphData::new().tracking_head_branch());
+        let started = Instant::now();
+        data.recolor();
+        println!("colouring {COUNT} commits: {:?}", started.elapsed());
         for start in [0, COUNT as usize / 2, COUNT as usize - 40] {
             let started = Instant::now();
             for _ in 0..100 {
