@@ -2361,14 +2361,40 @@ mod tests {
         });
     }
 
-    /// Prints what the layout costs with a long history.
     #[test]
-    #[ignore]
-    fn measure_the_rows_of_a_long_history() {
-        const COUNT: u32 = 100_000;
-        let history = (0..COUNT)
+    fn a_long_history_is_not_coloured_anew_for_every_page() {
+        const PAGES: u32 = 300;
+        const PAGE: u32 = 1000;
+        let history = long_history(PAGES * PAGE);
+        let mut data = GraphData::new();
+        for page in history.chunks(PAGE as usize) {
+            data.add_commits(page);
+        }
+        data.finish_coloring();
+        assert!(data.recolor_count < 40, "{}", data.recolor_count);
+        assert_eq!(data.colored_count, history.len());
+
+        let started = Instant::now();
+        data.recolor();
+        println!("colouring {} commits: {:?}", history.len(), started.elapsed());
+    }
+
+    #[test]
+    fn commits_between_two_colourings_have_the_colour_of_their_line() {
+        let history = long_history(1100);
+        let mut data = GraphData::new();
+        data.add_commits(&history[..1000]);
+        data.add_commits(&history[1000..]);
+        assert_eq!(data.recolor_count, 1);
+        let color = |row: usize| data.commits.get(row).map(|commit| commit.color.get());
+        assert_eq!(color(1099), color(999));
+    }
+
+    /// `count` commits in one line, every fifth of them a merge.
+    fn long_history(count: u32) -> Vec<Arc<InitialGraphCommitData>> {
+        let history = (0..count)
             .map(|index| {
-                let number = COUNT - index;
+                let number = count - index;
                 let parents = match number {
                     0 | 1 => Vec::new(),
                     _ if number.is_multiple_of(5) => vec![number - 1, number - 4],
@@ -2377,13 +2403,22 @@ mod tests {
                 (number, parents)
             })
             .collect::<Vec<_>>();
-        let edges = history
+        let mut edges = history
             .iter()
             .map(|(number, parents)| (*number, parents.as_slice(), ""))
             .collect::<Vec<_>>();
-        let mut edges = edges;
-        edges[0].2 = "HEAD -> main";
-        let commits = commits(&edges);
+        if let Some(first) = edges.first_mut() {
+            first.2 = "HEAD -> main";
+        }
+        commits(&edges)
+    }
+
+    /// Prints what the layout costs with a long history.
+    #[test]
+    #[ignore]
+    fn measure_the_rows_of_a_long_history() {
+        const COUNT: u32 = 100_000;
+        let commits = long_history(COUNT);
         let load = |mut data: GraphData| {
             let started = Instant::now();
             data.add_commits(&commits);
@@ -2391,7 +2426,7 @@ mod tests {
             data
         };
         load(GraphData::new());
-        let data = load(GraphData::new().tracking_head_branch());
+        let mut data = load(GraphData::new().tracking_head_branch());
         let started = Instant::now();
         data.recolor();
         println!("colouring {COUNT} commits: {:?}", started.elapsed());

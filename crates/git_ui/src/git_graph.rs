@@ -1017,6 +1017,10 @@ struct GraphData {
     /// Commits of the current branch that were not added yet. Children come before their
     /// parents, so one pass finds the whole branch.
     head_branch_parents: HashSet<Oid>,
+    /// How many commits there were when all of them were last coloured.
+    colored_count: usize,
+    #[cfg(test)]
+    recolor_count: usize,
 }
 
 impl GraphData {
@@ -1035,6 +1039,9 @@ impl GraphData {
             active_commit_lines_by_parent: HashMap::default(),
             tracks_head_branch: false,
             head_branch_parents: HashSet::default(),
+            colored_count: 0,
+            #[cfg(test)]
+            recolor_count: 0,
         }
     }
 
@@ -1053,6 +1060,7 @@ impl GraphData {
         self.active_commit_lines.clear();
         self.active_commit_lines_by_parent.clear();
         self.head_branch_parents.clear();
+        self.colored_count = 0;
         self.max_commit_count = AllCommitCount::NotLoaded;
         self.max_lanes = 0;
     }
@@ -1094,8 +1102,48 @@ impl GraphData {
         branch_colors::color_ids(&commits, &self.remotes)
     }
 
+    /// Colours the commits that came since the last full colouring, which walks all of them and
+    /// so only runs at the end of loading.
+    fn finish_coloring(&mut self) {
+        if self.colored_count != self.commits.len() {
+            self.recolor();
+        }
+    }
+
+    /// Gives new commits the colour of the line that leads to them, until the next full colouring.
+    fn color_provisionally(&self, first_row: usize, first_line: usize) {
+        let mut is_colored = vec![false; self.commits.len().saturating_sub(first_row)];
+        for commit in self.commits.iter().skip(first_row) {
+            let id = branch_colors::java_hash(&commit.data.sha.to_string());
+            commit.color.set(branch_colors::lane_color(id));
+        }
+        // Lines end in the order of their parents, so a child has its colour before its lines.
+        for line in self.lines.iter().skip(first_line) {
+            let Some(child) = self.commits.get(line.full_interval.start) else {
+                continue;
+            };
+            let color = child.color.get();
+            line.color.set(color);
+            let parent_row = line.full_interval.end;
+            if let Some(is_colored) = parent_row
+                .checked_sub(first_row)
+                .and_then(|index| is_colored.get_mut(index))
+                && !*is_colored
+                && let Some(parent) = self.commits.get(parent_row)
+            {
+                *is_colored = true;
+                parent.color.set(color);
+            }
+        }
+    }
+
     /// Colours depend on all loaded commits, so they are computed when those change and kept.
-    fn recolor(&self) {
+    fn recolor(&mut self) {
+        self.colored_count = self.commits.len();
+        #[cfg(test)]
+        {
+            self.recolor_count += 1;
+        }
         let ids = self.color_ids();
         for (row, commit) in self.commits.iter().enumerate() {
             commit.color.set(branch_colors::lane_color(ids.commit(row)));
@@ -1107,6 +1155,8 @@ impl GraphData {
     }
 
     fn add_commits(&mut self, commits: &[Arc<InitialGraphCommitData>]) {
+        let first_row = self.commits.len();
+        let first_line = self.lines.len();
         self.commits.reserve(commits.len());
         self.lines.reserve(commits.len() / 2);
 
@@ -1249,7 +1299,12 @@ impl GraphData {
 
         self.max_commit_count = AllCommitCount::Loading(self.commits.len());
         if !commits.is_empty() {
-            self.recolor();
+            // Colouring every page would take quadratic time for a long history.
+            if self.commits.len() >= self.colored_count + self.colored_count / 4 {
+                self.recolor();
+            } else {
+                self.color_provisionally(first_row, first_line);
+            }
         }
     }
 }
@@ -2879,10 +2934,12 @@ impl GitGraph {
                             AllCommitCount::NotLoaded => 0,
                         };
                         self.graph_data.max_commit_count = AllCommitCount::FullyLoaded(count);
+                        self.graph_data.finish_coloring();
                         self.filter_commits(cx);
                         cx.notify();
                     }
                     GitGraphEvent::LoadingError => {
+                        self.graph_data.finish_coloring();
                         cx.notify();
                     }
                     GitGraphEvent::CountUpdated(commit_count) => {
@@ -2901,6 +2958,9 @@ impl GitGraph {
                                     cx,
                                 );
                                 self.graph_data.add_commits(commits);
+                                if !is_loading {
+                                    self.graph_data.finish_coloring();
+                                }
 
                                 let pending_sha_index = self.pending_select_sha.and_then(|oid| {
                                     repository.get_graph_data(source.clone(), *order).and_then(
@@ -2952,10 +3012,20 @@ impl GitGraph {
     fn fetch_initial_graph_data(&mut self, cx: &mut App) {
         if let Some(repository) = self.get_repository(cx) {
             repository.update(cx, |repository, cx| {
-                let commits = repository
-                    .graph_data(self.log_source.clone(), self.log_order, 0..usize::MAX, cx)
-                    .commits;
+                let GraphDataResponse {
+                    commits,
+                    is_loading,
+                    error: _,
+                } = repository.graph_data(
+                    self.log_source.clone(),
+                    self.log_order,
+                    0..usize::MAX,
+                    cx,
+                );
                 self.graph_data.add_commits(commits);
+                if !is_loading {
+                    self.graph_data.finish_coloring();
+                }
             });
         }
     }
