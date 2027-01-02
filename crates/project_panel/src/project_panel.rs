@@ -28,7 +28,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseExitEvent, ParentElement, PathPromptOptions, Pixels, Point,
     PromptLevel, Render, ScrollStrategy, Stateful, Styled, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred, div, hsla,
-    linear_color_stop, linear_gradient, point, px, size, transparent_white, uniform_list,
+    linear_color_stop, linear_gradient, point, px, size, uniform_list,
 };
 use itertools::Itertools;
 use language::DiagnosticSeverity;
@@ -685,12 +685,11 @@ struct ItemColors {
     hover: Hsla,
     drag_over: Hsla,
     marked: Hsla,
-    focused: Hsla,
 }
 
-/// The rows pull the list items out over their own padding, and the guides follow.
+/// Puts a guide under the middle of its folder's arrow.
 fn row_indent_guide_offset() -> Pixels {
-    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET - px(6.)
+    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET - px(8.)
 }
 
 fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
@@ -708,7 +707,6 @@ fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
             colors.element_hover
         },
         marked: colors.element_selected,
-        focused: colors.panel_focused_border,
         drag_over: colors.drop_target_background,
     }
 }
@@ -6475,20 +6473,22 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
+        let is_filled = is_marked || (is_active && self.marked_entries.is_empty());
+        let panel_has_focus = self.contains_focus(window, cx);
         // The selection turns grey while the focus is somewhere else.
-        let marked_color = if is_marked && !self.focus_handle.contains_focused(window, cx) {
-            cx.theme().colors().ghost_element_hover
-        } else {
+        let filled_color = if panel_has_focus {
             item_colors.marked
+        } else {
+            ui::inactive_selection_color(cx)
         };
-        let bg_color = if is_marked {
-            marked_color
+        let bg_color = if is_filled {
+            filled_color
         } else {
             item_colors.default
         };
 
-        let bg_hover_color = if is_marked {
-            marked_color
+        let bg_hover_color = if is_filled {
+            filled_color
         } else {
             item_colors.hover
         };
@@ -6506,26 +6506,6 @@ impl ProjectPanel {
             }
         } else {
             None
-        };
-
-        let show_focused_border = !self.mouse_down && is_active && self.contains_focus(window, cx);
-
-        let border_color = if show_focused_border {
-            match validation_color_and_message {
-                Some((color, _)) => color,
-                None => item_colors.focused,
-            }
-        } else {
-            bg_color
-        };
-
-        let border_hover_color = if show_focused_border {
-            match validation_color_and_message {
-                Some((color, _)) => color,
-                None => item_colors.focused,
-            }
-        } else {
-            bg_hover_color
         };
 
         let folded_directory_drag_target = self.folded_directory_drag_target;
@@ -6620,18 +6600,12 @@ impl ProjectPanel {
             .cursor_pointer()
             .rounded(px(4.))
             .bg(bg_color)
-            .border_1()
-            .border_r_2()
-            .border_color(border_color)
-            .hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
+            .hover(|style| style.bg(bg_hover_color))
             .when(is_sticky, |this| this.block_mouse_except_scroll())
             .when(!is_sticky, |this| {
                 this.when(
                     is_highlighted && folded_directory_drag_target.is_none(),
-                    |this| {
-                        this.border_color(transparent_white())
-                            .bg(item_colors.drag_over)
-                    },
+                    |this| this.bg(item_colors.drag_over),
                 )
                 .when(settings.drag_and_drop, |this| {
                     let path_for_external_paths = path.clone();
@@ -6974,8 +6948,9 @@ impl ProjectPanel {
                 }),
             )
             .child(
-                div().mx(-DynamicSpacing::Base06.rems(cx)).child(
+                div().child(
                     ListItem::new(id)
+                        .tree_row()
                         .indent_level(depth)
                         .indent_step_size(px(settings.indent_size))
                         .spacing(match settings.entry_spacing {
@@ -7179,7 +7154,7 @@ impl ProjectPanel {
                                                 Label::new(root_path)
                                                     .single_line()
                                                     .truncate()
-                                                    .color(Color::Placeholder),
+                                                    .color(Color::Subtle),
                                             )
                                         }),
                                 }
@@ -7207,6 +7182,25 @@ impl ProjectPanel {
                         ))
                         .overflow_x(),
                 ),
+            )
+            .when_some(
+                validation_color_and_message
+                    .as_ref()
+                    .map(|(color, _)| *color)
+                    .or_else(|| {
+                        (is_active && !is_filled && panel_has_focus)
+                            .then(|| cx.theme().colors().border_focused.opacity(0.5))
+                    }),
+                |this, color| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(color),
+                    )
+                },
             )
             .when_some(validation_color_and_message, |this, (color, message)| {
                 this.relative().child(deferred(
