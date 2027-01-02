@@ -329,7 +329,7 @@ fn main() {
         .unwrap();
 
     log::info!(
-        "========== starting zed version {}, sha {} ==========",
+        "========== starting One IDE version {}, sha {} ==========",
         app_version,
         app_commit_sha
             .as_ref()
@@ -372,7 +372,7 @@ fn main() {
         }
     };
     if failed_single_instance_check {
-        println!("zed is already running");
+        println!("One IDE is already running");
         return;
     }
 
