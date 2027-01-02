@@ -338,6 +338,7 @@ pub(crate) struct PushDialog {
     asks_to_force: Option<Vec<String>>,
     silences_target: bool,
     suggestion: Option<(usize, Option<usize>)>,
+    recent_targets: Vec<(String, String)>,
 }
 
 impl PushDialog {
@@ -361,6 +362,9 @@ impl PushDialog {
             });
         let groups_by_directory = load_stored::<Option<bool>>(GROUPING_KEY, cx).unwrap_or(true);
         let selected = target.selected.clone();
+        let recent_targets = load_stored::<BTreeMap<String, Vec<(String, String)>>>(RECENT_KEY, cx)
+            .remove(&project_key)
+            .unwrap_or_default();
         let repositories = repositories
             .into_iter()
             .enumerate()
@@ -417,6 +421,7 @@ impl PushDialog {
             asks_to_force: None,
             silences_target: false,
             suggestion: None,
+            recent_targets,
         };
         for index in 0..this.repositories.len() {
             this.load_preview(index, selected.clone(), window, cx);
@@ -768,6 +773,10 @@ impl PushDialog {
                 entry.remote.is_some()
                     && entry.preview().is_some_and(|preview| preview.tip.is_some())
                     && entry.target_problem(cx).is_none()
+                    // A force push waits for the commits that it would replace.
+                    && (!self.forces
+                        || entry.outgoing.is_some()
+                        || is_protected(&entry.target(cx)))
             })
     }
 
@@ -958,10 +967,12 @@ impl PushDialog {
         } else {
             &text
         };
-        let recent = load_stored::<BTreeMap<String, Vec<(String, String)>>>(RECENT_KEY, cx)
-            .remove(&self.project_key)
-            .unwrap_or_default();
-        suggest_targets(&preview.remote_branches, remote, typed, &recent)
+        suggest_targets(
+            &preview.remote_branches,
+            remote,
+            typed,
+            &self.recent_targets,
+        )
     }
 
     fn choose_suggestion(
@@ -2012,7 +2023,7 @@ async fn run_pushes(
             return;
         }
         let choice = match method {
-            Some(method) => Some(method),
+            Some(method) => Some((method, Vec::new())),
             None => choose_recovery(&workspace, &failures, &rejections, cx).await,
         };
         match choice {
@@ -2021,10 +2032,11 @@ async fn run_pushes(
                 report_failures(&workspace, failures, is_multiple, cx).await;
                 return;
             }
-            Some(Recovery::ForcePush) => {
+            Some((Recovery::ForcePush, tips)) => {
+                let mut tips = tips.into_iter();
                 for FailedPush { mut push, error } in failures {
                     // Without knowing what would be replaced nothing is forced.
-                    let Some(expected) = remote_tip(&push, cx).await else {
+                    let Some(expected) = tips.next().flatten() else {
                         let failure = FailedPush { push, error };
                         report_failures(&workspace, vec![failure], is_multiple, cx).await;
                         continue;
@@ -2039,7 +2051,7 @@ async fn run_pushes(
                 }
                 break;
             }
-            Some(recovery) => {
+            Some((recovery, _)) => {
                 method = Some(recovery);
                 pending = Vec::new();
                 for FailedPush { push, .. } in failures {
@@ -2051,19 +2063,6 @@ async fn run_pushes(
         }
     }
     notify_pushed(&workspace, &pushed, is_multiple, cx);
-}
-
-/// Where the target of `push` was on the remote when Git last saw it.
-async fn remote_tip(push: &PlannedPush, cx: &mut AsyncWindowContext) -> Option<String> {
-    let request = &push.request;
-    let outgoing = push.repository.update(cx, |repository, _| {
-        repository.push_outgoing(
-            request.source.clone(),
-            request.remote.clone(),
-            request.target.clone(),
-        )
-    });
-    outgoing.await.log_err()?.log_err()?.remote_tip
 }
 
 /// Brings the commits of the remote into the branch. Returns whether the push can be retried.
@@ -2132,16 +2131,18 @@ async fn choose_recovery(
     failures: &[FailedPush],
     rejections: &[PushRejection],
     cx: &mut AsyncWindowContext,
-) -> Option<Recovery> {
+) -> Option<(Recovery, Vec<Option<String>>)> {
     let remembered = cx
         .update(|_, cx| load_stored::<Option<String>>(UPDATE_METHOD_KEY, cx))
         .log_err()?;
     match remembered.as_deref() {
-        Some("merge") => return Some(Recovery::Merge),
-        Some("rebase") => return Some(Recovery::Rebase),
+        Some("merge") => return Some((Recovery::Merge, Vec::new())),
+        Some("rebase") => return Some((Recovery::Rebase, Vec::new())),
         _ => {}
     }
     let mut has_merges = false;
+    // Read before the question: a force push must not cover commits that arrive while it is open.
+    let mut tips = Vec::new();
     for FailedPush { push, .. } in failures {
         let outgoing = push.repository.update(cx, |repository, _| {
             repository.push_outgoing(
@@ -2150,9 +2151,11 @@ async fn choose_recovery(
                 push.request.target.clone(),
             )
         });
-        if let Some(outgoing) = outgoing.await.log_err().and_then(|result| result.log_err()) {
+        let outgoing = outgoing.await.log_err().and_then(|result| result.log_err());
+        if let Some(outgoing) = &outgoing {
             has_merges |= outgoing.commits.iter().any(|commit| commit.is_merge);
         }
+        tips.push(outgoing.and_then(|outgoing| outgoing.remote_tip));
     }
     let mut message = match failures {
         [only] => format!(
@@ -2201,7 +2204,7 @@ async fn choose_recovery(
         })
         .log_err()?;
     // A dismissed dialog drops the sender.
-    choice.await.ok()
+    choice.await.ok().map(|recovery| (recovery, tips))
 }
 
 pub(crate) struct PushRejectedDialog {

@@ -242,6 +242,21 @@ async fn a_force_push_keeps_commits_that_arrived_since(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn a_force_push_after_a_rejection_keeps_commits_fetched_since(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(rewritten_topic, cx).await;
+    let cx = &mut cx;
+    let remote = remote_of(&fixture.root);
+    cx.dispatch_action(::git::Push);
+    confirm_push(&fixture, cx).await;
+    let question = fixture.modal::<PushRejectedDialog>(cx).await;
+    push_from_elsewhere(&fixture.root, "topic", "theirs");
+    git(&fixture.root, &["fetch", "-q"]);
+    question.update(cx, |question, cx| question.choose(Recovery::ForcePush, cx));
+    fixture.wait_for_message("push", cx).await;
+    assert_eq!(subjects(&remote, "topic"), "theirs\nfirst\nbase\n");
+}
+
+#[gpui::test]
 async fn a_protected_branch_is_not_forced(cx: &mut TestAppContext) {
     let (fixture, mut cx) = open(two_commits_ahead, cx).await;
     let cx = &mut cx;
