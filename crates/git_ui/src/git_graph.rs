@@ -1,3 +1,4 @@
+mod filter_bar;
 mod log_layout;
 mod several;
 
@@ -1703,6 +1704,7 @@ pub struct GitGraph {
     nav_history: Option<ItemNavHistory>,
     branch_sidebar_filter: Entity<Editor>,
     branch_sidebar_collapsed: HashSet<SharedString>,
+    branch_tree_focus: FocusHandle,
     embedded_mode: bool,
     view_options: LogViewOptions,
     column_drag: Option<log_layout::ColumnDrag>,
@@ -1854,31 +1856,49 @@ impl GitGraph {
         &self,
         id: impl Into<ElementId>,
         depth: usize,
+        chevron: Option<IconName>,
         icon: IconName,
         icon_color: Color,
         label: impl Into<SharedString>,
         selected: bool,
         target: BranchSidebarTarget,
         detail: Option<AnyElement>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors();
+        let selected_background = if self.branch_tree_focus.is_focused(window) {
+            colors.element_selected
+        } else {
+            colors.element_hover
+        };
         h_flex()
             .id(id)
             .h(spec_rems(24.))
             .flex_none()
             .w_full()
-            .pl(px(8.0 + depth as f32 * 14.0))
-            .pr_2()
-            .gap_1p5()
+            .pl(spec_rems(depth as f32 * 16.))
+            .pr(spec_rems(2.))
+            .gap(spec_rems(4.))
+            .rounded(px(4.))
             .cursor_pointer()
             .map(|this| {
                 if selected {
-                    this.bg(colors.element_selected)
+                    this.bg(selected_background)
                 } else {
                     this.hover(|style| style.bg(colors.ghost_element_hover))
                 }
             })
+            .child(
+                div()
+                    .flex_none()
+                    .w(spec_rems(16.))
+                    .children(chevron.map(|chevron| {
+                        Icon::new(chevron)
+                            .size(IconSize::Medium)
+                            .color(Color::Muted)
+                    })),
+            )
             .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
             .child(Label::new(label).single_line().truncate())
             .children(detail)
@@ -1896,7 +1916,7 @@ impl GitGraph {
             .into_any_element()
     }
 
-    fn render_branch_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_branch_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let branches = self
             .get_repository(cx)
             .map(|repository| repository.read(cx).branch_list.clone())
@@ -1927,20 +1947,26 @@ impl GitGraph {
         remote_names.sort();
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(self.branch_sidebar_row(
-            "git-graph-sidebar-all",
-            0,
-            IconName::GitGraph,
-            Color::Muted,
-            "All Branches",
-            self.log_source == LogSource::All,
-            BranchSidebarTarget::Source(LogSource::All),
-            None,
-            cx,
-        ));
+        // The Log of the tool window has its branch filter for this.
+        if !self.embedded_mode {
+            rows.push(self.branch_sidebar_row(
+                "git-graph-sidebar-all",
+                0,
+                None,
+                IconName::GitGraph,
+                Color::Muted,
+                "All Branches",
+                self.log_source == LogSource::All,
+                BranchSidebarTarget::Source(LogSource::All),
+                None,
+                window,
+                cx,
+            ));
+        }
         rows.push(self.branch_sidebar_row(
             "git-graph-sidebar-head",
             0,
+            None,
             IconName::GitCommit,
             Color::Muted,
             if head_name.is_some() {
@@ -1951,6 +1977,7 @@ impl GitGraph {
             self.log_source == LogSource::Branch("HEAD".into()),
             BranchSidebarTarget::Source(LogSource::Branch("HEAD".into())),
             None,
+            window,
             cx,
         ));
 
@@ -1967,16 +1994,18 @@ impl GitGraph {
             rows.push(self.branch_sidebar_row(
                 ElementId::Name(format!("git-graph-sidebar-section-{section_key}").into()),
                 0,
-                if section_collapsed {
+                Some(if section_collapsed {
                     IconName::ChevronRight
                 } else {
                     IconName::ChevronDown
-                },
+                }),
+                IconName::Folder,
                 Color::Muted,
                 section_label,
                 false,
                 BranchSidebarTarget::Toggle(SharedString::new_static(section_key)),
                 None,
+                window,
                 cx,
             ));
             if section_collapsed {
@@ -1991,16 +2020,18 @@ impl GitGraph {
                     rows.push(self.branch_sidebar_row(
                         ElementId::Name(format!("git-graph-sidebar-folder-{folder_key}").into()),
                         1,
-                        if folder_collapsed {
-                            IconName::Folder
+                        Some(if folder_collapsed {
+                            IconName::ChevronRight
                         } else {
-                            IconName::FolderOpen
-                        },
+                            IconName::ChevronDown
+                        }),
+                        IconName::Folder,
                         Color::Muted,
                         folder.clone(),
                         false,
                         BranchSidebarTarget::Toggle(folder_key),
                         None,
+                        window,
                         cx,
                     ));
                     if folder_collapsed {
@@ -2026,6 +2057,7 @@ impl GitGraph {
                                     .into(),
                             ),
                             depth,
+                            None,
                             icon,
                             icon_color,
                             label,
@@ -2039,6 +2071,7 @@ impl GitGraph {
                                 })
                                 .flatten()
                                 .and_then(branch_detail),
+                            window,
                             cx,
                         ),
                     );
@@ -2047,31 +2080,42 @@ impl GitGraph {
         }
 
         let colors = cx.theme().colors();
+        let search_focused = self
+            .branch_sidebar_filter
+            .focus_handle(cx)
+            .is_focused(window);
         v_flex()
             .map(|this| {
                 if self.embedded_mode {
-                    this.w(relative(0.18)).min_w(spec_rems(120.))
+                    this.flex_1().min_w_0()
                 } else {
-                    this.w(px(220.))
+                    this.w(px(220.)).flex_none()
                 }
             })
-            .flex_none()
             .h_full()
             .border_r_1()
             .border_color(colors.border_variant)
             .child(
-                div()
-                    .p_1p5()
+                h_flex()
+                    .h(spec_rems(32.))
+                    .flex_none()
+                    .px(spec_rems(5.))
                     .border_b_1()
                     .border_color(colors.border_variant)
                     .child(
                         h_flex()
-                            .h(spec_rems(24.))
+                            .h(spec_rems(28.))
+                            .w_full()
+                            .min_w_0()
                             .px_1p5()
                             .gap_1()
                             .border_1()
-                            .border_color(colors.border_variant)
-                            .rounded_md()
+                            .border_color(if search_focused {
+                                colors.border_focused
+                            } else {
+                                colors.border_variant
+                            })
+                            .rounded(px(4.))
                             .bg(colors.toolbar_background)
                             .child(
                                 Icon::new(IconName::MagnifyingGlass)
@@ -2084,9 +2128,11 @@ impl GitGraph {
             .child(
                 v_flex()
                     .id("git-graph-branch-sidebar")
+                    .track_focus(&self.branch_tree_focus)
                     .flex_1()
                     .overflow_y_scroll()
                     .py_1()
+                    .px(spec_rems(12.))
                     .children(rows),
             )
     }
@@ -2462,6 +2508,7 @@ impl GitGraph {
             pending_select_sha: None,
             nav_history: None,
             branch_sidebar_filter,
+            branch_tree_focus: cx.focus_handle(),
             branch_sidebar_collapsed: HashSet::default(),
             embedded_mode,
             view_options: if embedded_mode {
@@ -4245,6 +4292,8 @@ impl GitGraph {
         let sidebar_visible = self.branch_sidebar_visible;
         let button = |id: &'static str, icon: IconName, title: &'static str| {
             IconButton::new(id, icon)
+                .shape(ui::IconButtonShape::Square)
+                .size(ButtonSize::Compact)
                 .icon_size(IconSize::Medium)
                 .tooltip(Tooltip::text(title))
         };
@@ -4253,7 +4302,7 @@ impl GitGraph {
             .w(spec_rems(32.))
             .flex_none()
             .h_full()
-            .py_1()
+            .py(spec_rems(4.))
             .gap(spec_rems(2.))
             .items_center()
             .overflow_y_scroll()
@@ -4440,484 +4489,20 @@ impl GitGraph {
             .w(relative(0.28))
             .flex_none()
             .h_full()
+            .min_w_0()
             .flex()
-            .items_center()
+            .flex_col()
             .justify_center()
+            .overflow_hidden()
             .px_4()
             .border_l_1()
             .border_color(colors.border_variant)
-            .child(Label::new("Select a commit to view changes").color(Color::Muted))
-    }
-
-    fn render_embedded_filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let query_focus_handle = self
-            .search_state
-            .editor
-            .focus_handle(cx)
-            .tab_index(1)
-            .tab_stop(true);
-        let graph = cx.weak_entity();
-        let branch_label = self.branch_filter_label();
-        let user_label = self.user_filter.clone();
-        let date_label = self.date_filter.map(DateFilter::label);
-        let path_label = match &self.log_source {
-            LogSource::Path(path) => Some(SharedString::from(path.as_unix_str().to_string())),
-            _ => None,
-        };
-
-        let branch_pill = {
-            let graph_for_menu = graph.clone();
-            let graph_for_clear = graph.clone();
-            let is_filtered = branch_label.is_some();
-            let pill_text = match &branch_label {
-                Some(name) => format!("Branch: {name}"),
-                None => "Branch".to_string(),
-            };
-            h_flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(if is_filtered {
-                    colors.border_focused
-                } else {
-                    colors.border_variant
-                })
-                .when(is_filtered, |this| {
-                    this.bg(cx.theme().status().info_background)
-                })
-                .child(
-                    PopoverMenu::new("git-log-branch-filter")
-                        .with_handle(self.branch_filter_menu_handle.clone())
-                        .trigger(
-                            Button::new("git-log-branch-filter-trigger", pill_text)
-                                .color(if is_filtered {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                })
-                                .when(!is_filtered, |this| {
-                                    this.end_icon(
-                                        Icon::new(IconName::ChevronDown)
-                                            .size(IconSize::Medium)
-                                            .color(Color::Muted),
-                                    )
-                                }),
-                        )
-                        .menu(move |window, cx| {
-                            let (branches, current_source) = graph_for_menu
-                                .read_with(cx, |this, cx| {
-                                    let branches = this
-                                        .get_repository(cx)
-                                        .map(|repo| {
-                                            repo.read(cx)
-                                                .branch_list
-                                                .iter()
-                                                .filter(|branch| !branch.is_remote())
-                                                .map(|branch| branch.name().to_string())
-                                                .collect::<Vec<_>>()
-                                        })
-                                        .unwrap_or_default();
-                                    (branches, this.log_source.clone())
-                                })
-                                .ok()?;
-                            let graph_for_menu = graph_for_menu.clone();
-                            Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                                let graph = graph_for_menu.clone();
-                                menu = menu.toggleable_entry(
-                                    "All Branches",
-                                    current_source == LogSource::All,
-                                    IconPosition::Start,
-                                    None,
-                                    move |_, cx| {
-                                        graph
-                                            .update(cx, |this, cx| {
-                                                this.set_log_source(LogSource::All, cx);
-                                            })
-                                            .ok();
-                                    },
-                                );
-                                let graph = graph_for_menu.clone();
-                                let head_source = LogSource::Branch("HEAD".into());
-                                menu = menu.toggleable_entry(
-                                    "HEAD",
-                                    current_source == head_source,
-                                    IconPosition::Start,
-                                    None,
-                                    move |_, cx| {
-                                        graph
-                                            .update(cx, |this, cx| {
-                                                this.set_log_source(
-                                                    LogSource::Branch("HEAD".into()),
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                    },
-                                );
-                                if !branches.is_empty() {
-                                    menu = menu.separator();
-                                }
-                                for name in branches {
-                                    let source = LogSource::Branch(name.clone().into());
-                                    let selected = current_source == source;
-                                    let graph = graph_for_menu.clone();
-                                    menu = menu.toggleable_entry(
-                                        name,
-                                        selected,
-                                        IconPosition::Start,
-                                        None,
-                                        move |_, cx| {
-                                            graph
-                                                .update(cx, |this, cx| {
-                                                    this.set_log_source(source.clone(), cx);
-                                                })
-                                                .ok();
-                                        },
-                                    );
-                                }
-                                menu
-                            }))
-                        })
-                        .anchor(Anchor::TopLeft),
-                )
-                .when(is_filtered, |this| {
-                    this.child(
-                        div()
-                            .id("git-log-branch-filter-clear")
-                            .cursor_pointer()
-                            .pr_1()
-                            .on_click(move |_, _, cx| {
-                                graph_for_clear
-                                    .update(cx, |this, cx| {
-                                        this.set_log_source(LogSource::All, cx);
-                                    })
-                                    .ok();
-                            })
-                            .child(
-                                Icon::new(IconName::Close)
-                                    .size(IconSize::Medium)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                })
-        };
-
-        let user_menu = {
-            let graph_for_menu = graph.clone();
-            let label: SharedString = user_label.clone().unwrap_or_else(|| "User".into());
-            let is_filtered = user_label.is_some();
-            PopoverMenu::new("git-log-user-filter")
-                .with_handle(self.user_filter_menu_handle.clone())
-                .trigger(
-                    Button::new("git-log-user-filter-trigger", label)
-                        .color(if is_filtered {
-                            Color::Accent
-                        } else {
-                            Color::Muted
-                        })
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        ),
-                )
-                .menu(move |window, cx| {
-                    let (authors, selected_user) = graph_for_menu
-                        .update(cx, |this, cx| {
-                            (this.collect_loaded_authors(cx), this.user_filter.clone())
-                        })
-                        .ok()?;
-                    let graph_for_menu = graph_for_menu.clone();
-                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                        let graph = graph_for_menu.clone();
-                        menu = menu.toggleable_entry(
-                            "All Users",
-                            selected_user.is_none(),
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                graph
-                                    .update(cx, |this, cx| {
-                                        this.user_filter = None;
-                                        this.recompute_filtered_indices(cx);
-                                        this.remember_filters(cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            },
-                        );
-                        if !authors.is_empty() {
-                            menu = menu.separator();
-                        }
-                        for author in authors {
-                            let is_selected = selected_user.as_ref() == Some(&author);
-                            let graph = graph_for_menu.clone();
-                            let author_for_click = author.clone();
-                            menu = menu.toggleable_entry(
-                                author,
-                                is_selected,
-                                IconPosition::Start,
-                                None,
-                                move |_, cx| {
-                                    graph
-                                        .update(cx, |this, cx| {
-                                            this.user_filter = Some(author_for_click.clone());
-                                            this.recompute_filtered_indices(cx);
-                                            this.remember_filters(cx);
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            );
-                        }
-                        menu
-                    }))
-                })
-                .anchor(Anchor::TopLeft)
-        };
-
-        let date_menu = {
-            let graph_for_menu = graph.clone();
-            let label: SharedString = date_label.unwrap_or("Date").into();
-            let is_filtered = self.date_filter.is_some();
-            PopoverMenu::new("git-log-date-filter")
-                .with_handle(self.date_filter_menu_handle.clone())
-                .trigger(
-                    Button::new("git-log-date-filter-trigger", label)
-                        .color(if is_filtered {
-                            Color::Accent
-                        } else {
-                            Color::Muted
-                        })
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        ),
-                )
-                .menu(move |window, cx| {
-                    let selected_date = graph_for_menu
-                        .read_with(cx, |this, _| this.date_filter)
-                        .ok()?;
-                    let graph_for_menu = graph_for_menu.clone();
-                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                        let graph = graph_for_menu.clone();
-                        menu = menu.toggleable_entry(
-                            "Any Date",
-                            selected_date.is_none(),
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                graph
-                                    .update(cx, |this, cx| {
-                                        this.date_filter = None;
-                                        this.recompute_filtered_indices(cx);
-                                        this.remember_filters(cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            },
-                        );
-                        menu = menu.separator();
-                        for filter in DateFilter::ALL {
-                            let graph = graph_for_menu.clone();
-                            menu = menu.toggleable_entry(
-                                filter.label(),
-                                selected_date == Some(filter),
-                                IconPosition::Start,
-                                None,
-                                move |_, cx| {
-                                    graph
-                                        .update(cx, |this, cx| {
-                                            this.date_filter = Some(filter);
-                                            this.recompute_filtered_indices(cx);
-                                            this.remember_filters(cx);
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            );
-                        }
-                        menu
-                    }))
-                })
-                .anchor(Anchor::TopLeft)
-        };
-
-        let paths_menu = {
-            let graph_for_menu = graph;
-            let label: SharedString = path_label.clone().unwrap_or_else(|| "Paths".into());
-            let is_filtered = path_label.is_some();
-            PopoverMenu::new("git-log-paths-filter")
-                .with_handle(self.paths_filter_menu_handle.clone())
-                .trigger(
-                    Button::new("git-log-paths-filter-trigger", label)
-                        .color(if is_filtered {
-                            Color::Accent
-                        } else {
-                            Color::Muted
-                        })
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        ),
-                )
-                .menu(move |window, cx| {
-                    let selected_path = graph_for_menu
-                        .read_with(cx, |this, _| match &this.log_source {
-                            LogSource::Path(path) => Some(path.as_unix_str().to_string()),
-                            _ => None,
-                        })
-                        .ok()?;
-                    let current_files = graph_for_menu
-                        .read_with(cx, |this, _| {
-                            this.selected_commit_diff
-                                .as_ref()
-                                .map(|diff| {
-                                    diff.files
-                                        .iter()
-                                        .take(20)
-                                        .map(|file| file.path.clone())
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default()
-                        })
-                        .ok()?;
-                    let graph_for_menu = graph_for_menu.clone();
-                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                        let graph = graph_for_menu.clone();
-                        menu = menu.toggleable_entry(
-                            "All Paths",
-                            selected_path.is_none(),
-                            IconPosition::Start,
-                            None,
-                            move |_, cx| {
-                                graph
-                                    .update(cx, |this, cx| {
-                                        let restore = this
-                                            .paths_restore_source
-                                            .take()
-                                            .unwrap_or(LogSource::All);
-                                        this.set_log_source(restore, cx);
-                                    })
-                                    .ok();
-                            },
-                        );
-                        if !current_files.is_empty() {
-                            menu = menu.separator();
-                            for path in current_files {
-                                let label = path.as_unix_str().to_string();
-                                let is_selected = selected_path.as_deref() == Some(label.as_str());
-                                let graph = graph_for_menu.clone();
-                                menu = menu.toggleable_entry(
-                                    label,
-                                    is_selected,
-                                    IconPosition::Start,
-                                    None,
-                                    move |_, cx| {
-                                        graph
-                                            .update(cx, |this, cx| {
-                                                if !matches!(this.log_source, LogSource::Path(_)) {
-                                                    this.paths_restore_source =
-                                                        Some(this.log_source.clone());
-                                                }
-                                                this.set_log_source(
-                                                    LogSource::Path(path.clone()),
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                    },
-                                );
-                            }
-                        }
-                        menu
-                    }))
-                })
-                .anchor(Anchor::TopLeft)
-        };
-
-        h_flex()
-            .key_context("GitGraphSearchBar")
-            .tab_index(1)
-            .tab_group()
-            .tab_stop(false)
-            .w_full()
-            .flex_none()
-            .flex_wrap()
-            .min_h(spec_rems(32.))
-            .py(spec_rems(2.))
-            .pl(spec_rems(6.))
-            .pr(spec_rems(8.))
-            .gap_x(spec_rems(4.))
-            .gap_y(spec_rems(2.))
-            .items_center()
-            .border_b_1()
-            .border_color(colors.border_variant)
             .child(
-                h_flex()
-                    .h(spec_rems(24.))
-                    .flex_grow(1.)
-                    .flex_basis(spec_rems(120.))
-                    .max_w(spec_rems(260.))
-                    .min_w(spec_rems(100.))
-                    .px_1p5()
-                    .gap_1()
-                    .items_center()
-                    .track_focus(&query_focus_handle)
-                    .border_1()
-                    .border_color(colors.border_variant)
-                    .rounded_md()
-                    .bg(colors.toolbar_background)
-                    .on_action(cx.listener(Self::confirm_search))
-                    .child(
-                        Icon::new(IconName::MagnifyingGlass)
-                            .size(IconSize::Medium)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.search_state.editor.clone()),
-                    )
-                    .child(
-                        IconButton::new("git-log-search-regex", IconName::Regex)
-                            .shape(ui::IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(self.search_regex)
-                            .tooltip(Tooltip::text("Regex"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.search_regex = !this.search_regex;
-                                this.recompute_filtered_indices(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        IconButton::new("git-log-search-case-sensitive", IconName::CaseSensitive)
-                            .shape(ui::IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(self.search_state.case_sensitive)
-                            .tooltip(Tooltip::text("Match Case"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.search_state.case_sensitive =
-                                    !this.search_state.case_sensitive;
-                                if this.search_regex {
-                                    this.recompute_filtered_indices(cx);
-                                } else {
-                                    this.search_state.state.next_state();
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                div()
+                    .w_full()
+                    .text_center()
+                    .child(Label::new("Select a commit to view changes").color(Color::Muted)),
             )
-            .when(!self.is_comparison, |this| this.child(branch_pill))
-            .child(user_menu)
-            .child(date_menu)
-            .when(!self.is_comparison, |this| this.child(paths_menu))
-            .child(self.render_filter_actions(cx))
     }
 
     fn render_loading_spinner(&self, cx: &App) -> AnyElement {
@@ -6679,15 +6264,27 @@ impl Render for GitGraph {
             .child(
                 h_flex()
                     .size_full()
-                    .when(self.embedded_mode && !self.is_comparison, |this| {
-                        this.child(self.render_left_toolbar(cx))
-                    })
-                    .when(
-                        !self.is_path_history()
+                    .map(|this| {
+                        let rail = (self.embedded_mode && !self.is_comparison)
+                            .then(|| self.render_left_toolbar(cx).into_any_element());
+                        let branches = (!self.is_path_history()
                             && !self.is_comparison
-                            && (!self.embedded_mode || self.branch_sidebar_visible),
-                        |this| this.child(self.render_branch_sidebar(cx)),
-                    )
+                            && (!self.embedded_mode || self.branch_sidebar_visible))
+                            .then(|| self.render_branch_sidebar(window, cx).into_any_element());
+                        if self.embedded_mode && branches.is_some() {
+                            this.child(
+                                h_flex()
+                                    .w(relative(0.18))
+                                    .min_w(spec_rems(120.))
+                                    .h_full()
+                                    .flex_none()
+                                    .children(rail)
+                                    .children(branches),
+                            )
+                        } else {
+                            this.children(rail).children(branches)
+                        }
+                    })
                     .child(
                         v_flex()
                             .flex_1()

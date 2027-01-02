@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 const LANE_WIDTH: Pixels = px(14.);
 const LINE_WIDTH: Pixels = px(1.4);
 const NODE_RADIUS: Pixels = px(3.8);
-const HEAD_NODE_RADIUS: Pixels = px(5.);
+// A circle of radius 5 with a stroke of 1.5 around its edge in the reference design.
+const HEAD_RING_SIZE: Pixels = px(11.5);
 const HEAD_NODE_INNER_RADIUS: Pixels = px(2.5);
 const HEAD_NODE_BORDER: Pixels = px(1.5);
 const VIEW_OPTIONS_KEY: &str = "git_log_view_options";
@@ -558,8 +559,8 @@ fn render_row_graph(
         let color = lane_color(color_idx);
         if is_head {
             window.paint_quad(quad(
-                Bounds::centered_at(center, size(HEAD_NODE_RADIUS * 2., HEAD_NODE_RADIUS * 2.)),
-                HEAD_NODE_RADIUS,
+                Bounds::centered_at(center, size(HEAD_RING_SIZE, HEAD_RING_SIZE)),
+                HEAD_RING_SIZE / 2.,
                 background,
                 HEAD_NODE_BORDER,
                 color,
