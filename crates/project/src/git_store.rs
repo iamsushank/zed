@@ -36,13 +36,14 @@ use futures::{
     stream::{self, FuturesOrdered, FuturesUnordered},
 };
 use git::{
-    rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
+    integrate::{FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit},
     operation::{
         CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
     },
     parse_git_remote_url,
+    rebase::{RebaseRange, RebaseStep},
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
@@ -9426,6 +9427,81 @@ impl Repository {
         )
     }
 
+    /// Runs Update Project, Pull, Merge or Rebase.
+    pub fn integrate(
+        &mut self,
+        command: IntegrationCommand,
+        askpass: Option<AskPassDelegate>,
+    ) -> oneshot::Receiver<Result<IntegrationReport>> {
+        let label = command.label();
+        self.send_recorded_job(
+            "integrate",
+            match &command {
+                IntegrationCommand::Merge { .. } => "Git merge",
+                IntegrationCommand::Rebase { .. } => "Git rebase",
+                _ => "Git pull",
+            },
+            Vec::new(),
+            Some(label.into()),
+            move |repo, cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .integrate(command, askpass, environment.clone(), cx)
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn find_commit(
+        &mut self,
+        revision: String,
+    ) -> oneshot::Receiver<Result<Option<FoundCommit>>> {
+        self.send_job("find_commit", None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.find_commit(revision).await
+                }
+                RepositoryState::Remote(_) => {
+                    anyhow::bail!("Not supported for remote projects yet")
+                }
+            }
+        })
+    }
+
+    /// Adds, removes, renames or changes a remote.
+    pub fn edit_remote(&mut self, edit: RemoteEdit) -> oneshot::Receiver<Result<()>> {
+        // The status names no address, which can carry a password.
+        let status = match &edit {
+            RemoteEdit::Add { name, .. } => format!("git remote add {name}"),
+            RemoteEdit::Remove { name } => format!("git remote remove {name}"),
+            RemoteEdit::Change { name, .. } => format!("git remote set-url {name}"),
+        };
+        self.send_job(
+            "edit_remote",
+            Some(status.into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                        backend.edit_remote(edit).await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn create_remote(
         &mut self,
         remote_name: String,
@@ -10600,9 +10676,7 @@ impl Repository {
                         ..
                     }) => {
                         let commits = commits.iter().map(ToString::to_string).collect();
-                        backend
-                            .apply_commits(operation, commits, environment)
-                            .await
+                        backend.apply_commits(operation, commits, environment).await
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Not supported for remote projects yet")
@@ -10613,10 +10687,7 @@ impl Repository {
     }
 
     /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
-    pub fn rebase_range(
-        &mut self,
-        commits: Vec<Oid>,
-    ) -> oneshot::Receiver<Result<RebaseRange>> {
+    pub fn rebase_range(&mut self, commits: Vec<Oid>) -> oneshot::Receiver<Result<RebaseRange>> {
         self.send_job("rebase_range", None, move |repo, _cx| async move {
             match repo {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {

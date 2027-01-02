@@ -45,12 +45,14 @@ pub mod branch_picker;
 #[cfg(all(test, unix))]
 mod branch_tests;
 mod branch_tree;
+mod choice_field;
 mod commit_context_menu;
 mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod compare;
 mod conflict_view;
+mod dialog_options;
 mod diff_multibuffer;
 pub mod git_graph;
 pub mod git_panel;
@@ -59,11 +61,16 @@ pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod git_tool_window;
+mod integration;
+mod merge_dialog;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+mod pull_dialog;
 mod rebase_dialog;
+mod rebase_onto_dialog;
 pub(crate) mod remote_output;
+mod remotes_dialog;
 pub mod repository_selector;
 mod revision_browser;
 mod rollback_dialog;
@@ -76,6 +83,7 @@ pub mod solo_diff_view;
 pub mod staged_diff;
 pub mod stash_picker;
 pub mod unstaged_diff;
+mod update_dialog;
 mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;
@@ -233,12 +241,19 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
-                });
+                update_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::PullFrom, window, cx| {
+                pull_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::Merge, window, cx| {
+                merge_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::Rebase, window, cx| {
+                rebase_onto_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::ManageRemotes, window, cx| {
+                remotes_dialog::show(workspace, window, cx);
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
@@ -1752,6 +1767,8 @@ mod history_action_tests;
 
 #[cfg(test)]
 mod operation_tests;
+#[cfg(test)]
+mod pull_tests;
 
 #[cfg(test)]
 mod worktrees_tab_tests;

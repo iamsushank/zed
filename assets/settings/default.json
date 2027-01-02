@@ -1115,6 +1115,10 @@
     "date_style": "absolute",
   },
   "git_panel": {
+    // How Update Project takes in the incoming changes: "merge" or "rebase".
+    "update_method": "merge",
+    // Whether Update Project asks how to update before it does.
+    "show_update_options": true,
     // Show "relative" or "absolute" dates in commit history.
     "date_style": "relative",
     // Whether to show the git panel button in the status bar.
