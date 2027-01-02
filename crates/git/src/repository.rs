@@ -1,8 +1,8 @@
-use crate::push::{self, Outgoing, PushPreview, PushQuery, PushedFile};
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
+use crate::push::{self, Outgoing, PushPreview, PushQuery, PushedFile};
 use crate::rebase::{self, RebaseRange, RebaseStep};
 use crate::stash::GitStash;
 use crate::status::{
@@ -1285,10 +1285,7 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
-    fn push_changed_files(
-        &self,
-        _commits: Vec<String>,
-    ) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+    fn push_changed_files(&self, _commits: Vec<String>) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
@@ -1689,10 +1686,7 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
-    fn push_changed_files(
-        &self,
-        commits: Vec<String>,
-    ) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+    fn push_changed_files(&self, commits: Vec<String>) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
         let git_binary = self.git_binary_in_worktree();
         self.executor
             .spawn(async move { push::changed_files(&git_binary?, &commits).await })

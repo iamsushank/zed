@@ -5353,11 +5353,9 @@ impl GitPanel {
                         this.fixup_target = None;
                         match after_commit {
                             AfterCommit::Nothing => {}
-                            AfterCommit::Push => this.open_push_dialog(
-                                active_repository_after,
-                                window,
-                                cx,
-                            ),
+                            AfterCommit::Push => {
+                                this.open_push_dialog(active_repository_after, window, cx)
+                            }
                             AfterCommit::Rebase(target) => {
                                 BranchOperations {
                                     workspace: this.workspace.clone(),

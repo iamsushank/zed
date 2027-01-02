@@ -36,7 +36,6 @@ use futures::{
     stream::{self, FuturesOrdered, FuturesUnordered},
 };
 use git::{
-    rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
     operation::{
@@ -44,6 +43,7 @@ use git::{
     },
     parse_git_remote_url,
     push::{Outgoing, PushPreview, PushQuery, PushedFile},
+    rebase::{RebaseRange, RebaseStep},
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
@@ -9291,9 +9291,7 @@ impl Repository {
     }
 
     pub fn push_preview(&mut self, query: PushQuery) -> oneshot::Receiver<Result<PushPreview>> {
-        self.read_for_push(move |backend| {
-            async move { backend.push_preview(query).await }.boxed()
-        })
+        self.read_for_push(move |backend| async move { backend.push_preview(query).await }.boxed())
     }
 
     pub fn push_outgoing(
@@ -9333,25 +9331,29 @@ impl Repository {
             });
         let this = cx.weak_entity();
         let status = format!("git {}", arguments.join(" "));
-        self.send_job("push", Some(status.into()), move |git_repo, mut cx| async move {
-            match git_repo {
-                RepositoryState::Local(LocalRepositoryState {
-                    backend,
-                    environment,
-                    ..
-                }) => {
-                    let result = backend
-                        .run_push_command(arguments, askpass, environment.clone(), cx.clone())
-                        .await;
-                    // A failed push may still have changed some of the references.
-                    Self::refresh_branch_list(&this, backend, updates_tx, &mut cx).await?;
-                    result
+        self.send_job(
+            "push",
+            Some(status.into()),
+            move |git_repo, mut cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        let result = backend
+                            .run_push_command(arguments, askpass, environment.clone(), cx.clone())
+                            .await;
+                        // A failed push may still have changed some of the references.
+                        Self::refresh_branch_list(&this, backend, updates_tx, &mut cx).await?;
+                        result
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
+                    }
                 }
-                RepositoryState::Remote(_) => {
-                    anyhow::bail!("Not supported for remote projects yet")
-                }
-            }
-        })
+            },
+        )
     }
 
     pub fn pull(
@@ -10680,9 +10682,7 @@ impl Repository {
                         ..
                     }) => {
                         let commits = commits.iter().map(ToString::to_string).collect();
-                        backend
-                            .apply_commits(operation, commits, environment)
-                            .await
+                        backend.apply_commits(operation, commits, environment).await
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Not supported for remote projects yet")
@@ -10693,10 +10693,7 @@ impl Repository {
     }
 
     /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
-    pub fn rebase_range(
-        &mut self,
-        commits: Vec<Oid>,
-    ) -> oneshot::Receiver<Result<RebaseRange>> {
+    pub fn rebase_range(&mut self, commits: Vec<Oid>) -> oneshot::Receiver<Result<RebaseRange>> {
         self.send_job("rebase_range", None, move |repo, _cx| async move {
             match repo {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {

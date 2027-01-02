@@ -11,9 +11,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
 use git::operation::Refusal;
-use git::repository::{
-    Branch, FetchOptions, LogSource, PushOptions, Remote, split_remote_branch,
-};
+use git::repository::{Branch, FetchOptions, LogSource, PushOptions, Remote, split_remote_branch};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Entity, PromptLevel, SharedString, WeakEntity, Window,
 };
