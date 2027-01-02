@@ -1,4 +1,8 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use crate::{
     HistoryManager, Open, OpenMode, PathList, RecentWorkspace, SerializedWorkspaceLocation,
@@ -10,15 +14,17 @@ use fs::Fs;
 use fuzzy::{StringMatchCandidate, match_strings_sync};
 use git::Clone as GitClone;
 use gpui::{
-    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Task, TaskExt, WeakEntity, Window, linear_color_stop, linear_gradient,
+    Action, AnyElement, App, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, Hsla, InteractiveElement, KeyDownEvent, ParentElement, Point, Render,
+    RenderImage, StatefulInteractiveElement, Styled, Task, TaskExt, WeakEntity, Window,
+    linear_color_stop, linear_gradient, point, size,
 };
 use menu::{Confirm, SelectNext, SelectPrevious};
 use release_channel::{AppVersion, ReleaseChannel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{BaseKeymap, DefaultOpenBehavior, FontSize, Settings, update_settings_file};
+use smallvec::smallvec;
 use theme::{SystemAppearance, ThemeRegistry};
 use theme_settings::ThemeSettings;
 use ui::{
@@ -92,21 +98,116 @@ pub fn project_initials(name: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
-pub fn project_color(name: &str) -> Hsla {
-    let hash = name.bytes().fold(5381u32, |hash, byte| {
-        hash.wrapping_mul(33) ^ u32::from(byte)
+/// The start and end of the nine project gradients of the design.
+const PROJECT_COLORS: [(u32, u32); 9] = [
+    (0xe08855, 0xe9806f),
+    (0xb08b14, 0xbb7f19),
+    (0xa1a359, 0x87aa59),
+    (0x3b92b8, 0x6183ec),
+    (0x3574f0, 0x7a64f0),
+    (0xc84d8f, 0xa956cf),
+    (0x955ae0, 0xa84de0),
+    (0x24a394, 0x2f9ec4),
+    (0x5fad65, 0x3aa68b),
+];
+
+/// The two colors of a project's badge, chosen by the Java hash of its name.
+pub fn project_colors(name: &str) -> (Hsla, Hsla) {
+    let hash = name.encode_utf16().fold(0i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     });
-    gpui::hsla((hash % 360) as f32 / 360., 0.52, 0.44, 1.)
+    let slot = hash.unsigned_abs() as usize % PROJECT_COLORS.len();
+    let (start, end) = PROJECT_COLORS.get(slot).copied().unwrap_or_default();
+    (gpui::rgb(start).into(), gpui::rgb(end).into())
+}
+
+pub fn project_color(name: &str) -> Hsla {
+    project_colors(name).0
+}
+
+const GLOW_STRENGTH: f32 = 0.22;
+const GLOW_RADIUS_X: f32 = 600.;
+const GLOW_RADIUS_Y: f32 = 300.;
+/// Points of the window that one pixel of the glow picture covers.
+const GLOW_SCALE: f32 = 4.;
+
+fn glow_alpha(horizontal: f32, vertical: f32) -> f32 {
+    let distance =
+        ((horizontal / GLOW_RADIUS_X).powi(2) + (vertical / GLOW_RADIUS_Y).powi(2)).sqrt();
+    GLOW_STRENGTH * (1. - distance).max(0.)
+}
+
+/// Where the glow of a window is centered and in which color. The title bar writes it while
+/// laying out the project badge, the workspace and its islands read it while painting.
+#[derive(Clone, Default)]
+pub struct ProjectGlow(Rc<Cell<Option<(Pixels, Hsla)>>>);
+
+/// One picture for each color of a project that was shown.
+#[derive(Default)]
+struct GlowPictures(Vec<(Hsla, Arc<RenderImage>)>);
+
+impl Global for GlowPictures {}
+
+impl ProjectGlow {
+    pub fn set(&self, glow: Option<(Pixels, Hsla)>) {
+        self.0.set(glow);
+    }
+
+    /// The color of the window frame at a point, seen from the top left corner of the window.
+    pub fn frame_color(&self, frame: Hsla, position: Point<Pixels>) -> Hsla {
+        match self.0.get() {
+            Some((center, color)) => frame.blend(color.opacity(glow_alpha(
+                f32::from(position.x - center),
+                f32::from(position.y),
+            ))),
+            None => frame,
+        }
+    }
+
+    pub fn paint(&self, window: &mut Window, cx: &mut App) {
+        let Some((center, color)) = self.0.get() else {
+            return;
+        };
+        let Some(picture) = glow_picture(color, cx) else {
+            return;
+        };
+        let bounds = Bounds::new(
+            point(center - px(GLOW_RADIUS_X), px(0.)),
+            size(px(2. * GLOW_RADIUS_X), px(GLOW_RADIUS_Y)),
+        );
+        window
+            .paint_image(bounds, bounds, Corners::default(), picture, 0, false)
+            .log_err();
+    }
+}
+
+fn glow_picture(color: Hsla, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let pictures = cx.default_global::<GlowPictures>();
+    if let Some((_, picture)) = pictures.0.iter().find(|(known, _)| *known == color) {
+        return Some(picture.clone());
+    }
+    let width = (2. * GLOW_RADIUS_X / GLOW_SCALE) as u32;
+    let height = (GLOW_RADIUS_Y / GLOW_SCALE) as u32;
+    let color_bytes = gpui::Rgba::from(color);
+    let channel = |value: f32| (value * 255.).round() as u8;
+    let buffer = image::RgbaImage::from_fn(width, height, |column, row| {
+        let horizontal = (column as f32 + 0.5) * GLOW_SCALE - GLOW_RADIUS_X;
+        let vertical = (row as f32 + 0.5) * GLOW_SCALE;
+        // The renderer expects the blue channel first.
+        image::Rgba([
+            channel(color_bytes.b),
+            channel(color_bytes.g),
+            channel(color_bytes.r),
+            channel(glow_alpha(horizontal, vertical)),
+        ])
+    });
+    let picture = Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)]));
+    pictures.0.push((color, picture.clone()));
+    Some(picture)
 }
 
 pub fn render_project_badge(name: &str, size: gpui::Pixels) -> impl IntoElement {
-    let start = project_color(name);
-    let end = gpui::hsla(
-        (start.h + 0.06) % 1.0,
-        start.s,
-        (start.l - 0.08).max(0.22),
-        1.,
-    );
+    let (start, end) = project_colors(name);
     div()
         .flex()
         .flex_none()
@@ -1458,6 +1559,21 @@ mod tests {
     fn test_project_name_root_path_filtered() {
         let paths = PathList::new(&["/"]);
         assert_eq!(project_name(&paths), "Untitled");
+    }
+
+    #[test]
+    fn test_project_colors_follow_the_hash_of_the_name() {
+        // "shapes" takes the third pair of the design, an olive one.
+        assert_eq!(project_color("shapes"), gpui::rgb(0xa1a359).into());
+    }
+
+    #[test]
+    fn test_project_glow_fades_to_the_frame_color() {
+        let frame: Hsla = gpui::rgb(0x26282c).into();
+        let glow = ProjectGlow::default();
+        glow.set(Some((px(100.), gpui::rgb(0xa1a359).into())));
+        assert_eq!(glow.frame_color(frame, point(px(100.), px(300.))), frame);
+        assert_ne!(glow.frame_color(frame, point(px(100.), px(0.))), frame);
     }
 
     #[test]

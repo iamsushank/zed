@@ -5029,6 +5029,10 @@ impl EventEmitter<PanelEvent> for AgentPanel {}
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
 
 impl Panel for AgentPanel {
+    fn keeps_full_height(&self) -> bool {
+        true
+    }
+
     fn persistent_name() -> &'static str {
         "AgentPanel"
     }

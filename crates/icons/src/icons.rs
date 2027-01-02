@@ -56,6 +56,7 @@ pub enum IconName {
     Book,
     Box,
     BoxOpen,
+    BuildProject,
     CaseSensitive,
     Chat,
     Check,

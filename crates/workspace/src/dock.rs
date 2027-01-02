@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
-    right_click_menu,
+    Clickable, ContextMenu, ContextMenuEntry, CountBadge, Divider, DividerColor, IconButton,
+    PopoverMenu, Tooltip, prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
@@ -135,6 +135,90 @@ pub(crate) fn stripe_button(
         )
 }
 
+#[derive(IntoElement)]
+struct MoreToolWindowsButton {
+    open: bool,
+    on_click: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>>,
+}
+
+impl Toggleable for MoreToolWindowsButton {
+    fn toggle_state(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+}
+
+impl Clickable for MoreToolWindowsButton {
+    fn on_click(
+        mut self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    fn cursor_style(self, _: gpui::CursorStyle) -> Self {
+        self
+    }
+}
+
+impl RenderOnce for MoreToolWindowsButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        stripe_button(
+            "more-tool-windows",
+            IconName::Ellipsis,
+            "More Tool Windows",
+            self.open,
+            cx,
+        )
+        .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+        .when(!self.open, |this| {
+            this.tooltip(Tooltip::text("More Tool Windows"))
+        })
+    }
+}
+
+/// Lists the tool windows that have no button on a stripe.
+pub(crate) fn more_tool_windows(
+    workspace: WeakEntity<Workspace>,
+    docks: [Entity<Dock>; 3],
+) -> impl IntoElement {
+    PopoverMenu::new("more-tool-windows-menu")
+        .trigger(MoreToolWindowsButton {
+            open: false,
+            on_click: None,
+        })
+        .anchor(Anchor::TopLeft)
+        .attach(Anchor::TopRight)
+        .menu(move |window, cx| {
+            let mut panels: Vec<UnlistedPanel> = docks
+                .iter()
+                .flat_map(|dock| dock.read(cx).panels_without_stripe_button(window, cx))
+                .collect();
+            panels.sort_by(|first, second| first.title.cmp(&second.title));
+            let workspace = workspace.clone();
+            Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                for panel in panels {
+                    let workspace = workspace.clone();
+                    let name = panel.name;
+                    menu = menu.item(
+                        ContextMenuEntry::new(panel.title)
+                            .icon(panel.icon)
+                            .action(panel.action)
+                            .handler(move |window, cx| {
+                                workspace
+                                    .update(cx, |workspace, cx| {
+                                        workspace.show_panel(name, window, cx)
+                                    })
+                                    .log_err();
+                            }),
+                    );
+                }
+                menu
+            }))
+        })
+}
+
 fn stripe_badge(count: usize, cx: &App) -> impl IntoElement {
     let colors = cx.theme().colors();
     let label = if count > 99 {
@@ -233,6 +317,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn hide_button_setting(&self, _: &App) -> Option<HideStatusItem> {
         None
     }
+    /// Whether the panel stays as tall as the workspace while it is open at a side: the bottom
+    /// windows then end at its edge instead of running under it.
+    fn keeps_full_height(&self) -> bool {
+        false
+    }
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -265,6 +354,7 @@ pub trait PanelHandle: Send + Sync {
     fn activation_priority(&self, cx: &App) -> u32;
     fn enabled(&self, cx: &App) -> bool;
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem>;
+    fn keeps_full_height(&self, cx: &App) -> bool;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -397,6 +487,10 @@ where
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem> {
         self.read(cx).hide_button_setting(cx)
     }
+
+    fn keeps_full_height(&self, cx: &App) -> bool {
+        self.read(cx).keeps_full_height()
+    }
 }
 
 impl From<&dyn PanelHandle> for AnyView {
@@ -510,6 +604,8 @@ pub struct PanelSizeState {
 struct PanelEntry {
     panel: Arc<dyn PanelHandle>,
     size_state: PanelSizeState,
+    /// Whether the user added the panel's button to its stripe or hid it.
+    stripe_button: Option<bool>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -526,6 +622,71 @@ pub struct PanelButtons {
 }
 
 pub(crate) const PANEL_SIZE_STATE_KEY: &str = "dock_panel_size";
+
+pub(crate) const STRIPE_BUTTON_KEY: &str = "tool_window_stripe_button";
+
+/// A tool window that has no stripe button until it was first opened. The title and the icon
+/// stand in while the panel offers none, as it does before its first run.
+struct OnUsePanel {
+    name: &'static str,
+    title: &'static str,
+    icon: IconName,
+}
+
+const ON_USE_PANELS: &[OnUsePanel] = &[
+    OnUsePanel {
+        name: "DebugPanel",
+        title: "Debug",
+        icon: IconName::Debug,
+    },
+    OnUsePanel {
+        name: "ServicesPanel",
+        title: "Services",
+        icon: IconName::Services,
+    },
+    OnUsePanel {
+        name: "TodoPanel",
+        title: "TODO",
+        icon: IconName::ListTodo,
+    },
+    OnUsePanel {
+        name: "TestRunnerPanel",
+        title: "Test Results",
+        icon: IconName::CheckDouble,
+    },
+    OnUsePanel {
+        name: "HttpClientPanel",
+        title: "HTTP Client",
+        icon: IconName::Send,
+    },
+    OnUsePanel {
+        name: "DatabasePanel",
+        title: "Database",
+        icon: IconName::Database,
+    },
+    OnUsePanel {
+        name: "CoveragePanel",
+        title: "Coverage",
+        icon: IconName::Coverage,
+    },
+    OnUsePanel {
+        name: "ProfilerPanel",
+        title: "Profiler",
+        icon: IconName::Profiler,
+    },
+];
+
+fn on_use_panel(name: &str) -> Option<&'static OnUsePanel> {
+    ON_USE_PANELS.iter().find(|panel| panel.name == name)
+}
+
+/// A tool window that is listed behind "More Tool Windows".
+pub(crate) struct UnlistedPanel {
+    pub(crate) name: &'static str,
+    pub(crate) title: SharedString,
+    pub(crate) icon: IconName,
+    pub(crate) action: Box<dyn Action>,
+}
 
 fn panel_uses_flexible_width(
     position: DockPosition,
@@ -686,6 +847,79 @@ impl Dock {
             })
     }
 
+    /// An open window always has its button, whatever was chosen for it.
+    fn has_stripe_button(&self, index: usize, entry: &PanelEntry) -> bool {
+        let is_shown = self.is_open && self.active_panel_index == Some(index);
+        is_shown
+            || entry
+                .stripe_button
+                .unwrap_or_else(|| on_use_panel(entry.panel.persistent_name()).is_none())
+    }
+
+    pub(crate) fn panels_without_stripe_button(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<UnlistedPanel> {
+        self.panel_entries
+            .iter()
+            .enumerate()
+            .filter(|(index, entry)| {
+                !self.has_stripe_button(*index, entry) && entry.panel.enabled(cx)
+            })
+            .filter_map(|(_, entry)| {
+                let name = entry.panel.persistent_name();
+                let on_use = on_use_panel(name);
+                let icon = entry
+                    .panel
+                    .icon(window, cx)
+                    .or_else(|| on_use.map(|panel| panel.icon))?;
+                let title: SharedString = match on_use {
+                    Some(panel) => panel.title.into(),
+                    None => {
+                        let tooltip = entry.panel.icon_tooltip(window, cx)?;
+                        tooltip.strip_suffix(" Panel").unwrap_or(tooltip).into()
+                    }
+                };
+                Some(UnlistedPanel {
+                    name,
+                    title,
+                    icon,
+                    action: entry.panel.toggle_action(window, cx),
+                })
+            })
+            .collect()
+    }
+
+    /// Adds or removes the button of a panel. Returns the panel's key if that changed the choice.
+    pub(crate) fn set_stripe_button(
+        &mut self,
+        panel_name: &str,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let entry = self
+            .panel_entries
+            .iter_mut()
+            .find(|entry| entry.panel.persistent_name() == panel_name)?;
+        if entry.stripe_button == Some(shown) {
+            return None;
+        }
+        entry.stripe_button = Some(shown);
+        cx.notify();
+        Some(entry.panel.panel_key())
+    }
+
+    pub(crate) fn restore_stripe_button(&mut self, panel_key: &str, shown: bool) {
+        if let Some(entry) = self
+            .panel_entries
+            .iter_mut()
+            .find(|entry| entry.panel.panel_key() == panel_key)
+        {
+            entry.stripe_button = Some(shown);
+        }
+    }
+
     fn active_panel_entry(&self) -> Option<&PanelEntry> {
         self.active_panel_index
             .and_then(|index| self.panel_entries.get(index))
@@ -789,11 +1023,11 @@ impl Dock {
                         && this
                             .visible_panel()
                             .is_some_and(|active_panel| active_panel.panel_id() == panel_id);
-                    let size_state = this
+                    let (size_state, stripe_button) = this
                         .panel_entries
                         .iter()
                         .find(|entry| entry.panel.panel_id() == panel_id)
-                        .map(|entry| entry.size_state)
+                        .map(|entry| (entry.size_state, entry.stripe_button))
                         .unwrap_or_default();
 
                     let previous_axis = this.position.axis();
@@ -814,6 +1048,9 @@ impl Dock {
                             new_dock.add_panel(panel.clone(), workspace.clone(), window, cx);
                         if let Some(added_panel) = new_dock.panel_for_id(panel_id).cloned() {
                             new_dock.set_panel_size_state(added_panel.as_ref(), size_state, cx);
+                            if let Some(shown) = stripe_button {
+                                new_dock.restore_stripe_button(added_panel.panel_key(), shown);
+                            }
                         }
                         if was_visible {
                             new_dock.set_open(true, window, cx);
@@ -935,6 +1172,7 @@ impl Dock {
             PanelEntry {
                 panel: Arc::new(panel.clone()),
                 size_state,
+                stripe_button: None,
                 _subscriptions: subscriptions,
             },
         );
@@ -1563,12 +1801,28 @@ impl Render for PanelButtons {
         let workspace = dock.workspace.clone();
         let mut has_preceding_button = false;
         let separator_color = cx.theme().colors().border;
-        let mut buttons: Vec<_> = dock
-            .panel_entries
-            .iter()
-            .enumerate()
+        let mut entries: Vec<_> = dock.panel_entries.iter().enumerate().collect();
+        if is_stripe && dock_position == DockPosition::Right {
+            // The right bar starts with Notifications and the AI panel, whatever their
+            // activation priorities say about the other places that list panels.
+            entries.sort_by_key(|(_, entry)| match entry.panel.persistent_name() {
+                "NotificationsPanel" => 0,
+                "AgentPanel" => 1,
+                _ => 2,
+            });
+        }
+        let mut buttons: Vec<_> = entries
+            .into_iter()
             .filter_map(|(i, entry)| {
-                let icon = entry.panel.icon(window, cx)?;
+                if is_stripe && !dock.has_stripe_button(i, entry) {
+                    return None;
+                }
+                let name = entry.panel.persistent_name();
+                let icon = entry.panel.icon(window, cx).or_else(|| {
+                    on_use_panel(name)
+                        .filter(|_| is_stripe)
+                        .map(|panel| panel.icon)
+                })?;
                 let icon_tooltip = entry
                     .panel
                     .icon_tooltip(window, cx)
@@ -1583,7 +1837,6 @@ impl Render for PanelButtons {
                     && icon == IconName::ListTree
                     && has_preceding_button;
                 has_preceding_button = true;
-                let name = entry.panel.persistent_name();
                 let panel = entry.panel.clone();
                 let supports_flexible = panel.supports_flexible_size(cx);
                 let currently_flexible = panel.has_flexible_size(window, cx);
@@ -1697,7 +1950,17 @@ impl Render for PanelButtons {
                                         },
                                     );
                                 }
-                                if let Some(hide) = panel_hide {
+                                if is_stripe {
+                                    let workspace = workspace_for_menu.clone();
+                                    menu =
+                                        menu.separator().entry("Hide", None, move |window, cx| {
+                                            workspace
+                                                .update(cx, |workspace, cx| {
+                                                    workspace.hide_stripe_button(name, window, cx)
+                                                })
+                                                .log_err();
+                                        });
+                                } else if let Some(hide) = panel_hide {
                                     menu = crate::status_bar::add_hide_button_entry(
                                         menu.separator(),
                                         hide,
@@ -1856,6 +2119,7 @@ pub mod test {
         pub flexible: bool,
         pub activation_priority: u32,
         pub pane: Option<Entity<Pane>>,
+        pub keeps_full_height: bool,
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -1874,6 +2138,7 @@ pub mod test {
                 flexible: false,
                 activation_priority,
                 pane: None,
+                keeps_full_height: false,
             }
         }
 
@@ -1916,6 +2181,10 @@ pub mod test {
             self.activation_focus_handle
                 .clone()
                 .unwrap_or_else(|| self.focus_handle(cx))
+        }
+
+        fn keeps_full_height(&self) -> bool {
+            self.keeps_full_height
         }
 
         fn persistent_name() -> &'static str {
