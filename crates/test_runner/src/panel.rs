@@ -2132,6 +2132,10 @@ impl Panel for TestRunnerPanel {
         "test_runner_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Test Results", IconName::CheckDouble, 5.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

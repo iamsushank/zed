@@ -175,6 +175,10 @@ impl Panel for NotificationsPanel {
         "notifications_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Notifications", IconName::Bell, 0.)
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Right
     }

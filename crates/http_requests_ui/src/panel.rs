@@ -1063,6 +1063,10 @@ impl Panel for HttpClientPanel {
         "http_client_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("HTTP Client", IconName::Send, 9.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

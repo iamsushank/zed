@@ -5041,6 +5041,10 @@ impl Panel for AgentPanel {
         AGENT_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Agents", IconName::Agent, 0.5)
+    }
+
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
         match self.visible_surface() {
             VisibleSurface::Uninitialized => self.focus_handle.clone(),

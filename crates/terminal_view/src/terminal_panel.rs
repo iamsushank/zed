@@ -2208,6 +2208,10 @@ impl Panel for TerminalPanel {
         TERMINAL_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Terminal", IconName::TerminalAlt, 10.)
+    }
+
     fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {
         if (self.is_enabled(cx) || !self.has_no_terminals(cx))
             && TerminalSettings::get_global(cx).button

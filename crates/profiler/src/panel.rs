@@ -1002,6 +1002,10 @@ impl Panel for ProfilerPanel {
         "profiler_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Profiler", IconName::Profiler, 25.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

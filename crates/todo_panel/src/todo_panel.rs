@@ -1341,6 +1341,10 @@ impl Panel for TodoPanel {
         "todo_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("TODO", IconName::ListTodo, 40.).on_use()
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

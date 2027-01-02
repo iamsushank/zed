@@ -8776,6 +8776,10 @@ impl Panel for ProjectPanel {
         PROJECT_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Project", IconName::FileTree, 0.)
+    }
+
     fn starts_open(&self, _: &Window, cx: &App) -> bool {
         if !ProjectPanelSettings::get_global(cx).starts_open {
             return false;

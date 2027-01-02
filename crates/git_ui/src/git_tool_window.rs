@@ -657,6 +657,10 @@ impl Panel for GitToolWindow {
         "git_tool_window"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Git", ui::IconName::GitBranch, 50.)
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

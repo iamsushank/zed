@@ -366,6 +366,10 @@ impl Panel for ProblemsPanel {
         "problems_panel"
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Problems", IconName::Warning, 30.)
+    }
+
     fn position(&self, _: &Window, _: &App) -> DockPosition {
         DockPosition::Bottom
     }

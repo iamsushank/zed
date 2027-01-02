@@ -1911,6 +1911,10 @@ impl Panel for DebugPanel {
         DEBUG_PANEL_KEY
     }
 
+    fn tool_window() -> workspace::dock::ToolWindow {
+        workspace::dock::ToolWindow::new("Debug", IconName::Debug, 20.).on_use()
+    }
+
     fn position(&self, _window: &Window, cx: &App) -> DockPosition {
         DebuggerSettings::get_global(cx).dock.into()
     }
