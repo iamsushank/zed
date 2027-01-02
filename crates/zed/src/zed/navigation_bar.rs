@@ -276,6 +276,7 @@ impl NavigationBar {
             .trigger(
                 Button::new(("navigation-bar-button", index), segment.label.clone())
                     .when_some(icon, |button, icon| button.start_icon(icon))
+                    .size(ButtonSize::Compact)
                     .color(label_color)
                     .tooltip(Tooltip::text(tooltip)),
             )
@@ -546,9 +547,9 @@ impl Render for NavigationBar {
         let separator = || {
             Icon::new(IconName::ChevronRight)
                 .size(IconSize::Medium)
-                .color(Color::Placeholder)
+                .color(Color::Subtle)
         };
-        let mut row = h_flex().items_center();
+        let mut row = h_flex().px(spec_rems(4.)).items_center();
         for (index, segment) in self.segments.iter().enumerate() {
             if index > 0 {
                 row = row.child(separator());
