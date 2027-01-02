@@ -6,15 +6,16 @@ use crate::{
     pull_dialog::PullDialog,
     rebase_dialog::RebasePlanDialog,
     rebase_onto_dialog::RebaseOntoDialog,
+    remotes_dialog::RemotesDialog,
     shelf_tests::{Fixture, git, git_fails, open_prepared, wait_until},
     update_dialog::UpdateDialog,
 };
 use ::git::{
-    Merge, Pull, PullFrom, Rebase,
+    ManageRemotes, Merge, Pull, PullFrom, Rebase,
     integrate::{IntegrationCommand, MergeOptions},
 };
 use fs::Fs as _;
-use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{Context, Entity, TestAppContext, UpdateGlobal as _, VisualTestContext, Window};
 use merge_editor::ConflictsDialog;
 use std::{path::Path, sync::Arc};
 
@@ -49,7 +50,7 @@ fn prepare_behind(root: &Path) {
 }
 
 fn log(root: &Path) -> String {
-    git(root, &["log", "--format=%s"])
+    git(root, &["log", "--topo-order", "--format=%s"])
         .trim_end()
         .replace('\n', " ")
 }
@@ -452,4 +453,142 @@ async fn an_interactive_rebase_opens_the_list_of_commits(cx: &mut TestAppContext
     .await;
     cx.dispatch_action(menu::Confirm);
     fixture.modal::<RebasePlanDialog>(cx).await;
+}
+
+#[gpui::test]
+async fn remotes_are_added_changed_and_removed(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(
+        |root| {
+            commit(root, "both", "one\n", "one");
+            git(
+                root,
+                &[
+                    "remote",
+                    "add",
+                    "private",
+                    "https://user:secret@example.com/repo.git",
+                ],
+            );
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.dispatch_action(ManageRemotes);
+    let dialog = fixture.modal::<RemotesDialog>(cx).await;
+    wait_until("the remotes", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| !dialog.shown_remotes().is_empty())
+    })
+    .await;
+    dialog.read_with(cx, |dialog, _| {
+        assert!(
+            dialog
+                .shown_remotes()
+                .iter()
+                .all(|(_, url)| !url.contains("secret"))
+        );
+    });
+
+    // Changing only the name keeps the address with its password.
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.edit(window, cx);
+        set_form(dialog, "renamed", None, window, cx);
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    wait_for_remotes(&dialog, &["renamed"], cx).await;
+    assert_eq!(
+        git(&fixture.root, &["remote", "get-url", "renamed"]),
+        "https://user:secret@example.com/repo.git\n"
+    );
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.add(window, cx);
+        assert_eq!(
+            dialog.form_problem(cx).as_deref(),
+            Some("Enter the remote URL")
+        );
+        set_form(dialog, "renamed", Some("../other.git"), window, cx);
+        assert_eq!(
+            dialog.form_problem(cx).as_deref(),
+            Some("Remote 'renamed' already exists")
+        );
+        set_form(dialog, "origin", Some("../other.git"), window, cx);
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    wait_for_remotes(&dialog, &["origin", "renamed"], cx).await;
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.select(0, cx);
+        dialog.remove(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Remove");
+    wait_for_remotes(&dialog, &["renamed"], cx).await;
+}
+
+#[gpui::test]
+async fn a_remote_git_refuses_stays_in_the_form(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(|root| commit(root, "both", "one\n", "one"), cx).await;
+    let cx = &mut cx;
+    cx.dispatch_action(ManageRemotes);
+    let dialog = fixture.modal::<RemotesDialog>(cx).await;
+    // The remote appears behind the back of the dialog, so only Git can refuse it.
+    cx.run_until_parked();
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.add(window, cx);
+        set_form(dialog, "origin", Some("../other.git"), window, cx);
+    });
+    git(&fixture.root, &["remote", "add", "origin", "../first.git"]);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.confirm(&menu::Confirm, window, cx)
+    });
+    wait_until("the refusal", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            dialog
+                .form
+                .as_ref()
+                .is_some_and(|form| form.failure().is_some())
+        })
+    })
+    .await;
+    assert_eq!(
+        git(&fixture.root, &["remote", "get-url", "origin"]),
+        "../first.git\n"
+    );
+}
+
+fn set_form(
+    dialog: &mut RemotesDialog,
+    name: &str,
+    url: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<RemotesDialog>,
+) {
+    let Some(form) = &dialog.form else {
+        panic!("no form");
+    };
+    form.name_editor
+        .update(cx, |editor, cx| editor.set_text(name, window, cx));
+    if let Some(url) = url {
+        form.url_editor
+            .update(cx, |editor, cx| editor.set_text(url, window, cx));
+    }
+}
+
+async fn wait_for_remotes(
+    dialog: &Entity<RemotesDialog>,
+    names: &[&str],
+    cx: &mut VisualTestContext,
+) {
+    wait_until("the new remotes", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            dialog.form.is_none()
+                && dialog
+                    .shown_remotes()
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .eq(names.iter().copied())
+        })
+    })
+    .await;
 }

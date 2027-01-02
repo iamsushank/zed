@@ -494,6 +494,7 @@ fn git_panel_context_menu(
                     .action("Pull…", git::PullFrom.boxed_clone())
                     .action("Merge…", git::Merge.boxed_clone())
                     .action("Rebase…", git::Rebase.boxed_clone())
+                    .action("Manage Remotes…", git::ManageRemotes.boxed_clone())
                     .action("Push", git::Push.boxed_clone())
                     .action("Force Push", git::ForcePush.boxed_clone())
                     .separator()

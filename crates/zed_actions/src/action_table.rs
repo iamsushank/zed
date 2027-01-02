@@ -421,6 +421,7 @@ pub static MENUS: &[(&str, &[MenuEntry])] = &[
                     Item("github.openInBrowser", "Open on GitHub"),
                 ],
             ),
+            Item("vcs.manageRemotes", "Manage Remotes…"),
             Item("vcs.clone", "Clone…"),
         ],
     ),
@@ -1410,6 +1411,7 @@ fn entries() -> Vec<ActionEntry> {
         entry("vcs.fetch", "Fetch", "git::Fetch"),
         entry("vcs.merge", "Merge…", "git::Merge"),
         entry("vcs.rebase", "Rebase…", "git::Rebase"),
+        entry("vcs.manageRemotes", "Manage Remotes…", "git::ManageRemotes"),
         entry(
             "vcs.resolveConflicts",
             "Resolve Conflicts…",

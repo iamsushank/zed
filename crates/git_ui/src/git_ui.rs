@@ -70,6 +70,7 @@ mod pull_dialog;
 mod rebase_dialog;
 mod rebase_onto_dialog;
 pub(crate) mod remote_output;
+mod remotes_dialog;
 pub mod repository_selector;
 mod revision_browser;
 mod rollback_dialog;
@@ -250,6 +251,9 @@ pub fn init(cx: &mut App) {
             });
             workspace.register_action(|workspace, _: &git::Rebase, window, cx| {
                 rebase_onto_dialog::show(workspace, window, cx);
+            });
+            workspace.register_action(|workspace, _: &git::ManageRemotes, window, cx| {
+                remotes_dialog::show(workspace, window, cx);
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
