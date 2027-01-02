@@ -32,7 +32,10 @@ use workspace::{
     MoveItemToPaneInDirection, MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, Pane,
     PaneGroup, SplitDirection, SplitDown, SplitLeft, SplitMode, SplitRight, SplitUp, SwapPaneDown,
     SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
-    dock::{DockPosition, Panel, PanelEvent, PanelHandle, tool_window_header, tool_window_tab},
+    dock::{
+        DockPosition, Panel, PanelEvent, PanelHandle, tool_window_header, tool_window_hide_button,
+        tool_window_tab,
+    },
     item::SerializableItem,
     move_active_item, pane,
 };
@@ -1618,8 +1621,7 @@ fn render_header(
                     }),
             )
             .child(
-                IconButton::new("terminal-header-hide", IconName::Dash)
-                    .icon_size(IconSize::Medium)
+                tool_window_hide_button("terminal-header-hide")
                     .tooltip(Tooltip::text("Hide"))
                     .on_click({
                         let terminal_panel = terminal_panel.downgrade();
@@ -1644,7 +1646,7 @@ fn render_header(
                     .flex_none()
                     .px(spec_rems(4.))
                     .mr(spec_rems(2.))
-                    .child(Label::new("Terminal")),
+                    .child(Label::new("Terminal").color(Color::Strong)),
             )
         })
         .child(tab_strip)

@@ -11,7 +11,7 @@ use ui::{Icon, IconName, Label, LabelCommon, LabelSize, ListItem, ListItemSpacin
 use util::ResultExt;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_title},
 };
 
 actions!(
@@ -234,11 +234,12 @@ impl ProblemsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab;
         h_flex()
-            .h(px(32.))
-            .px_2()
-            .gap_1()
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
+            .gap(spec_rems(4.))
             .border_b_1()
             .border_color(cx.theme().colors().border)
+            .child(tool_window_title("Problems"))
             .child(self.render_tab("problems-tab-file", "File", ProblemsTab::File, tab, cx))
             .child(self.render_tab(
                 "problems-tab-project",
@@ -349,13 +350,7 @@ impl Render for ProblemsPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .when(self.groups.is_empty(), |this| {
-                        this.child(
-                            div().px_3().py_2().child(
-                                Label::new(empty_label)
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            ),
-                        )
+                        this.child(tool_window_empty_state(empty_label))
                     })
                     .children(children),
             )

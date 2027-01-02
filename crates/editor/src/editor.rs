@@ -1336,6 +1336,8 @@ pub struct GutterDimensions {
     pub icon_area_width: Pixels,
 }
 
+const LINE_NUMBER_LEFT_PADDING: Pixels = px(6.);
+
 impl GutterDimensions {
     fn default_with_margin(font_id: FontId, font_size: Pixels, cx: &App) -> Self {
         Self {
@@ -12812,22 +12814,20 @@ impl EditorSnapshot {
             let left_padding = git_blame_entries_width.unwrap_or(Pixels::ZERO)
                 + if !is_singleton {
                     ch_width * 4.0
-                // runnables, breakpoints and bookmarks are shown in the same place
-                // if all three are there only the runnable is shown
-                } else if show_runnables || show_breakpoints || show_bookmarks {
-                    ch_width * 3.0
-                } else if show_git_gutter && show_line_numbers {
-                    ch_width * 2.0
                 } else if show_git_gutter || show_line_numbers {
-                    ch_width
+                    LINE_NUMBER_LEFT_PADDING
                 } else {
                     px(0.)
                 };
 
             let shows_folds = is_singleton && gutter_settings.folds;
 
-            let icon_area_width =
-                code_vision::icon_area_width(self.inheritance_icon_slots, font_size);
+            // The column stays also in a file without icons, so that the text does not move.
+            let shows_icons = show_runnables || show_breakpoints || show_bookmarks;
+            let icon_area_width = code_vision::icon_area_width(
+                self.inheritance_icon_slots.max(usize::from(shows_icons)),
+                font_size,
+            );
 
             let right_padding = if shows_folds && show_line_numbers {
                 // The room of the change bar and the fold column, and the padding after the

@@ -26,7 +26,10 @@ use ui::{
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::{
     Toast, ToggleWorktreeSecurity, ToolbarItemView as _, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_empty_text,
+        tool_window_title,
+    },
     item::ItemHandle,
     notifications::NotificationId,
 };
@@ -417,16 +420,12 @@ impl HttpClientPanel {
         };
         h_flex()
             .flex_none()
-            .h(px(28.))
-            .px_2()
+            .h(spec_rems(41.))
+            .px(spec_rems(8.))
             .gap_1()
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(
-                Label::new("HTTP Client")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(tool_window_title("HTTP Client"))
             .child(div().flex_1())
             .child(
                 button("http-client-panel-stop", IconName::Stop, "Stop Request")
@@ -683,18 +682,10 @@ impl HttpClientPanel {
 }
 
 fn render_message(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
-    v_flex()
-        .size_full()
-        .p_4()
-        .gap_1()
-        .items_center()
-        .justify_center()
-        .child(Label::new(title))
-        .child(
-            Label::new(detail)
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
+    let detail: SharedString = detail.into();
+    tool_window_empty_state(title).when(!detail.is_empty(), |this| {
+        this.child(tool_window_empty_text(detail))
+    })
 }
 
 fn status_color(status: Option<u16>) -> Color {

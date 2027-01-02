@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    Clickable, ContextMenu, ContextMenuEntry, CountBadge, Divider, DividerColor, IconButton,
-    PopoverMenu, Tooltip, prelude::*, right_click_menu,
+    ButtonLike, Clickable, ContextMenu, ContextMenuEntry, CountBadge, Divider, DividerColor,
+    IconButton, KeyBinding, PopoverMenu, Tooltip, prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
@@ -35,6 +35,132 @@ pub fn tool_window_header() -> gpui::Div {
         .px(spec_rems(8.))
         .gap(spec_rems(4.))
         .justify_between()
+}
+
+/// The hover group of a tool window; the buttons of its header show with it.
+pub const TOOL_WINDOW_GROUP: &str = "tool-window";
+
+pub fn tool_window_title(label: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(spec_rems(4.))
+        .child(Label::new(label).color(Color::Strong))
+}
+
+/// A title which opens a menu, such as a switcher between the views of a window.
+/// It is the trigger of a popover menu.
+pub fn tool_window_title_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> ButtonLike {
+    ButtonLike::new(id)
+        .style(ButtonStyle::Subtle)
+        .size(ButtonSize::Default)
+        .child(Label::new(label).color(Color::Strong))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::XSmall)
+                .color(Color::Placeholder),
+        )
+}
+
+/// The buttons at the right of a header. `keep_visible` is for a window that holds
+/// the focus or has the menu of one of these buttons open.
+pub fn tool_window_actions(keep_visible: bool) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .ml_auto()
+        .gap(spec_rems(2.))
+        .when(!keep_visible, |this| {
+            this.visible_on_hover(TOOL_WINDOW_GROUP)
+        })
+}
+
+pub fn tool_window_options_button(id: impl Into<gpui::ElementId>) -> IconButton {
+    IconButton::new(id, IconName::EllipsisVertical).icon_size(IconSize::Medium)
+}
+
+pub fn tool_window_hide_button(id: impl Into<gpui::ElementId>) -> IconButton {
+    IconButton::new(id, IconName::ToolWindowHide).icon_size(IconSize::Medium)
+}
+
+/// The vertical tool bar at the left edge of a tool window.
+pub fn tool_window_rail(id: impl Into<gpui::ElementId>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    v_flex()
+        .id(id)
+        .flex_none()
+        .h_full()
+        .min_h_0()
+        .w(spec_rems(32.))
+        .items_center()
+        .py(spec_rems(4.))
+        .gap(spec_rems(2.))
+        .border_r_1()
+        .border_color(cx.theme().colors().border_variant)
+        .overflow_y_scroll()
+}
+
+pub fn tool_window_rail_button(
+    id: impl Into<gpui::ElementId>,
+    icon: IconName,
+    tooltip: impl Into<SharedString>,
+) -> IconButton {
+    let tooltip = tooltip.into();
+    IconButton::new(id, icon)
+        .size(ButtonSize::Compact)
+        .width(spec_rems(20.))
+        .icon_size(IconSize::Medium)
+        .aria_label(tooltip.clone())
+        .tooltip(Tooltip::text(tooltip))
+}
+
+pub fn tool_window_rail_separator(cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(spec_rems(16.))
+        .h(px(1.))
+        .my(spec_rems(4.))
+        .bg(cx.theme().colors().border_variant)
+}
+
+/// A line of the text of an empty window.
+pub fn tool_window_empty_text(text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .max_w(spec_rems(320.))
+        .text_center()
+        .child(Label::new(text).color(Color::Placeholder))
+}
+
+/// What a tool window shows while it has no content: centered text, to which further
+/// lines and [`tool_window_empty_links`] can be added.
+pub fn tool_window_empty_state(text: impl Into<SharedString>) -> gpui::Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .p(spec_rems(24.))
+        .gap(spec_rems(8.))
+        .child(tool_window_empty_text(text))
+}
+
+pub fn tool_window_empty_links() -> gpui::Div {
+    v_flex().items_center().mt(spec_rems(4.)).gap(spec_rems(6.))
+}
+
+/// A link of an empty window, followed by the shortcut of the action it stands for.
+/// The caller adds what a click does.
+pub fn tool_window_empty_link(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    shortcut_of: Option<&dyn Action>,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .gap(spec_rems(6.))
+        .cursor_pointer()
+        .child(Label::new(label).color(Color::Accent))
+        .children(shortcut_of.map(|action| KeyBinding::for_action(action, cx)))
 }
 
 /// The selected tab is only tinted blue while its tool window holds the focus.
@@ -57,7 +183,7 @@ pub fn tool_window_tab(
     h_flex()
         .id(id)
         .flex_none()
-        .h(spec_rems(28.))
+        .h(spec_rems(22.))
         .px(spec_rems(10.))
         .gap(spec_rems(6.))
         .rounded(px(6.))
@@ -72,7 +198,7 @@ pub fn tool_window_tab(
                 this.hover(move |style| style.bg(hover))
             }
         })
-        .child(Label::new(label))
+        .child(Label::new(label).color(Color::Strong))
 }
 
 /// The 16px icons of the panels are replaced by their 20px drawings on the stripes.
@@ -1708,6 +1834,7 @@ impl Render for Dock {
 
             div()
                 .id("dock-panel")
+                .group(TOOL_WINDOW_GROUP)
                 .key_context(dispatch_context)
                 .track_focus(&self.focus_handle(cx))
                 .focus_follows_mouse(WorkspaceSettings::get_global(cx).focus_follows_mouse, cx)

@@ -16,7 +16,7 @@ use crate::{
     MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt, RowRangeExt, Selection, SelectionDragState,
     SizingBehavior, SoftWrap, ToPoint,
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
-    column_pixels,
+    code_vision, column_pixels,
     cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
     display_map::{
         Block, BlockContext, BlockStyle, ChunkRendererId, DisplaySnapshot, EditorMargins,
@@ -31,6 +31,7 @@ use crate::{
         self, HOVER_POPOVER_GAP, MIN_POPOVER_CHARACTER_WIDTH, MIN_POPOVER_LINE_HEIGHT,
         POPOVER_RIGHT_OFFSET,
     },
+    inheritance_markers::InheritanceMarker,
     inlay_hint_settings,
     inspection_widget::layout_inspection_widget,
     scroll::{
@@ -1951,6 +1952,7 @@ impl EditorElement {
                         gutter_hitbox.bounds,
                         hunk,
                         snapshot,
+                        self.editor.read(cx).gutter_dimensions.change_lane_start(),
                         cx,
                     );
                     *hitbox = Some(window.insert_hitbox(hunk_bounds, HitboxBehavior::BlockMouse));
@@ -2665,6 +2667,8 @@ impl EditorElement {
     fn layout_implementation_markers(
         &self,
         gutter: &Gutter<'_>,
+        markers: Vec<(DisplayRow, Vec<Arc<InheritanceMarker>>)>,
+        occupied_rows: &HashSet<DisplayRow>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -2676,14 +2680,18 @@ impl EditorElement {
         let x = dimensions.width - dimensions.line_number_right_padding();
         let font_size = self.style.text.font_size.to_pixels(window.rem_size());
         self.editor.update(cx, |editor, cx| {
-            editor
-                .implementation_markers(gutter.range.clone(), gutter.snapshot)
+            markers
                 .into_iter()
                 .filter(|(row, _)| gutter.can_show_item(*row))
                 .map(|(row, markers)| {
                     let icons = editor
                         .render_implementation_markers(row, &markers, font_size, cx)
                         .into_any_element();
+                    let x = if occupied_rows.contains(&row) {
+                        x + gutter.icon_size + code_vision::ICON_GAP
+                    } else {
+                        x
+                    };
                     gutter.prepaint_item_at(icons, x, row, window, cx)
                 })
                 .collect_vec()
@@ -2695,6 +2703,7 @@ impl EditorElement {
         gutter: &Gutter,
         position: Anchor,
         row: DisplayRow,
+        covers_number: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
@@ -2703,16 +2712,17 @@ impl EditorElement {
         }
 
         self.editor.update(cx, |editor, cx| {
-            gutter.layout_item_skipping_folds(
-                row,
-                |cx, window| {
-                    editor
-                        .render_gutter_hover_button(position, row, window, cx)
-                        .into_any_element()
-                },
-                window,
-                cx,
-            )
+            if gutter.is_folded_row(row) || !gutter.can_show_item(row) {
+                return None;
+            }
+            let button = editor
+                .render_gutter_hover_button(position, row, window, cx)
+                .into_any_element();
+            Some(if covers_number {
+                gutter.layout_in_number_column(row, button, window, cx)
+            } else {
+                gutter.prepaint_button(button, row, window, cx)
+            })
         })
     }
 
@@ -2727,20 +2737,22 @@ impl EditorElement {
             return Vec::new();
         }
 
+        let shows_line_numbers = Self::shows_line_numbers(gutter.snapshot, cx);
         self.editor.update(cx, |editor, cx| {
             breakpoints
                 .iter()
                 .filter_map(|(row, (text_anchor, bp, state))| {
-                    gutter.layout_item_skipping_folds(
-                        *row,
-                        |cx, _| {
-                            editor
-                                .render_breakpoint(*text_anchor, *row, &bp, *state, cx)
-                                .into_any_element()
-                        },
-                        window,
-                        cx,
-                    )
+                    if gutter.is_folded_row(*row) || !gutter.can_show_item(*row) {
+                        return None;
+                    }
+                    let button = editor
+                        .render_breakpoint(*text_anchor, *row, &bp, *state, cx)
+                        .into_any_element();
+                    Some(if shows_line_numbers {
+                        gutter.layout_in_number_column(*row, button, window, cx)
+                    } else {
+                        gutter.prepaint_button(button, *row, window, cx)
+                    })
                 })
                 .collect_vec()
         })
@@ -2945,19 +2957,22 @@ impl EditorElement {
             .collect()
     }
 
+    fn shows_line_numbers(snapshot: &EditorSnapshot, cx: &App) -> bool {
+        snapshot
+            .show_line_numbers
+            .unwrap_or_else(|| EditorSettings::get_global(cx).gutter.line_numbers)
+    }
+
     fn layout_line_numbers(
         &self,
         gutter: &Gutter<'_>,
         active_rows: &BTreeMap<DisplayRow, LineHighlightSpec>,
         current_selection_head: Option<DisplayRow>,
+        covered_rows: &HashSet<DisplayRow>,
         window: &mut Window,
         cx: &mut App,
     ) -> Arc<HashMap<MultiBufferRow, LineNumberLayout>> {
-        let include_line_numbers = gutter
-            .snapshot
-            .show_line_numbers
-            .unwrap_or_else(|| EditorSettings::get_global(cx).gutter.line_numbers);
-        if !include_line_numbers {
+        if !Self::shows_line_numbers(gutter.snapshot, cx) {
             return Arc::default();
         }
 
@@ -2983,6 +2998,9 @@ impl EditorElement {
             .enumerate()
             .flat_map(|(ix, row_info)| {
                 let display_row = DisplayRow(gutter.range.start.0 + ix as u32);
+                if covered_rows.contains(&display_row) {
+                    return None;
+                }
                 line_number.clear();
                 let non_relative_number = if relative.wrapped() {
                     row_info.buffer_row.or(row_info.wrapped_buffer_row)? + 1
@@ -5549,6 +5567,7 @@ impl EditorElement {
                             layout.gutter_hitbox.bounds,
                             hunk,
                             &layout.position_map.snapshot,
+                            self.editor.read(cx).gutter_dimensions.change_lane_start(),
                             cx,
                         );
                         let (hunk_bounds, corner_radii) = thin_bar(hunk_bounds);
@@ -5675,8 +5694,10 @@ impl EditorElement {
         gutter_bounds: Bounds<Pixels>,
         hunk: &DisplayDiffHunk,
         snapshot: &EditorSnapshot,
+        lane_start: Pixels,
         cx: &App,
     ) -> Bounds<Pixels> {
+        let lane_origin = gutter_bounds.origin + point(lane_start, Pixels::ZERO);
         let scroll_top = scroll_position.y * ScrollPixelOffset::from(line_height);
         let gutter_strip_width = Self::gutter_strip_width(line_height, cx);
 
@@ -5686,7 +5707,7 @@ impl EditorElement {
                     - scroll_top)
                     .into();
                 let end_y = start_y + line_height;
-                let highlight_origin = gutter_bounds.origin + point(px(0.), start_y);
+                let highlight_origin = lane_origin + point(px(0.), start_y);
                 let highlight_size = size(gutter_strip_width, end_y - start_y);
                 Bounds::new(highlight_origin, highlight_size)
             }
@@ -5708,7 +5729,7 @@ impl EditorElement {
                         EditorSettings::get_global(cx).gutter.git_gutter_width,
                         line_height,
                     );
-                    let highlight_origin = gutter_bounds.origin + point(px(0.), start_y);
+                    let highlight_origin = lane_origin + point(px(0.), start_y);
                     let highlight_size = size(width, end_y - start_y);
                     Bounds::new(highlight_origin, highlight_size)
                 } else {
@@ -5742,7 +5763,7 @@ impl EditorElement {
                             - scroll_top,
                     );
 
-                    let highlight_origin = gutter_bounds.origin + point(px(0.), start_y);
+                    let highlight_origin = lane_origin + point(px(0.), start_y);
                     let highlight_size = size(gutter_strip_width, end_y - start_y);
                     Bounds::new(highlight_origin, highlight_size)
                 }
@@ -7167,6 +7188,7 @@ struct Gutter<'a> {
     hitbox: &'a Hitbox,
     snapshot: &'a EditorSnapshot,
     row_infos: &'a [RowInfo],
+    icon_size: Pixels,
 }
 
 impl Gutter<'_> {
@@ -7177,12 +7199,7 @@ impl Gutter<'_> {
         window: &mut Window,
         cx: &mut Context<'_, Editor>,
     ) -> Option<AnyElement> {
-        let row = MultiBufferRow(
-            DisplayPoint::new(display_row, 0)
-                .to_point(self.snapshot)
-                .row,
-        );
-        if self.snapshot.is_line_folded(row) {
+        if self.is_folded_row(display_row) {
             return None;
         }
 
@@ -7217,16 +7234,55 @@ impl Gutter<'_> {
                 })
     }
 
+    /// Puts a button into the first place of the icon column.
     fn prepaint_button(
         &self,
-        button: AnyElement,
+        mut button: AnyElement,
         row: DisplayRow,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let git_gutter_width = EditorElement::gutter_strip_width(self.line_height, cx)
-            + self.dimensions.git_blame_entries_width.unwrap_or_default();
-        self.prepaint_item_at(button, git_gutter_width + px(2.), row, window, cx)
+        let width = button
+            .layout_as_root(self.item_available_space(), window, cx)
+            .width;
+        let x = self.icon_column_start()
+            + code_vision::ICON_AREA_LEADING
+            + (self.icon_size - width) / 2.;
+        self.prepaint_item_at(button, x, row, window, cx)
+    }
+
+    /// Breakpoints take the place of the line number, as far as there are line numbers.
+    fn layout_in_number_column(
+        &self,
+        display_row: DisplayRow,
+        mut item: AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let width = item
+            .layout_as_root(self.item_available_space(), window, cx)
+            .width;
+        let x = self.icon_column_start() - width;
+        self.prepaint_item_at(item, x, display_row, window, cx)
+    }
+
+    fn icon_column_start(&self) -> Pixels {
+        self.dimensions.width - self.dimensions.line_number_right_padding()
+    }
+
+    fn item_available_space(&self) -> gpui::Size<AvailableSpace> {
+        size(
+            AvailableSpace::MinContent,
+            AvailableSpace::Definite(self.line_height),
+        )
+    }
+
+    fn is_folded_row(&self, display_row: DisplayRow) -> bool {
+        self.snapshot.is_line_folded(MultiBufferRow(
+            DisplayPoint::new(display_row, 0)
+                .to_point(self.snapshot)
+                .row,
+        ))
     }
 
     fn prepaint_item_at(
@@ -7237,10 +7293,7 @@ impl Gutter<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let available_space = size(
-            AvailableSpace::MinContent,
-            AvailableSpace::Definite(self.line_height),
-        );
+        let available_space = self.item_available_space();
         let item_size = item.layout_as_root(available_space, window, cx);
 
         let mut y = Pixels::from(
@@ -9346,12 +9399,57 @@ impl Element for EditorElement {
                         hitbox: &gutter_hitbox,
                         snapshot: &snapshot,
                         row_infos: &row_infos,
+                        icon_size: code_vision::gutter_icon_size(
+                            style.text.font_size.to_pixels(window.rem_size()),
+                        ),
                     };
+
+                    let implementation_markers = if self.split_side == Some(SplitSide::Left) {
+                        Vec::new()
+                    } else {
+                        self.editor
+                            .read(cx)
+                            .implementation_markers(gutter.range.clone(), &snapshot)
+                    };
+                    let gutter_settings = EditorSettings::get_global(cx).gutter;
+                    let shows_breakpoints = snapshot
+                        .show_breakpoints
+                        .unwrap_or(gutter_settings.breakpoints);
+                    let shows_bookmarks =
+                        snapshot.show_bookmarks.unwrap_or(gutter_settings.bookmarks);
+                    let hover_button_row = self
+                        .editor
+                        .read(cx)
+                        .gutter_hover_button
+                        .0
+                        .filter(|phantom| phantom.is_active)
+                        .map(|phantom| phantom.display_row)
+                        .filter(|_| shows_bookmarks || shows_breakpoints);
+                    // A line with implementation icons has no room for the button beside them.
+                    let hover_button_covers_number = Self::shows_line_numbers(&snapshot, cx)
+                        && hover_button_row.is_some_and(|hover_row| {
+                            implementation_markers
+                                .iter()
+                                .any(|(row, _)| *row == hover_row)
+                        });
+                    let mut covered_rows = HashSet::default();
+                    if shows_breakpoints && self.split_side != Some(SplitSide::Left) {
+                        covered_rows.extend(
+                            breakpoint_rows
+                                .keys()
+                                .copied()
+                                .filter(|row| !gutter.is_folded_row(*row)),
+                        );
+                    }
+                    if hover_button_covers_number {
+                        covered_rows.extend(hover_button_row);
+                    }
 
                     let line_numbers = self.layout_line_numbers(
                         &gutter,
                         &active_rows,
                         current_selection_head,
+                        &covered_rows,
                         window,
                         cx,
                     );
@@ -9971,7 +10069,7 @@ impl Element for EditorElement {
                         content_origin,
                         right_margin,
                         scroll_pixel_position,
-                        gutter_dimensions.width - gutter_dimensions.left_padding,
+                        gutter_dimensions.line_number_right_padding(),
                         window,
                         cx,
                     );
@@ -9988,72 +10086,64 @@ impl Element for EditorElement {
                         Vec::new()
                     };
 
-                    let show_bookmarks =
-                        snapshot.show_bookmarks.unwrap_or(gutter_settings.bookmarks);
+                    let shows_line_numbers = Self::shows_line_numbers(&snapshot, cx);
 
                     let bookmark_rows = self.editor.update(cx, |editor, cx| {
                         let mut rows = editor.active_bookmarks(start_row..end_row, &snapshot, cx);
                         rows.retain(|k| !run_indicator_rows.contains(k));
-                        rows.retain(|k| !breakpoint_rows.contains_key(k));
+                        if !shows_line_numbers {
+                            rows.retain(|k| !breakpoint_rows.contains_key(k));
+                        }
                         rows
                     });
 
-                    let bookmarks = if show_bookmarks {
+                    let bookmarks = if shows_bookmarks {
                         self.layout_bookmarks(&gutter, &bookmark_rows, window, cx)
                     } else {
                         Vec::new()
                     };
 
-                    let show_breakpoints = snapshot
-                        .show_breakpoints
-                        .unwrap_or(gutter_settings.breakpoints);
+                    // Without line numbers a breakpoint shares the place of the run icon.
+                    if !shows_line_numbers {
+                        breakpoint_rows.retain(|k, _| !run_indicator_rows.contains(k));
+                    }
 
-                    breakpoint_rows.retain(|k, _| !run_indicator_rows.contains(k));
-
-                    let implementation_markers =
-                        self.layout_implementation_markers(&gutter, window, cx);
-                    let mut breakpoints = if show_breakpoints {
+                    let mut occupied_rows = HashSet::default();
+                    if gutter_settings.runnables {
+                        occupied_rows.extend(run_indicator_rows.iter().copied());
+                    }
+                    if shows_bookmarks {
+                        occupied_rows.extend(bookmark_rows.iter().copied());
+                    }
+                    let implementation_markers = self.layout_implementation_markers(
+                        &gutter,
+                        implementation_markers,
+                        &occupied_rows,
+                        window,
+                        cx,
+                    );
+                    let mut breakpoints = if shows_breakpoints {
                         self.layout_breakpoints(&gutter, &breakpoint_rows, window, cx)
                     } else {
                         Vec::new()
                     };
 
-                    let gutter_hover_button = self
-                        .editor
-                        .read(cx)
-                        .gutter_hover_button
-                        .0
-                        .filter(|phantom| phantom.is_active)
-                        .map(|phantom| phantom.display_row);
-
-                    if let Some(row) = gutter_hover_button
+                    if let Some(row) = hover_button_row
                         && !breakpoint_rows.contains_key(&row)
                         && !run_indicator_rows.contains(&row)
                         && !bookmark_rows.contains(&row)
-                        && (show_bookmarks || show_breakpoints)
                     {
                         let position = snapshot
                             .display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
-                        breakpoints.extend(
-                            self.layout_gutter_hover_button(&gutter, position, row, window, cx),
-                        );
+                        breakpoints.extend(self.layout_gutter_hover_button(
+                            &gutter,
+                            position,
+                            row,
+                            hover_button_covers_number,
+                            window,
+                            cx,
+                        ));
                     }
-
-                    let git_gutter_width = Self::gutter_strip_width(line_height, cx)
-                        + gutter_dimensions
-                            .git_blame_entries_width
-                            .unwrap_or_default();
-                    let available_width = gutter_dimensions.left_padding - git_gutter_width;
-
-                    let max_line_number_length = self
-                        .editor
-                        .read(cx)
-                        .buffer()
-                        .read(cx)
-                        .snapshot(cx)
-                        .widest_line_number()
-                        .ilog10()
-                        + 1;
 
                     let diff_review_button = self
                         .should_render_diff_review_button(
@@ -10062,24 +10152,10 @@ impl Element for EditorElement {
                             &snapshot,
                             cx,
                         )
-                        .map(|(display_row, buffer_row)| {
-                            let is_wide = max_line_number_length
-                                >= EditorSettings::get_global(cx).gutter.min_line_number_digits
-                                    as u32
-                                && buffer_row.is_some_and(|row| {
-                                    (row + 1).ilog10() + 1 == max_line_number_length
-                                })
-                                || gutter_dimensions.right_padding == px(0.);
-
-                            let button_width = if is_wide {
-                                available_width - px(6.)
-                            } else {
-                                available_width + em_width - px(6.)
-                            };
-
+                        .map(|(display_row, _)| {
                             let button = self.editor.update(cx, |editor, cx| {
                                 editor
-                                    .render_diff_review_button(display_row, button_width, cx)
+                                    .render_diff_review_button(display_row, gutter.icon_size, cx)
                                     .into_any_element()
                             });
                             gutter.prepaint_button(button, display_row, window, cx)
@@ -12181,7 +12257,29 @@ mod tests {
             hitbox: &HITBOX,
             snapshot: snapshot,
             row_infos: &ROW_INFOS,
+            icon_size: px(14.),
         }
+    }
+
+    #[gpui::test]
+    async fn test_gutter_keeps_an_icon_column_in_a_file_without_icons(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = crate::test::editor_test_context::EditorTestContext::new(cx).await;
+        cx.set_state("ˇfirst\nsecond\n");
+        let (dimensions, font_size) = cx.update_editor(|editor, window, cx| {
+            let style = editor.style(cx).clone();
+            (
+                editor.gutter_dimensions,
+                style.text.font_size.to_pixels(window.rem_size()),
+            )
+        });
+        assert_eq!(dimensions.left_padding, px(6.));
+        assert_eq!(
+            dimensions.icon_area_width,
+            code_vision::icon_area_width(1, font_size)
+        );
+        assert_eq!(dimensions.right_padding, px(20.));
+        assert_eq!(dimensions.change_lane_start(), dimensions.width - px(20.));
     }
 
     // Regression test for https://github.com/zed-industries/zed/issues/48141.
@@ -13351,6 +13449,7 @@ mod tests {
                     &test_gutter(line_height, &snapshot),
                     &BTreeMap::default(),
                     Some(DisplayRow(0)),
+                    &HashSet::default(),
                     window,
                     cx,
                 )
@@ -13430,6 +13529,7 @@ mod tests {
                     &gutter,
                     &BTreeMap::default(),
                     Some(DisplayRow(0)),
+                    &HashSet::default(),
                     window,
                     cx,
                 )
@@ -13491,6 +13591,7 @@ mod tests {
                     &test_gutter(line_height, &snapshot),
                     &BTreeMap::default(),
                     Some(DisplayRow(3)),
+                    &HashSet::default(),
                     window,
                     cx,
                 )
@@ -13548,6 +13649,7 @@ mod tests {
                     &test_gutter(line_height, &snapshot),
                     &BTreeMap::default(),
                     Some(DisplayRow(0)),
+                    &HashSet::default(),
                     window,
                     cx,
                 )
@@ -13591,6 +13693,7 @@ mod tests {
                     },
                     &BTreeMap::from_iter([(DisplayRow(0), LineHighlightSpec::default())]),
                     Some(DisplayRow(0)),
+                    &HashSet::default(),
                     window,
                     cx,
                 )

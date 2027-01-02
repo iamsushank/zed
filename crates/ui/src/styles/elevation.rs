@@ -18,7 +18,7 @@ pub(crate) fn popup_border_color(cx: &App) -> Hsla {
 }
 
 /// The selection of a list or tree that does not hold the keyboard focus.
-pub(crate) fn inactive_selection_color(cx: &App) -> Hsla {
+pub fn inactive_selection_color(cx: &App) -> Hsla {
     match cx.theme().appearance() {
         Appearance::Light => cx.theme().colors().border_variant,
         Appearance::Dark => popup_border_color(cx),

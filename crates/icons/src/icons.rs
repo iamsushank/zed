@@ -310,6 +310,7 @@ pub enum IconName {
     ToolWindowCoverage,
     ToolWindowDatabase,
     ToolWindowDebug,
+    ToolWindowHide,
     ToolWindowNotifications,
     ToolWindowProblems,
     ToolWindowProfiler,

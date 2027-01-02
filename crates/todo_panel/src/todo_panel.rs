@@ -25,13 +25,15 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use text::ToPoint as _;
 use ui::{
-    Icon, IconButton, IconName, IconSize, Label, LabelCommon, LabelSize, ListItem, ListItemSpacing,
-    Tooltip, prelude::*,
+    Icon, IconName, IconSize, Label, LabelCommon, LabelSize, ListItem, ListItemSpacing, prelude::*,
 };
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{
+        DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_rail,
+        tool_window_rail_button, tool_window_rail_separator,
+    },
 };
 
 actions!(
@@ -926,51 +928,40 @@ impl TodoPanel {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let group_by_directory = self.group_by_directory;
-        v_flex()
-            .id("todo-panel-toolbar")
-            .flex_none()
-            .h_full()
-            .px_1()
-            .py_1()
-            .gap_1()
-            .border_r_1()
-            .border_color(cx.theme().colors().border)
+        tool_window_rail("todo-panel-toolbar", cx)
             .child(
-                IconButton::new("todo-refresh", IconName::RotateCw)
-                    .icon_size(IconSize::Small)
-                    .aria_label("Refresh TODOs")
-                    .tooltip(Tooltip::text("Refresh"))
+                tool_window_rail_button("todo-refresh", IconName::RotateCw, "Refresh TODOs")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh(cx);
                     })),
             )
             .child(
-                IconButton::new("todo-expand-all", IconName::ExpandVertical)
-                    .icon_size(IconSize::Small)
-                    .aria_label("Expand All")
-                    .tooltip(Tooltip::text("Expand All"))
+                tool_window_rail_button("todo-expand-all", IconName::ExpandVertical, "Expand All")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expand_all(cx);
                     })),
             )
             .child(
-                IconButton::new("todo-collapse-all", IconName::ListCollapse)
-                    .icon_size(IconSize::Small)
-                    .aria_label("Collapse All")
-                    .tooltip(Tooltip::text("Collapse All"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.collapse_all(cx);
-                    })),
+                tool_window_rail_button(
+                    "todo-collapse-all",
+                    IconName::ListCollapse,
+                    "Collapse All",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.collapse_all(cx);
+                })),
             )
+            .child(tool_window_rail_separator(cx))
             .child(
-                IconButton::new("todo-group-by-directory", IconName::ListTree)
-                    .icon_size(IconSize::Small)
-                    .toggle_state(group_by_directory)
-                    .aria_label("Group by Directory")
-                    .tooltip(Tooltip::text("Group by Directory"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_group_by_directory(cx);
-                    })),
+                tool_window_rail_button(
+                    "todo-group-by-directory",
+                    IconName::ListTree,
+                    "Group by Directory",
+                )
+                .toggle_state(group_by_directory)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_group_by_directory(cx);
+                })),
             )
     }
 
@@ -1332,13 +1323,7 @@ impl Render for TodoPanel {
                             .track_scroll(&self.scroll_handle)
                             .when(tree_rows.is_empty(), |this| {
                                 this.when_some(empty_message, |this, message| {
-                                    this.child(
-                                        div().px_3().py_2().child(
-                                            Label::new(message)
-                                                .color(Color::Muted)
-                                                .size(LabelSize::Small),
-                                        ),
-                                    )
+                                    this.child(tool_window_empty_state(message))
                                 })
                             })
                             .children(tree_rows),
