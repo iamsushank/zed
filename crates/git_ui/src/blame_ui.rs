@@ -378,7 +378,7 @@ impl BlameRenderer for GitBlameRenderer {
                 .id("inline-blame")
                 .w_full()
                 .font(style.font())
-                .text_color(cx.theme().status().hint)
+                .text_color(cx.theme().colors().text_placeholder)
                 .line_height(style.line_height)
                 .child(text)
                 .into_any(),
