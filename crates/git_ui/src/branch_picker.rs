@@ -2238,6 +2238,7 @@ impl BranchListDelegate {
         }
 
         let workspace = self.workspace.clone();
+        let operations = self.operations();
 
         cx.spawn_in(window, async move |picker, cx| {
             if branch.is_head {
@@ -2302,6 +2303,12 @@ impl BranchListDelegate {
                 }
 
                 return Ok(());
+            }
+
+            if let Some(operations) = operations {
+                cx.update(|_, cx| {
+                    operations.offer_to_restore_branch(&branch, attempted_force, cx)
+                })?;
             }
 
             picker.update_in(cx, |picker, _, cx| {

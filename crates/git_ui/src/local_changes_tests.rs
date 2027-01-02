@@ -4,7 +4,8 @@ use crate::branch_operations::BranchOperations;
 use crate::shelf_tests::{Fixture, git, open, open_prepared, wait_until};
 use crate::smart_checkout::LocalChangesDialog;
 use crate::stash_dialog::{StashDialog, UnstashDialog, branch_name_error};
-use git::local_changes::SwitchMode;
+use git::local_changes::{LocalChangesRequest, SwitchMode};
+use git::repository::Remote;
 use gpui::{TestAppContext, VisualTestContext};
 
 async fn show_stash_dialog(
@@ -295,4 +296,106 @@ async fn an_untracked_file_in_the_way_is_named(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(current_branch(&fixture), "main");
     assert_eq!(fixture.read("b"), "mine\n");
+}
+
+#[gpui::test]
+async fn a_deleted_branch_can_be_restored(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            change_in_the_way(root);
+            git(root, &["branch", "--set-upstream-to=main", "other"]);
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let tip = git(&fixture.root, &["rev-parse", "other"]);
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    wait_until("the branches", cx, |cx| {
+        repository.read_with(cx, |repository, _| repository.branch_list.len() == 2)
+    })
+    .await;
+    let branch = repository.read_with(cx, |repository, _| {
+        repository
+            .branch_list
+            .iter()
+            .find(|branch| branch.name() == "other")
+            .cloned()
+            .unwrap()
+    });
+    git(&fixture.root, &["branch", "-q", "-D", "other"]);
+
+    let request = LocalChangesRequest::RestoreBranch {
+        name: "other".into(),
+        tip: branch.most_recent_commit.unwrap().sha.to_string(),
+        upstream: branch
+            .upstream
+            .map(|upstream| upstream.ref_name.to_string()),
+    };
+    let restore = |cx: &mut VisualTestContext| {
+        repository.update(cx, |repository, _| {
+            repository.local_changes(request.clone())
+        })
+    };
+    restore(cx).await.unwrap().unwrap();
+    assert_eq!(git(&fixture.root, &["rev-parse", "other"]), tip);
+    assert_eq!(
+        git(
+            &fixture.root,
+            &["rev-parse", "--abbrev-ref", "other@{upstream}"]
+        ),
+        "main\n"
+    );
+    // A branch of that name exists again, and stays as it is.
+    assert!(restore(cx).await.unwrap().is_err());
+}
+
+#[gpui::test]
+async fn a_tag_is_deleted_on_the_remote_unless_it_moved_there(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(
+        |root| {
+            change_in_the_way(root);
+            let remote = root.with_file_name("remote.git");
+            git(root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+            git(root, &["remote", "add", "origin", remote.to_str().unwrap()]);
+            git(root, &["tag", "same"]);
+            git(root, &["tag", "moved"]);
+            git(root, &["push", "-q", "origin", "same", "moved"]);
+            git(
+                root,
+                &["push", "-q", "--force", "origin", "other:refs/tags/moved"],
+            );
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    let remote = fixture.root.with_file_name("remote.git");
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    let operations = BranchOperations {
+        workspace: fixture.workspace.downgrade(),
+        repository,
+    };
+    let delete = |tag: &str, cx: &mut VisualTestContext| {
+        let target = git(&fixture.root, &["rev-parse", tag]).trim().to_string();
+        let remotes = vec![Remote {
+            name: "origin".into(),
+        }];
+        cx.update(|window, cx| {
+            operations.delete_tag_on_remotes(tag.to_string(), target, remotes, window, cx)
+        });
+    };
+    delete("same", cx);
+    fixture.wait_for_message("Deleted tag same", cx).await;
+    assert_eq!(git(&remote, &["tag", "--list"]), "moved\n");
+
+    delete("moved", cx);
+    fixture.wait_for_message("push --delete moved", cx).await;
+    assert_eq!(git(&remote, &["tag", "--list"]), "moved\n");
 }
