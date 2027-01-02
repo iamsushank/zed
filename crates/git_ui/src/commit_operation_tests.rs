@@ -482,11 +482,16 @@ async fn commits_are_pushed_up_to_the_chosen_one(cx: &mut TestAppContext) {
     let cx = &mut cx;
     let commit = log.id("main~1");
     log.choose(commit, "Push All up to Here…", cx);
-    log.answer("“two” to origin/main?", "Cancel", cx).await;
+    let dialog = crate::push_tests::push_dialog(&log.fixture, cx).await;
+    dialog.read_with(cx, |dialog, cx| {
+        assert_eq!(dialog.summary(cx).1, [(true, vec!["two".to_string()])]);
+    });
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
     assert_ne!(log.id("origin/main"), commit);
     log.choose(commit, "Push All up to Here…", cx);
-    log.answer("“two” to origin/main?", "Push", cx).await;
-    log.fixture.wait_for_message("Pushed", cx).await;
+    crate::push_tests::confirm_push(&log.fixture, cx).await;
+    log.fixture.wait_for_message("Pushed 1 commit", cx).await;
     assert_eq!(log.id("origin/main"), commit);
     log.settle(cx).await;
     log.choose(commit, "Push All up to Here…", cx);

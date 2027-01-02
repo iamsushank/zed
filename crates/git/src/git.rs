@@ -5,6 +5,7 @@ mod hosting_provider;
 pub mod integrate;
 pub mod local_changes;
 pub mod operation;
+pub mod push;
 pub mod rebase;
 mod remote;
 pub mod repository;

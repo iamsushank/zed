@@ -560,8 +560,9 @@ async fn checkout_and_update_then_push_another_branch(cx: &mut TestAppContext) {
     let popup = Popup::open(&fixture, cx).await;
     popup.open_branch("new", cx);
     popup.choose("Push…", cx);
+    crate::push_tests::confirm_push(&fixture, cx).await;
     fixture
-        .wait_for_message("Pushed new to origin/new", cx)
+        .wait_for_message("Pushed to new branch origin/new", cx)
         .await;
     assert_eq!(
         commit_of(remote, "refs/heads/new"),
