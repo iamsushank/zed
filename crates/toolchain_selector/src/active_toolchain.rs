@@ -239,7 +239,7 @@ impl Render for ActiveToolchain {
 
         div().child(
             Button::new("change-toolchain", active_toolchain.name.clone())
-                .color(Color::Muted)
+                .color(Color::Placeholder)
                 .tab_index(0isize)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(workspace) = this.workspace.upgrade() {

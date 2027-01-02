@@ -157,7 +157,7 @@ impl Render for StatusBar {
             .px(spec_rems(10.))
             .pb(px(3.))
             .text_size(spec_rems(13.))
-            .text_color(cx.theme().colors().text_muted)
+            .text_color(cx.theme().colors().text_placeholder)
             // With islands the window frame, and the glow on it, show through.
             .when(
                 !crate::WorkspaceSettings::get_global(cx).islands_layout,
@@ -199,7 +199,7 @@ impl Render for StatusBar {
 
 impl StatusBar {
     fn render_left_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex().gap_1().min_w_0().overflow_x_hidden().children(
+        h_flex().min_w_0().overflow_x_hidden().children(
             self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
             }),
@@ -213,7 +213,6 @@ impl StatusBar {
     ) -> impl IntoElement {
         h_flex()
             .flex_shrink_0()
-            .gap_1()
             .overflow_x_hidden()
             .children(
                 self.right_items

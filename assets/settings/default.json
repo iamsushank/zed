@@ -851,7 +851,7 @@
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
     // Whether to show the project search button in the status bar.
-    "button": true,
+    "button": false,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.
@@ -1783,7 +1783,7 @@
   // Diagnostics configuration.
   "diagnostics": {
     // Whether to show the project diagnostics button in the status bar.
-    "button": true,
+    "button": false,
     // Whether to show warnings or not by default.
     //
     // Default: true

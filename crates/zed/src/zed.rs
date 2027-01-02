@@ -625,6 +625,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let active_toolchain_language =
             cx.new(|cx| toolchain_selector::ActiveToolchain::new(workspace, window, cx));
         let vim_mode_indicator = cx.new(|cx| vim::ModeIndicator::new(window, cx));
+        let vim_status = cx.new(|cx| buffer_status_items::VimStatus::new(vim_mode_indicator, cx));
         let pending_keystrokes_indicator =
             cx.new(|cx| which_key::PendingKeystrokesIndicator::new(window, cx));
         let image_info = cx.new(|_cx| ImageInfo::new(workspace));
@@ -653,20 +654,21 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(git_blame_status, window, cx);
             status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            // The first item added is the rightmost one.
             status_bar.add_right_item(search_button, window, cx);
-            status_bar.add_right_item(lsp_button, window, cx);
             status_bar.add_right_item(diagnostic_summary, window, cx);
-            status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(read_only_indicator, window, cx);
-            status_bar.add_right_item(active_toolchain_language, window, cx);
-            status_bar.add_right_item(active_buffer_language, window, cx);
             status_bar.add_right_item(indentation_indicator, window, cx);
+            status_bar.add_right_item(vim_status, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(line_ending_indicator, window, cx);
+            status_bar.add_right_item(lsp_button, window, cx);
             status_bar.add_right_item(cursor_position, window, cx);
+            status_bar.add_right_item(edit_prediction_ui, window, cx);
+            status_bar.add_right_item(active_toolchain_language, window, cx);
+            status_bar.add_right_item(active_buffer_language, window, cx);
             status_bar.add_right_item(image_info, window, cx);
-            // Keep these last so they stay leftmost and can change without moving the other items.
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
+            // Keep this last so it stays leftmost and can change without moving the other items.
             status_bar.add_right_item(pending_keystrokes_indicator, window, cx);
         });
 
