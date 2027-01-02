@@ -547,6 +547,8 @@ mod bundled_theme_tests {
                 .collect::<Vec<_>>()
         };
         for theme in &themes {
+            // The colours of nested brackets.
+            assert_eq!(theme["style"]["accents"].as_array().map(Vec::len), Some(3));
             assert_eq!(keys(&theme["style"]), keys(&themes[0]["style"]));
             assert_eq!(
                 keys(&theme["style"]["syntax"]),

@@ -6,6 +6,7 @@
       "name": "Solarized Light",
       "appearance": "light",
       "style": {
+        "accents": ["#b58900ff", "#d33682ff", "#268bd2ff"],
         "drop_target.border": "#268bd2ff",
         "pane_group.border": "#eee8d5ff",
         "panel.indent_guide": "#eee8d5ff",
@@ -558,6 +559,7 @@
       "name": "Solarized Dark",
       "appearance": "dark",
       "style": {
+        "accents": ["#b58900ff", "#d33682ff", "#268bd2ff"],
         "drop_target.border": "#268bd2ff",
         "pane_group.border": "#073642ff",
         "panel.indent_guide": "#073642ff",

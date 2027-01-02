@@ -14,10 +14,6 @@ const HEAD_NODE_INNER_RADIUS: Pixels = px(2.5);
 const HEAD_NODE_BORDER: Pixels = px(1.5);
 const VIEW_OPTIONS_KEY: &str = "git_log_view_options";
 
-/// Every branch gets its own colour; they are computed, so they do not run out like the
-/// accents of a theme.
-pub(super) const LANE_COLOR_COUNT: usize = 255;
-
 // Sizes of the reference design, which is drawn with 13px text, scaled with the UI font.
 const ROW_HEIGHT: Rems = spec_rems(26.);
 const SUBJECT_MIN_WIDTH: Rems = rems(5.);
@@ -391,7 +387,7 @@ fn ref_labels(
 struct GraphPiece {
     from: (f32, f32),
     to: (f32, f32),
-    color_idx: usize,
+    color: Hsla,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -406,13 +402,9 @@ impl RowGraph {
         self.lanes = self.lanes.max(lane.ceil() as usize + 1);
     }
 
-    fn push(&mut self, from: (f32, f32), to: (f32, f32), color_idx: usize) {
+    fn push(&mut self, from: (f32, f32), to: (f32, f32), color: Hsla) {
         self.reserve_lane(from.0.max(to.0));
-        self.pieces.push(GraphPiece {
-            from,
-            to,
-            color_idx,
-        });
+        self.pieces.push(GraphPiece { from, to, color });
     }
 }
 
@@ -422,31 +414,31 @@ struct RowGraphs {
 }
 
 impl RowGraphs {
-    fn push(&mut self, row: usize, from: (f32, f32), to: (f32, f32), color_idx: usize) {
+    fn push(&mut self, row: usize, from: (f32, f32), to: (f32, f32), color: Hsla) {
         if let Some(row) = row
             .checked_sub(self.range.start)
             .and_then(|index| self.rows.get_mut(index))
         {
-            row.push(from, to, color_idx);
+            row.push(from, to, color);
         }
     }
 
-    fn push_straight(&mut self, lane: f32, from_row: usize, to_row: usize, color_idx: usize) {
+    fn push_straight(&mut self, lane: f32, from_row: usize, to_row: usize, color: Hsla) {
         for row in from_row.max(self.range.start)..(to_row + 1).min(self.range.end) {
             let top = if row == from_row { 0.5 } else { 0. };
             let bottom = if row == to_row { 0.5 } else { 1. };
             if top < bottom {
-                self.push(row, (lane, top), (lane, bottom), color_idx);
+                self.push(row, (lane, top), (lane, bottom), color);
             }
         }
     }
 
-    fn push_diagonal(&mut self, from_lane: f32, to_lane: f32, to_row: usize, color_idx: usize) {
+    fn push_diagonal(&mut self, from_lane: f32, to_lane: f32, to_row: usize, color: Hsla) {
         let middle = (from_lane + to_lane) / 2.;
         if let Some(from_row) = to_row.checked_sub(1) {
-            self.push(from_row, (from_lane, 0.5), (middle, 1.), color_idx);
+            self.push(from_row, (from_lane, 0.5), (middle, 1.), color);
         }
-        self.push(to_row, (middle, 0.), (to_lane, 0.5), color_idx);
+        self.push(to_row, (middle, 0.), (to_lane, 0.5), color);
     }
 }
 
@@ -471,13 +463,13 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
         {
             continue;
         }
-        let color_idx = line.color_idx;
+        let color = line.color.get();
         let mut lane = line.child_column as f32;
         let mut row = line.full_interval.start;
         for segment in &line.segments {
             match segment {
                 CommitLineSegment::Straight { to_row } => {
-                    graphs.push_straight(lane, row, *to_row, color_idx);
+                    graphs.push_straight(lane, row, *to_row, color);
                     row = *to_row;
                 }
                 CommitLineSegment::Curve {
@@ -485,10 +477,10 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
                 } => {
                     let to_lane = *to_column as f32;
                     if *on_row > row {
-                        graphs.push_straight(lane, row, on_row - 1, color_idx);
-                        graphs.push_diagonal(lane, to_lane, *on_row, color_idx);
+                        graphs.push_straight(lane, row, on_row - 1, color);
+                        graphs.push_diagonal(lane, to_lane, *on_row, color);
                     } else {
-                        graphs.push(row, (lane, 0.5), (to_lane, 0.5), color_idx);
+                        graphs.push(row, (lane, 0.5), (to_lane, 0.5), color);
                     }
                     lane = to_lane;
                     row = *on_row;
@@ -499,26 +491,6 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
     graphs.rows
 }
 
-/// The colour that JetBrains IDEs give to a branch of the graph: the number picks a hue, and
-/// the saturation and brightness are always the same.
-fn lane_color(color_idx: usize) -> Hsla {
-    let channel = |factor: usize, offset: usize| ((color_idx * factor + offset) % 100 + 70) as f32;
-    let (red, green, blue) = (channel(200, 30), channel(130, 50), channel(90, 100));
-    let max = red.max(green).max(blue);
-    let delta = max - red.min(green).min(blue);
-    let hue = if delta == 0. {
-        0.
-    } else if max == red {
-        ((green - blue) / delta / 6.).rem_euclid(1.)
-    } else if max == green {
-        (2. + (blue - red) / delta) / 6.
-    } else {
-        (4. + (red - green) / delta) / 6.
-    };
-    // Saturation and brightness of 60% each, as lightness.
-    gpui::hsla(hue, 3. / 7., 0.42, 1.)
-}
-
 fn paint_circle(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
     let bounds = Bounds::centered_at(center, size(radius * 2., radius * 2.));
     window.paint_quad(fill(bounds, color).corner_radii(radius));
@@ -527,7 +499,7 @@ fn paint_circle(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut
 fn render_row_graph(
     graph: RowGraph,
     lane: usize,
-    color_idx: usize,
+    color: Hsla,
     is_head: bool,
     background: Hsla,
 ) -> impl IntoElement {
@@ -538,7 +510,7 @@ fn render_row_graph(
         };
         for piece in &graph.pieces {
             let (from, to) = (position(piece.from), position(piece.to));
-            let color = lane_color(piece.color_idx);
+            let color = piece.color;
             if from.x == to.x {
                 let line = Bounds::from_corners(
                     from - point(LINE_WIDTH / 2., px(0.)),
@@ -556,7 +528,6 @@ fn render_row_graph(
         }
 
         let center = position((lane as f32, 0.5));
-        let color = lane_color(color_idx);
         if is_head {
             window.paint_quad(quad(
                 Bounds::centered_at(center, size(HEAD_RING_SIZE, HEAD_RING_SIZE)),
@@ -867,7 +838,7 @@ impl GitGraph {
                         .map_or(cx.theme().colors().editor_background, |color| {
                             cx.theme().colors().editor_background.blend(color)
                         });
-                    render_row_graph(graph, commit.lane, commit.color_idx, is_head, background)
+                    render_row_graph(graph, commit.lane, commit.color.get(), is_head, background)
                 });
                 let column = |column: LogColumn, text: SharedString, weight: Option<FontWeight>| {
                     let width = layout.columns.get(column.index()).copied();
@@ -1656,32 +1627,6 @@ mod tests {
         assert_eq!(shown(time), format!("Today {}", clock(time)));
     }
 
-    #[test]
-    fn lanes_have_the_colours_of_the_reference() {
-        // Calculated with `laneColor` of OpenIDEA.
-        let expected_colors = [
-            (0, [116., 153., 61.]),
-            (1, [61., 138., 153.]),
-            (2, [87., 61., 153.]),
-            (3, [61., 84., 153.]),
-            (4, [61., 153., 130.]),
-            (5, [116., 61., 153.]),
-            (6, [61., 61., 153.]),
-            (7, [61., 153., 61.]),
-            (8, [74., 153., 61.]),
-        ];
-        for (color_idx, expected) in expected_colors {
-            let color = gpui::Rgba::from(lane_color(color_idx));
-            let channels = [color.r, color.g, color.b].map(|channel| (channel * 255.).round());
-            for (channel, expected) in channels.into_iter().zip(expected) {
-                assert!(
-                    (channel - expected).abs() <= 1.,
-                    "{color_idx}: {channels:?}"
-                );
-            }
-        }
-    }
-
     fn commits(edges: &[(u32, &[u32], &str)]) -> Vec<Arc<InitialGraphCommitData>> {
         let oid = |number: u32| Oid::from_bytes(&[number.to_be_bytes(); 5].concat()).unwrap();
         edges
@@ -1702,7 +1647,7 @@ mod tests {
 
     #[test]
     fn edges_are_split_into_rows() {
-        let mut data = GraphData::new(LANE_COLOR_COUNT).tracking_head_branch();
+        let mut data = GraphData::new().tracking_head_branch();
         data.add_commits(&commits(&[
             (5, &[3], "feature"),
             (4, &[2, 3], "HEAD -> main"),
@@ -1919,8 +1864,8 @@ mod tests {
             println!("adding {COUNT} commits: {:?}", started.elapsed());
             data
         };
-        load(GraphData::new(8));
-        let data = load(GraphData::new(LANE_COLOR_COUNT).tracking_head_branch());
+        load(GraphData::new());
+        let data = load(GraphData::new().tracking_head_branch());
         for start in [0, COUNT as usize / 2, COUNT as usize - 40] {
             let started = Instant::now();
             for _ in 0..100 {

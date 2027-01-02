@@ -1,3 +1,4 @@
+mod branch_colors;
 mod filter_bar;
 mod log_layout;
 mod several;
@@ -36,7 +37,7 @@ use gpui::{
     container_query, deferred, point, prelude::*, px, uniform_list,
 };
 use language::line_diff;
-use log_layout::{GitIdentity, LANE_COLOR_COUNT, LogViewOptions};
+use log_layout::{GitIdentity, LogViewOptions};
 use markdown::{Markdown, MarkdownElement};
 use menu::{Cancel, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use picker::{Picker, PickerDelegate};
@@ -63,7 +64,6 @@ use zed_actions::{
     search::{SelectNextMatch, SelectPreviousMatch, ToggleCaseSensitive},
 };
 
-use theme::AccentColors;
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
     Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, DiffStat, Disclosure, Divider,
@@ -750,20 +750,12 @@ fn format_timestamp(timestamp: i64, date_style: GitDateStyle, cx: &App) -> Strin
         })
 }
 
-fn accent_colors_count(accents: &AccentColors) -> usize {
-    accents.0.len()
-}
-
-#[derive(Copy, Clone, Debug)]
-struct BranchColor(u8);
-
 #[derive(Debug)]
 enum LaneState {
     Empty,
     Active {
         child: Oid,
         parent: Oid,
-        color: Option<BranchColor>,
         starting_row: usize,
         starting_col: usize,
         destination_column: Option<usize>,
@@ -777,7 +769,6 @@ impl LaneState {
         ending_row: usize,
         lane_column: usize,
         parent_column: usize,
-        parent_color: BranchColor,
     ) -> Option<CommitLine> {
         let state = std::mem::replace(self, LaneState::Empty);
 
@@ -787,14 +778,12 @@ impl LaneState {
                 parent,
                 #[cfg_attr(not(test), allow(unused_variables))]
                 child,
-                color,
                 starting_row,
                 starting_col,
                 destination_column,
                 mut segments,
             } => {
                 let final_destination = destination_column.unwrap_or(parent_column);
-                let final_color = color.unwrap_or(parent_color);
 
                 Some(CommitLine {
                     #[cfg(test)]
@@ -803,7 +792,7 @@ impl LaneState {
                     parent,
                     child_column: starting_col,
                     full_interval: starting_row..ending_row,
-                    color_idx: final_color.0 as usize,
+                    color: Cell::default(),
                     segments: {
                         match segments.last_mut() {
                             Some(CommitLineSegment::Straight { to_row })
@@ -922,7 +911,7 @@ impl LaneState {
 struct CommitEntry {
     data: Arc<InitialGraphCommitData>,
     lane: usize,
-    color_idx: usize,
+    color: Cell<Hsla>,
     /// Whether `HEAD` contains the commit; only known if the graph tracks it.
     on_head_branch: bool,
 }
@@ -967,7 +956,7 @@ struct CommitLine {
     parent: Oid,
     child_column: usize,
     full_interval: Range<usize>,
-    color_idx: usize,
+    color: Cell<Hsla>,
     segments: SmallVec<[CommitLineSegment; 1]>,
 }
 
@@ -1011,11 +1000,14 @@ struct CommitLineKey {
 
 struct GraphData {
     lane_states: SmallVec<[LaneState; 8]>,
-    lane_colors: HashMap<ActiveLaneIdx, BranchColor>,
     parent_to_lanes: HashMap<Oid, SmallVec<[usize; 1]>>,
-    next_color: BranchColor,
-    accent_colors_count: usize,
     commits: Vec<Rc<CommitEntry>>,
+    /// The rows of the parents of each commit, which the colours are computed from.
+    parent_rows: Vec<SmallVec<[usize; 2]>>,
+    /// Where `parent_rows` waits for a commit: the row of the child and the parent's place.
+    waiting_for_parent: HashMap<Oid, SmallVec<[(usize, usize); 1]>>,
+    /// Names of the remotes, which tell remote branches from local ones.
+    remotes: HashSet<String>,
     max_commit_count: AllCommitCount,
     max_lanes: usize,
     lines: Vec<Rc<CommitLine>>,
@@ -1028,13 +1020,13 @@ struct GraphData {
 }
 
 impl GraphData {
-    fn new(accent_colors_count: usize) -> Self {
+    fn new() -> Self {
         GraphData {
             lane_states: SmallVec::default(),
-            lane_colors: HashMap::default(),
             parent_to_lanes: HashMap::default(),
-            next_color: BranchColor(0),
-            accent_colors_count,
+            parent_rows: Vec::default(),
+            waiting_for_parent: HashMap::default(),
+            remotes: HashSet::default(),
             commits: Vec::default(),
             max_commit_count: AllCommitCount::NotLoaded,
             max_lanes: 0,
@@ -1053,14 +1045,14 @@ impl GraphData {
 
     fn clear(&mut self) {
         self.lane_states.clear();
-        self.lane_colors.clear();
+        self.parent_rows.clear();
+        self.waiting_for_parent.clear();
         self.parent_to_lanes.clear();
         self.commits.clear();
         self.lines.clear();
         self.active_commit_lines.clear();
         self.active_commit_lines_by_parent.clear();
         self.head_branch_parents.clear();
-        self.next_color = BranchColor(0);
         self.max_commit_count = AllCommitCount::NotLoaded;
         self.max_lanes = 0;
     }
@@ -1075,13 +1067,43 @@ impl GraphData {
             })
     }
 
-    fn get_lane_color(&mut self, lane_idx: ActiveLaneIdx) -> BranchColor {
-        let accent_colors_count = self.accent_colors_count;
-        *self.lane_colors.entry(lane_idx).or_insert_with(|| {
-            let color_idx = self.next_color;
-            self.next_color = BranchColor((self.next_color.0 + 1) % accent_colors_count as u8);
-            color_idx
-        })
+    /// Takes the names of the remotes from the branches, and recolours if they changed.
+    fn set_remotes(&mut self, branches: &[Branch]) {
+        let remotes = branches
+            .iter()
+            .filter_map(|branch| branch.remote_name())
+            .map(str::to_string)
+            .collect::<HashSet<_>>();
+        if self.remotes != remotes {
+            self.remotes = remotes;
+            self.recolor();
+        }
+    }
+
+    fn color_ids(&self) -> branch_colors::ColorIds {
+        let commits = self
+            .commits
+            .iter()
+            .zip(&self.parent_rows)
+            .map(|(commit, parents)| branch_colors::ColoredCommit {
+                sha: commit.data.sha,
+                decorations: &commit.data.ref_names,
+                parents,
+            })
+            .collect::<Vec<_>>();
+        branch_colors::color_ids(&commits, &self.remotes)
+    }
+
+    /// Colours depend on all loaded commits, so they are computed when those change and kept.
+    fn recolor(&self) {
+        let ids = self.color_ids();
+        for (row, commit) in self.commits.iter().enumerate() {
+            commit.color.set(branch_colors::lane_color(ids.commit(row)));
+        }
+        for line in &self.lines {
+            let id = ids.line(line.full_interval.start, line.full_interval.end);
+            line.color.set(branch_colors::lane_color(id));
+        }
     }
 
     fn add_commits(&mut self, commits: &[Arc<InitialGraphCommitData>]) {
@@ -1098,7 +1120,29 @@ impl GraphData {
 
             let commit_lane = commit_lane.unwrap_or_else(|| self.first_empty_lane_idx());
 
-            let commit_color = self.get_lane_color(commit_lane);
+            for (child_row, place) in self
+                .waiting_for_parent
+                .remove(&commit.sha)
+                .unwrap_or_default()
+            {
+                if let Some(parent_row) = self
+                    .parent_rows
+                    .get_mut(child_row)
+                    .and_then(|parents| parents.get_mut(place))
+                {
+                    *parent_row = commit_row;
+                }
+            }
+            for (place, parent) in commit.parents.iter().enumerate() {
+                self.waiting_for_parent
+                    .entry(*parent)
+                    .or_default()
+                    .push((commit_row, place));
+            }
+            self.parent_rows.push(smallvec![
+                branch_colors::NOT_LOADED;
+                commit.parents.len()
+            ]);
 
             if let Some(lanes) = self.parent_to_lanes.remove(&commit.sha) {
                 for lane_column in lanes {
@@ -1133,7 +1177,7 @@ impl GraphData {
                     }
 
                     if let Some(commit_line) =
-                        state.to_commit_lines(commit_row, lane_column, commit_lane, commit_color)
+                        state.to_commit_lines(commit_row, lane_column, commit_lane)
                     {
                         self.lines.push(Rc::new(commit_line));
                     }
@@ -1149,7 +1193,6 @@ impl GraphData {
                         self.lane_states[commit_lane] = LaneState::Active {
                             parent: *parent,
                             child: commit.sha,
-                            color: Some(commit_color),
                             starting_col: commit_lane,
                             starting_row: commit_row,
                             destination_column: None,
@@ -1166,7 +1209,6 @@ impl GraphData {
                         self.lane_states[new_lane] = LaneState::Active {
                             parent: *parent,
                             child: commit.sha,
-                            color: None,
                             starting_col: commit_lane,
                             starting_row: commit_row,
                             destination_column: None,
@@ -1200,12 +1242,15 @@ impl GraphData {
             self.commits.push(Rc::new(CommitEntry {
                 data: commit.clone(),
                 lane: commit_lane,
-                color_idx: commit_color.0 as usize,
+                color: Cell::default(),
                 on_head_branch,
             }));
         }
 
         self.max_commit_count = AllCommitCount::Loading(self.commits.len());
+        if !commits.is_empty() {
+            self.recolor();
+        }
     }
 }
 
@@ -2349,11 +2394,14 @@ impl GitGraph {
         cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify())
             .detach();
 
-        let graph = if embedded_mode {
-            GraphData::new(LANE_COLOR_COUNT).tracking_head_branch()
+        let mut graph = if embedded_mode {
+            GraphData::new().tracking_head_branch()
         } else {
-            GraphData::new(accent_colors_count(cx.theme().accents()))
+            GraphData::new()
         };
+        if let Some(repository) = git_store.read(cx).repositories().get(&repo_id) {
+            graph.set_remotes(&repository.read(cx).branch_list);
+        }
         let log_source = log_source.unwrap_or_default();
         let log_order = LogOrder::default();
 
@@ -2632,6 +2680,9 @@ impl GitGraph {
                 self.invalidate_state(cx);
             }
             RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
+                self.graph_data
+                    .set_remotes(&repository.read(cx).branch_list);
+                cx.notify();
                 // Only invalidate if we scanned atleast once,
                 // meaning we are not inside the initial repo loading state
                 // NOTE: this fixes an loading performance regression
@@ -4547,12 +4598,7 @@ impl GitGraph {
             .as_ref()
             .map(|branch| SharedString::from(branch.name().to_string()));
 
-        let accent_colors = cx.theme().accents();
-        let accent_color = accent_colors
-            .0
-            .get(commit_entry.color_idx)
-            .copied()
-            .unwrap_or_else(|| accent_colors.0.first().copied().unwrap_or_default());
+        let accent_color = commit_entry.color.get();
 
         let (author_name, author_email, commit_timestamp) = match &data {
             CommitDataState::Loaded(data) => (
@@ -5089,7 +5135,7 @@ impl GitGraph {
             .cloned()
             .collect();
 
-        let mut lines: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+        let mut lines = Vec::new();
 
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_commits = self.selected_commits.clone();
@@ -5110,7 +5156,6 @@ impl GitGraph {
 
                 window.paint_layer(|window| {
                     let theme = cx.theme();
-                    let accent_colors = theme.accents();
                     let background = theme.colors().editor_background;
 
                     let hover_bg = theme.colors().element_hover.opacity(0.6);
@@ -5152,7 +5197,7 @@ impl GitGraph {
                     // over the nodes' halos to meet their rings.
                     for (row_idx, row) in rows.into_iter().enumerate() {
                         let absolute_row_idx = first_visible_row + row_idx;
-                        let row_color = accent_colors.color_for_index(row.color_idx as u32);
+                        let row_color = row.color.get();
                         let row_y_center =
                             bounds.origin.y + row_idx as f32 * row_height + row_height / 2.0
                                 - vertical_scroll_offset;
@@ -5338,16 +5383,12 @@ impl GitGraph {
                         }
 
                         builder.close();
-                        lines.entry(line.color_idx).or_default().push(builder);
+                        lines.push((line.color.get(), builder));
                     }
 
-                    for (color_idx, builders) in lines {
-                        let line_color = accent_colors.color_for_index(color_idx as u32);
-
-                        for builder in builders {
-                            if let Ok(path) = builder.build() {
-                                window.paint_path(path, line_color);
-                            }
+                    for (line_color, builder) in lines {
+                        if let Ok(path) = builder.build() {
+                            window.paint_path(path, line_color);
                         }
                     }
                 })
@@ -5397,7 +5438,6 @@ impl GitGraph {
 
         let show_connector = self.is_graph_column_visible();
         let theme = cx.theme();
-        let accent_colors = theme.accents().clone();
         let background = theme.colors().editor_background;
 
         // Hover/selected highlight colors, matching `render_graph_canvas` so the
@@ -5457,7 +5497,7 @@ impl GitGraph {
 
             let visible_row_idx = absolute_idx - first_visible_row;
             let top = visible_row_idx as f32 * row_height - vertical_scroll_offset;
-            let accent_color = accent_colors.color_for_index(commit.color_idx as u32);
+            let accent_color = commit.color.get();
             let mut ref_names = commit.data.ref_names.clone();
             Self::prioritize_head_ref(&mut ref_names, &head_branch_name);
             let head_branch_name = head_branch_name.clone();
@@ -7824,7 +7864,7 @@ mod tests {
             }),
         ];
 
-        let mut graph_data = GraphData::new(8);
+        let mut graph_data = GraphData::new();
         graph_data.add_commits(&commits);
 
         if let Err(error) = verify_all_invariants(&graph_data, &commits) {
@@ -7858,7 +7898,7 @@ mod tests {
             }),
         ];
 
-        let mut graph_data = GraphData::new(8);
+        let mut graph_data = GraphData::new();
         graph_data.add_commits(&commits);
 
         if let Err(error) = verify_all_invariants(&graph_data, &commits) {
@@ -7887,7 +7927,7 @@ mod tests {
                 seed
             );
 
-            let mut graph_data = GraphData::new(8);
+            let mut graph_data = GraphData::new();
             graph_data.add_commits(&commits);
 
             if let Err(error) = verify_all_invariants(&graph_data, &commits) {
@@ -7946,7 +7986,7 @@ mod tests {
                 .to_vec()
         });
 
-        let mut graph_data = GraphData::new(8);
+        let mut graph_data = GraphData::new();
         graph_data.add_commits(&graph_commits);
 
         if let Err(error) = verify_all_invariants(&graph_data, &commits) {
