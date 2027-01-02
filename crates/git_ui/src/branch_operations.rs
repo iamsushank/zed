@@ -8,9 +8,12 @@ use crate::{
     git_panel::{GitPanel, RemoteOperationKind},
     picker_prompt,
     shelf_ui::{has_conflicts, report_git_failure, show_message, show_problem},
+    smart_checkout,
+    worktree_dialog::NewWorktreeDialog,
 };
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
+use git::local_changes::{LocalChangesRequest, SwitchOperation};
 use git::operation::Refusal;
 use git::repository::{
     Branch, FetchOptions, LogSource, PushOptions, Remote, UpstreamTracking, split_remote_branch,
@@ -87,6 +90,8 @@ impl NamedRevision {
 }
 
 struct TagDeleted;
+
+struct BranchDeleted;
 
 fn split_remote<'a>(name: &'a str, remotes: &'a [Remote]) -> Result<(&'a str, &'a str)> {
     split_remote_branch(name, remotes.iter().map(|remote| remote.name.as_ref()))
@@ -177,13 +182,15 @@ impl BranchOperations {
                 let repository = this.repository.clone();
                 let name = branch.name().to_string();
                 let command = format!("git pull {remote}");
+                let operation = SwitchOperation::Branch(name);
+                if !smart_checkout::switch(&this.workspace, &this.repository, operation, cx).await?
+                {
+                    return Ok(());
+                }
                 this.run_on_remote(
                     RemoteOperationKind::Pull,
                     command,
                     async move |askpass, cx| {
-                        repository
-                            .update(cx, |repository, _| repository.change_branch(name))
-                            .await??;
                         repository
                             .update(cx, |repository, cx| {
                                 repository.pull(None, remote, false, askpass, cx)
@@ -465,6 +472,14 @@ impl BranchOperations {
         self.run(
             format!("branch -d {name}"),
             async move |this, cx| {
+                let branch = this.repository.read_with(cx, |repository, _| {
+                    repository
+                        .branch_list
+                        .iter()
+                        .find(|branch| !branch.is_remote() && branch.name() == name)
+                        .cloned()
+                });
+                let mut discards_commits = false;
                 let deleted = this
                     .repository
                     .update(cx, |repository, _| {
@@ -493,15 +508,87 @@ impl BranchOperations {
                             repository.delete_branch(false, name.clone(), true)
                         })
                         .await??;
+                    discards_commits = true;
                 }
-                this.show_message(format!("Deleted branch {name}"), cx)
+                match &branch {
+                    Some(branch) => cx
+                        .update(|_, cx| this.offer_to_restore_branch(branch, discards_commits, cx)),
+                    None => this.show_message(format!("Deleted branch {name}"), cx),
+                }
             },
             window,
             cx,
         );
     }
 
-    /// Deletes the local tag and offers to restore it.
+    /// Says that a local branch was deleted, with a button that makes it again.
+    pub fn offer_to_restore_branch(&self, branch: &Branch, discards_commits: bool, cx: &mut App) {
+        let name = branch.name().to_string();
+        let message = if discards_commits {
+            format!("Deleted branch {name}\nUnmerged commits were discarded")
+        } else {
+            format!("Deleted branch {name}")
+        };
+        let request =
+            branch
+                .most_recent_commit
+                .as_ref()
+                .map(|commit| LocalChangesRequest::RestoreBranch {
+                    name: name.clone(),
+                    tip: commit.sha.to_string(),
+                    upstream: branch
+                        .upstream
+                        .as_ref()
+                        .map(|upstream| upstream.ref_name.to_string()),
+                });
+        let operations = self.clone();
+        let id = NotificationId::composite::<BranchDeleted>(SharedString::from(name.clone()));
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.show_notification(id, cx, |cx| {
+                    cx.new(|cx| {
+                        let mut notification = MessageNotification::new(message, cx);
+                        if let Some(request) = request {
+                            notification = notification
+                                .primary_message("Restore")
+                                .primary_on_click(move |window, cx| {
+                                    operations.restore_branch(
+                                        name.clone(),
+                                        request.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                    cx.emit(gpui::DismissEvent);
+                                });
+                        }
+                        notification
+                    })
+                });
+            })
+            .log_err();
+    }
+
+    fn restore_branch(
+        &self,
+        name: String,
+        request: LocalChangesRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.run(
+            format!("branch {name}"),
+            async move |this, cx| {
+                this.repository
+                    .update(cx, |repository, _| repository.local_changes(request))
+                    .await??;
+                this.show_message(format!("Restored branch {name}"), cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Deletes the local tag, and offers to restore it or to delete it on the remotes too.
     pub fn delete_tag(&self, tag: String, window: &mut Window, cx: &mut App) {
         self.run(
             format!("tag -d {tag}"),
@@ -510,19 +597,91 @@ impl BranchOperations {
                     .repository
                     .update(cx, |repository, cx| repository.delete_tag(tag.clone(), cx))
                     .await??;
+                let remotes = this.remotes(cx).await.log_err().unwrap_or_default();
                 let operations = this.clone();
                 this.workspace.update(cx, |workspace, cx| {
                     workspace.show_notification(NotificationId::unique::<TagDeleted>(), cx, |cx| {
                         cx.new(|cx| {
-                            MessageNotification::new(format!("Deleted tag {tag}"), cx)
-                                .primary_message("Restore")
-                                .primary_on_click(move |window, cx| {
-                                    operations.restore_tag(tag.clone(), target.clone(), window, cx);
-                                    cx.emit(gpui::DismissEvent);
-                                })
+                            let restore = (operations.clone(), tag.clone(), target.clone());
+                            let mut notification =
+                                MessageNotification::new(format!("Deleted tag {tag}"), cx)
+                                    .primary_message("Restore")
+                                    .primary_on_click(move |window, cx| {
+                                        let (operations, tag, target) = restore.clone();
+                                        operations.restore_tag(tag, target, window, cx);
+                                        cx.emit(gpui::DismissEvent);
+                                    });
+                            if !remotes.is_empty() {
+                                let label = if remotes.len() == 1 {
+                                    "Delete on Remote"
+                                } else {
+                                    "Delete on Remotes"
+                                };
+                                notification = notification
+                                    .secondary_message(label)
+                                    .secondary_on_click(move |window, cx| {
+                                        operations.delete_tag_on_remotes(
+                                            tag.clone(),
+                                            target.clone(),
+                                            remotes.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                        cx.emit(gpui::DismissEvent);
+                                    });
+                            }
+                            notification
                         })
                     });
                 })
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// A remote keeps its tag if that points elsewhere than the deleted one did.
+    pub(crate) fn delete_tag_on_remotes(
+        &self,
+        tag: String,
+        target: String,
+        remotes: Vec<Remote>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.run(
+            format!("push --delete {tag}"),
+            async move |this, cx| {
+                let mut failures = Vec::new();
+                for remote in remotes {
+                    let repository = this.repository.clone();
+                    let (remote, tag, target) = (remote.name, tag.clone(), target.clone());
+                    let command = format!("git push {remote}");
+                    let deleted = this
+                        .run_on_remote(
+                            RemoteOperationKind::Push,
+                            command,
+                            {
+                                let remote = remote.clone();
+                                async move |askpass, cx| {
+                                    repository
+                                        .update(cx, |repository, _| {
+                                            repository
+                                                .delete_remote_tag(remote, tag, target, askpass)
+                                        })
+                                        .await??;
+                                    Ok(())
+                                }
+                            },
+                            cx,
+                        )
+                        .await;
+                    if let Err(error) = deleted {
+                        failures.push(format!("{remote}: {error:#}"));
+                    }
+                }
+                anyhow::ensure!(failures.is_empty(), failures.join("\n"));
+                this.show_message(format!("Deleted tag {tag} on the remotes"), cx)
             },
             window,
             cx,
@@ -612,7 +771,8 @@ impl BranchOperations {
         );
     }
 
-    /// The new worktree is detached at `target` and gets a random name.
+    /// Opens the New Worktree dialog on `target`. Where that cannot work, the new worktree is
+    /// detached at `target` and gets a random name.
     pub fn new_worktree(
         &self,
         target: NamedRevision,
@@ -620,6 +780,27 @@ impl BranchOperations {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let is_local = self
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.project().read(cx).is_local())
+            .log_err()
+            .unwrap_or(false);
+        if is_local {
+            self.update_workspace(
+                move |this, workspace, window, cx| {
+                    NewWorktreeDialog::show(
+                        workspace,
+                        this.repository.clone(),
+                        Some(target.reference),
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            );
+            return;
+        }
         self.run(
             "worktree add",
             async move |this, cx| {

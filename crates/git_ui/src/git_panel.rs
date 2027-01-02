@@ -4619,10 +4619,21 @@ impl GitPanel {
     }
 
     pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.active_repository.clone() else {
-            return;
-        };
-        unstash(self.workspace.clone(), repository, None, true, window, cx);
+        self.open_git_dialog(window, cx, crate::stash_dialog::UnstashDialog::show);
+    }
+
+    /// Opening a dialog here and now would update the workspace while it dispatches the action.
+    fn open_git_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        show: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        cx.defer_in(window, move |this, window, cx| {
+            this.workspace
+                .update(cx, |workspace, cx| show(workspace, window, cx))
+                .log_err();
+        });
     }
 
     pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
@@ -4633,7 +4644,12 @@ impl GitPanel {
     }
 
     pub fn stash_all(&mut self, _: &StashAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_for_stash_message(StashKind::All, window, cx);
+        // The dialog's options need Git on this computer.
+        if self.project.read(cx).is_local() {
+            self.open_git_dialog(window, cx, crate::stash_dialog::StashDialog::show);
+        } else {
+            self.prompt_for_stash_message(StashKind::All, window, cx);
+        }
     }
 
     pub fn stash_tracked(&mut self, _: &StashTracked, window: &mut Window, cx: &mut Context<Self>) {

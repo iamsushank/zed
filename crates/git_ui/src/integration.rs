@@ -4,9 +4,9 @@ use crate::{
     git_graph::open_or_reuse_graph,
     git_panel::{GitPanel, RemoteOperationKind},
     shelf_ui::{report_git_failure, resolve_conflicts, show_message, show_problem},
+    stash_dialog::save_repository_buffers,
 };
 use anyhow::{Context as _, Result};
-use collections::HashSet;
 use git::{
     integrate::{IntegrationCommand, IntegrationOutcome, IntegrationReport},
     operation::Refusal,
@@ -59,24 +59,16 @@ pub(crate) fn repositories(workspace: &Workspace, cx: &App) -> Vec<Entity<Reposi
 }
 
 /// Git reads the files on disk, so what is only in the editors is written first.
-fn save_buffers(
+async fn save_buffers(
     workspace: &WeakEntity<Workspace>,
+    integrations: &[Integration],
     cx: &mut AsyncWindowContext,
-) -> Result<gpui::Task<Result<()>>> {
-    workspace.update(cx, |workspace, cx| {
-        workspace.project().clone().update(cx, |project, cx| {
-            let dirty = project
-                .opened_buffers(cx)
-                .into_iter()
-                .filter(|buffer| {
-                    let buffer = buffer.read(cx);
-                    // One whose file has changed since would overwrite that change.
-                    buffer.is_dirty() && !buffer.has_conflict() && buffer.file().is_some()
-                })
-                .collect::<HashSet<_>>();
-            project.save_buffers(dirty, cx)
-        })
-    })
+) -> Result<()> {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().downgrade())?;
+    for integration in integrations {
+        save_repository_buffers(&project, &integration.repository, cx).await?;
+    }
+    Ok(())
 }
 
 async fn run_one(
@@ -136,7 +128,7 @@ pub(crate) fn run(
 ) {
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = save_buffers(&workspace, cx)?.await {
+            if let Err(error) = save_buffers(&workspace, &integrations, cx).await {
                 let message = format!("Not run, since a file could not be saved: {error}");
                 return workspace.update(cx, |workspace, cx| show_problem(workspace, message, cx));
             }

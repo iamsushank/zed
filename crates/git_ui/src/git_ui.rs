@@ -62,6 +62,8 @@ mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod git_tool_window;
 mod integration;
+#[cfg(all(test, unix))]
+mod local_changes_tests;
 mod merge_dialog;
 pub mod multi_diff_view;
 pub mod picker_prompt;
@@ -79,11 +81,14 @@ mod shelf_tab;
 mod shelf_tests;
 mod shelf_tree;
 mod shelf_ui;
+pub(crate) mod smart_checkout;
 pub mod solo_diff_view;
 pub mod staged_diff;
+pub(crate) mod stash_dialog;
 pub mod stash_picker;
 pub mod unstaged_diff;
 mod update_dialog;
+mod worktree_dialog;
 mod worktrees_tab;
 
 pub use blame_ui::GitBlameStatus;

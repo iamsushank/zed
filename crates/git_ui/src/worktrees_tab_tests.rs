@@ -347,10 +347,10 @@ async fn the_context_menu_acts_on_the_clicked_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn new_worktree_opens_the_picker(cx: &mut TestAppContext) {
+async fn new_worktree_opens_the_dialog(cx: &mut TestAppContext) {
     let (fixture, _tab, mut cx) = open(cx).await;
     click("worktrees-new", &mut cx);
     fixture
-        .modal::<git_ui_core::worktree_picker::WorktreePicker>(&mut cx)
+        .modal::<crate::worktree_dialog::NewWorktreeDialog>(&mut cx)
         .await;
 }

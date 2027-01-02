@@ -39,6 +39,7 @@ use git::{
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
     integrate::{FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit},
+    local_changes::{LocalChangesOutcome, LocalChangesRequest},
     operation::{
         CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
     },
@@ -9275,6 +9276,42 @@ impl Repository {
         )
     }
 
+    pub fn delete_remote_tag(
+        &mut self,
+        remote: SharedString,
+        tag: String,
+        target: String,
+        askpass: AskPassDelegate,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_job(
+            "delete_remote_tag",
+            Some(format!("git push {remote} :refs/tags/{tag}").into()),
+            move |git_repo, cx| async move {
+                match git_repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => {
+                        backend
+                            .delete_remote_tag(
+                                remote.to_string(),
+                                tag,
+                                target,
+                                askpass,
+                                environment,
+                                cx,
+                            )
+                            .await
+                    }
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
     pub fn pull(
         &mut self,
         branch: Option<SharedString>,
@@ -10515,6 +10552,31 @@ impl Repository {
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn local_changes(
+        &mut self,
+        request: LocalChangesRequest,
+    ) -> oneshot::Receiver<Result<LocalChangesOutcome>> {
+        let command = request.command();
+        self.send_recorded_job(
+            "local_changes",
+            "Git local changes",
+            Vec::new(),
+            Some(format!("git {command}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.local_changes(request, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
                     }
                 }
             },

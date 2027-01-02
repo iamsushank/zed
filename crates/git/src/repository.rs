@@ -1,5 +1,6 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::integrate::{self, FoundCommit, IntegrationCommand, IntegrationReport, RemoteEdit};
+use crate::local_changes::{self, LocalChangesOutcome, LocalChangesRequest};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
@@ -946,6 +947,27 @@ pub trait GitRepository: Send + Sync {
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>>;
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
+
+    /// Deletes a tag on a remote, unless it points elsewhere there than to `target`.
+    fn delete_remote_tag(
+        &self,
+        _remote: String,
+        _tag: String,
+        _target: String,
+        _askpass: AskPassDelegate,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<()>> {
+        async { anyhow::bail!("Not supported by this repository") }.boxed()
+    }
+
+    fn local_changes(
+        &self,
+        _request: LocalChangesRequest,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        async { anyhow::bail!("Not supported by this repository") }.boxed()
+    }
 
     fn check_access(&self) -> BoxFuture<'_, Result<GitAccess>> {
         async move { Ok(GitAccess::Yes) }.boxed()
@@ -2639,6 +2661,22 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn local_changes(
+        &self,
+        request: LocalChangesRequest,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let mut environment = env.as_ref().clone();
+                // Git must take the prepared messages instead of waiting for an editor.
+                environment.insert("GIT_EDITOR".into(), "true".into());
+                local_changes::run(git?.envs(environment), request).await
+            })
+            .boxed()
+    }
+
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>> {
         let git = self.git_binary_in_worktree();
         self.executor
@@ -2935,56 +2973,7 @@ impl GitRepository for RealGitRepository {
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>> {
         let git_binary = self.git_binary_in_worktree();
         self.executor
-            .spawn(async move {
-                let git_binary = git_binary?;
-                let local_ref = format!("refs/heads/{name}");
-                if git_binary
-                    .run(&["show-ref", "--verify", "--quiet", &local_ref])
-                    .await
-                    .is_ok()
-                {
-                    git_binary.run(&["checkout", &name]).await?;
-                    return anyhow::Ok(());
-                }
-
-                let remote_ref = format!("refs/remotes/{name}");
-                if git_binary
-                    .run(&["show-ref", "--verify", "--quiet", &remote_ref])
-                    .await
-                    .is_ok()
-                {
-                    let name = match git_binary.run(&["symbolic-ref", &remote_ref]).await {
-                        Ok(resolved) => resolved
-                            .strip_prefix("refs/remotes/")
-                            .map(str::to_owned)
-                            .unwrap_or(name),
-                        Err(_) => name,
-                    };
-                    let remotes = git_binary.run(&["remote"]).await?;
-                    let (_, branch_name) = split_remote_branch(&name, remotes.lines())
-                        .or_else(|| name.split_once('/'))
-                        .context("Unexpected branch format")?;
-                    let local_branch_ref = format!("refs/heads/{branch_name}");
-                    if git_binary
-                        .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
-                        .await
-                        .is_ok()
-                    {
-                        git_binary
-                            .run(&["branch", "--set-upstream-to", &name, branch_name])
-                            .await?;
-                    } else {
-                        git_binary
-                            .run(&["branch", "--track", branch_name, &name])
-                            .await?;
-                    }
-
-                    git_binary.run(&["checkout", branch_name]).await?;
-                    return anyhow::Ok(());
-                }
-
-                anyhow::bail!("Branch '{}' not found", name);
-            })
+            .spawn(async move { switch_branch(&git_binary?, name, false).await })
             .boxed()
     }
 
@@ -3575,6 +3564,51 @@ impl GitRepository for RealGitRepository {
                     .stderr(Stdio::piped());
             })
             .await
+        }
+        .boxed()
+    }
+
+    fn delete_remote_tag(
+        &self,
+        remote: String,
+        tag: String,
+        target: String,
+        askpass: AskPassDelegate,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<()>> {
+        let working_directory = self.command_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH, can't push")?;
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory,
+                git_directory,
+                executor,
+                is_trusted,
+            );
+            let reference = format!("refs/tags/{tag}");
+            let pushed = git
+                .run_remote_command(Some(askpass), &env, &["push"], |command| {
+                    command
+                        .arg(format!("--force-with-lease={reference}:{target}"))
+                        .arg(remote)
+                        .arg(format!(":{reference}"))
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                })
+                .await;
+            match pushed {
+                Err(error) if !format!("{error:#}").contains("remote ref does not exist") => {
+                    Err(error)
+                }
+                _ => Ok(()),
+            }
         }
         .boxed()
     }
@@ -4793,6 +4827,67 @@ fn access_from_failed_rev_parse(error: GitBinaryCommandError) -> Result<GitAcces
     } else {
         Err(anyhow::Error::from(error))
     }
+}
+
+/// Checks out a local branch, or the local branch of a branch of a remote.
+pub(crate) async fn switch_branch(git_binary: &GitBinary, name: String, force: bool) -> Result<()> {
+    async fn checkout(git_binary: &GitBinary, name: &str, force: bool) -> Result<()> {
+        let mut arguments = vec!["checkout"];
+        if force {
+            arguments.push("--force");
+        }
+        arguments.push(name);
+        git_binary.run(&arguments).await?;
+        Ok(())
+    }
+
+    let local_ref = format!("refs/heads/{name}");
+    if git_binary
+        .run(&["show-ref", "--verify", "--quiet", &local_ref])
+        .await
+        .is_ok()
+    {
+        checkout(git_binary, &name, force).await?;
+        return anyhow::Ok(());
+    }
+
+    let remote_ref = format!("refs/remotes/{name}");
+    if git_binary
+        .run(&["show-ref", "--verify", "--quiet", &remote_ref])
+        .await
+        .is_ok()
+    {
+        let name = match git_binary.run(&["symbolic-ref", &remote_ref]).await {
+            Ok(resolved) => resolved
+                .strip_prefix("refs/remotes/")
+                .map(str::to_owned)
+                .unwrap_or(name),
+            Err(_) => name,
+        };
+        let remotes = git_binary.run(&["remote"]).await?;
+        let (_, branch_name) = split_remote_branch(&name, remotes.lines())
+            .or_else(|| name.split_once('/'))
+            .context("Unexpected branch format")?;
+        let local_branch_ref = format!("refs/heads/{branch_name}");
+        if git_binary
+            .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
+            .await
+            .is_ok()
+        {
+            git_binary
+                .run(&["branch", "--set-upstream-to", &name, branch_name])
+                .await?;
+        } else {
+            git_binary
+                .run(&["branch", "--track", branch_name, &name])
+                .await?;
+        }
+
+        checkout(git_binary, branch_name, force).await?;
+        return anyhow::Ok(());
+    }
+
+    anyhow::bail!("Branch '{}' not found", name);
 }
 
 #[derive(Error, Debug)]
