@@ -3799,10 +3799,10 @@ mod tests {
             aaaa bbbb\x20
             cccc dddd\x20
             eeee ffff
-            deleted line\x20
-            one
-            deleted line\x20
-            two
+            deleted\x20
+            line one
+            deleted\x20
+            line two
             after"
                 .unindent(),
             &mut cx,

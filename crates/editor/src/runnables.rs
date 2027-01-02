@@ -33,6 +33,15 @@ pub(super) struct RunnableData {
     gutter_run_buttons: Vec<GutterRunButton>,
 }
 
+impl RunnableData {
+    pub(super) fn runnable_rows_of(
+        &self,
+        buffer_id: BufferId,
+    ) -> Option<&BTreeMap<BufferRow, RunnableTasks>> {
+        self.runnables.get(&buffer_id).map(|(_, rows)| rows)
+    }
+}
+
 /// A run button in the gutter that is not backed by a task.
 #[derive(Clone)]
 pub struct GutterRunButton {
@@ -360,6 +369,8 @@ impl Editor {
                     for (key, new_tasks) in lsp_tasks_by_rows {
                         editor.insert_runnables(&multi_buffer_snapshot, key, new_tasks, cx);
                     }
+                    // A run icon in front of other icons widens the icon column.
+                    editor.update_icon_slots(cx);
                 })
                 .ok();
         });

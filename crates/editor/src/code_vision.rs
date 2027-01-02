@@ -46,11 +46,11 @@ const ROW_INSET: Pixels = px(2.5);
 const ROW_ITEM_GAP: Pixels = px(12.);
 const AUTHOR_ICON_SIZE: Pixels = px(10.);
 
-const ICON_AREA_LEADING: Pixels = px(9.);
+pub(super) const ICON_AREA_LEADING: Pixels = px(9.);
 const ICON_AREA_TRAILING: Pixels = px(1.);
-const ICON_GAP: Pixels = px(4.);
+pub(super) const ICON_GAP: Pixels = px(2.);
 
-fn gutter_icon_size(editor_font_size: Pixels) -> Pixels {
+pub(super) fn gutter_icon_size(editor_font_size: Pixels) -> Pixels {
     (editor_font_size + px(1.)).clamp(px(10.), px(32.))
 }
 
@@ -720,7 +720,7 @@ impl Editor {
 
     /// Room for the icons of the line with the most of them, and for one as soon as the file has
     /// a declaration that can get any, so that the server's first answer does not shift the text.
-    fn update_icon_slots(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn update_icon_slots(&mut self, cx: &mut Context<Self>) {
         let mut slots = 0;
         if self
             .code_vision
@@ -742,9 +742,14 @@ impl Editor {
                         kinds_by_row.entry(row).or_default().insert(marker.kind);
                     }
                 }
+                let runnables = self.runnables.runnable_rows_of(*buffer_id);
                 slots = kinds_by_row
-                    .values()
-                    .map(|kinds| kinds.len())
+                    .iter()
+                    .map(|(row, kinds)| {
+                        // A run icon stands in front of the icons of its line.
+                        let has_run_icon = runnables.is_some_and(|rows| rows.contains_key(row));
+                        kinds.len() + usize::from(has_run_icon)
+                    })
                     .fold(slots, usize::max);
             }
         }
@@ -1581,7 +1586,7 @@ mod tests {
     fn sizes_the_icon_area_by_its_icons() {
         assert_eq!(icon_area_width(0, px(13.)), px(0.));
         assert_eq!(icon_area_width(1, px(13.)), px(24.));
-        assert_eq!(icon_area_width(2, px(13.)), px(42.));
+        assert_eq!(icon_area_width(2, px(13.)), px(40.));
         assert_eq!(gutter_icon_size(px(6.)), px(10.));
         assert_eq!(gutter_icon_size(px(40.)), px(32.));
     }
