@@ -1,6 +1,8 @@
 use crate::Editor;
+use crate::annotate::AnnotateOptions;
 use anyhow::{Context as _, Result};
 use collections::HashMap;
+use git::blame::BlameOptions;
 
 use git::{
     GitHostingProviderRegistry, Oid,
@@ -153,6 +155,7 @@ pub struct GitBlame {
     changed_while_blurred: bool,
     user_triggered: bool,
     regenerate_on_edit_task: Task<Result<()>>,
+    blame_options: BlameOptions,
     _regenerate_subscriptions: Vec<Subscription>,
     kind: GitBlameKind,
 }
@@ -346,6 +349,14 @@ impl GitBlame {
                 _ => {}
             });
 
+        let options_subscription = cx.observe_global::<AnnotateOptions>(|this, cx| {
+            let blame_options = AnnotateOptions::get(cx).blame();
+            if this.blame_options != blame_options {
+                this.blame_options = blame_options;
+                this.generate(cx);
+            }
+        });
+
         let mut this = Self {
             project,
             multi_buffer: multi_buffer.downgrade(),
@@ -355,10 +366,12 @@ impl GitBlame {
             changed_while_blurred: false,
             task: Task::ready(Ok(())),
             regenerate_on_edit_task: Task::ready(Ok(())),
+            blame_options: AnnotateOptions::ensure_loaded(cx).blame(),
             _regenerate_subscriptions: vec![
                 multi_buffer_subscription,
                 project_subscription,
                 git_store_subscription,
+                options_subscription,
             ],
             kind: GitBlameKind::Live,
         };
@@ -413,6 +426,7 @@ impl GitBlame {
             changed_while_blurred: false,
             user_triggered: true,
             regenerate_on_edit_task: Task::ready(Ok(())),
+            blame_options: BlameOptions::default(),
             _regenerate_subscriptions: Vec::new(),
             kind: GitBlameKind::Static {
                 repository,
@@ -732,6 +746,7 @@ impl GitBlame {
             })
             .unwrap_or_default();
         let project = self.project.downgrade();
+        let blame_options = self.blame_options;
 
         self.task = cx.spawn(async move |this, cx| {
             let mut all_results = Vec::new();
@@ -762,7 +777,7 @@ impl GitBlame {
 
                             let blame_buffer = if repository.is_some() {
                                 project.update(cx, |project, cx| {
-                                    project.blame_buffer(&buffer, None, cx)
+                                    project.blame_buffer(&buffer, None, blame_options, cx)
                                 })
                             } else {
                                 Task::ready(Ok(None))

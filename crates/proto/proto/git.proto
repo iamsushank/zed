@@ -502,6 +502,9 @@ message BlameBuffer {
   uint64 project_id = 1;
   uint64 buffer_id = 2;
   repeated VectorClockEntry version = 3;
+  // Absent values are the defaults: white space ignored, no moved lines.
+  bool keep_whitespace = 4;
+  uint32 movement = 5;
 }
 
 message BlameEntry {
@@ -557,6 +560,8 @@ message BlameBufferAtRevision {
   uint64 repository_id = 2;
   string path = 3;
   string revision = 4;
+  bool keep_whitespace = 5;
+  uint32 movement = 6;
 }
 
 message BlameBufferAtRevisionResponse {

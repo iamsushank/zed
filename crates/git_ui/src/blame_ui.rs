@@ -891,7 +891,6 @@ fn deploy_blame_entry_context_menu(
                     }
                 },
             )
-            .separator()
             .entry(annotate::AnnotatePopupAction::ShowDiff.label(), None, {
                 let sha = sha.clone();
                 let repository = repository.clone();
@@ -920,6 +919,7 @@ fn deploy_blame_entry_context_menu(
                     }
                 },
             )
+            .separator()
             .when_some(blame_previous_revision, |this, (revision, path)| {
                 let repository = repository.clone();
                 let workspace = workspace.clone();
@@ -976,6 +976,7 @@ fn deploy_blame_entry_context_menu(
                     );
                 }
                 let current_colors = options.colors;
+                let blame_options = options.blame();
                 let current_names = options.names;
                 submenu
                     .submenu("Colors", move |mut colors_menu, _, _| {
@@ -1018,6 +1019,43 @@ fn deploy_blame_entry_context_menu(
                         }
                         names_menu
                     })
+                    .separator()
+                    .toggleable_entry(
+                        "Ignore Whitespaces",
+                        blame_options.ignore_whitespace,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.ignore_whitespace = !options.ignore_whitespace;
+                                true
+                            });
+                        },
+                    )
+                    .toggleable_entry(
+                        "Detect Movements Within File",
+                        blame_options.movement != git::blame::BlameMovement::None,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.toggle_movement_within_file();
+                                true
+                            });
+                        },
+                    )
+                    .toggleable_entry(
+                        "Detect Movements Across Files",
+                        blame_options.movement == git::blame::BlameMovement::AcrossFiles,
+                        ui::IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            annotate::AnnotateOptions::update(cx, |options| {
+                                options.toggle_movement_across_files();
+                                true
+                            });
+                        },
+                    )
             })
     });
 
@@ -1072,7 +1110,8 @@ fn open_buffer_blame_at_revision(
 
                 let (content, blame) = repository
                     .update(cx, |repository, cx| {
-                        repository.blame_buffer_at_revision(path.clone(), revision, cx)
+                        let options = annotate::AnnotateOptions::ensure_loaded(cx).blame();
+                        repository.blame_buffer_at_revision(path.clone(), revision, options, cx)
                     })
                     .await?;
 

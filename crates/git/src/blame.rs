@@ -13,6 +13,43 @@ use time::UtcOffset;
 use time::macros::format_description;
 use util::command::Stdio;
 
+/// How `git blame` decides which commit last changed a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlameOptions {
+    pub ignore_whitespace: bool,
+    pub movement: BlameMovement,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlameMovement {
+    #[default]
+    None,
+    WithinFile,
+    AcrossFiles,
+}
+
+impl Default for BlameOptions {
+    fn default() -> Self {
+        Self {
+            ignore_whitespace: true,
+            movement: BlameMovement::None,
+        }
+    }
+}
+
+impl BlameOptions {
+    fn arguments(self) -> impl Iterator<Item = &'static str> {
+        let whitespace = self.ignore_whitespace.then_some("-w");
+        let movement = match self.movement {
+            BlameMovement::None => None,
+            BlameMovement::WithinFile => Some("-M"),
+            BlameMovement::AcrossFiles => Some("-C"),
+        };
+        whitespace.into_iter().chain(movement)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Blame {
     pub entries: Vec<BlameEntry>,
@@ -26,8 +63,10 @@ impl Blame {
         path: &RepoPath,
         content: &Rope,
         line_ending: LineEnding,
+        options: BlameOptions,
     ) -> Result<Self> {
-        let entries = run_git_blame(git, path, BlameSource::Contents(content, line_ending)).await?;
+        let source = BlameSource::Contents(content, line_ending);
+        let entries = run_git_blame(git, path, source, options).await?;
         Self::with_commit_details(git, entries).await
     }
 
@@ -35,8 +74,9 @@ impl Blame {
         git: &GitBinary,
         path: &RepoPath,
         revision: Oid,
+        options: BlameOptions,
     ) -> Result<Self> {
-        let entries = run_git_blame(git, path, BlameSource::Revision(revision)).await?;
+        let entries = run_git_blame(git, path, BlameSource::Revision(revision), options).await?;
         Self::with_commit_details(git, entries).await
     }
 
@@ -85,11 +125,15 @@ async fn run_git_blame(
     git: &GitBinary,
     path: &RepoPath,
     source: BlameSource<'_>,
+    options: BlameOptions,
 ) -> Result<Vec<BlameEntry>> {
     let mut child = {
         let span = ztracing::debug_span!("spawning git-blame command", path = path.as_unix_str());
         let _enter = span.enter();
         let mut args = vec!["blame", "--incremental"];
+        for argument in options.arguments() {
+            args.push(argument);
+        }
         let revision_string;
         match source {
             BlameSource::Contents(..) => args.extend(["--contents", "-"]),

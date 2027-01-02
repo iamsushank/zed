@@ -1049,12 +1049,14 @@ pub trait GitRepository: Send + Sync {
         path: RepoPath,
         content: Rope,
         line_ending: LineEnding,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>>;
 
     fn blame_at_revision(
         &self,
         path: RepoPath,
         revision: Oid,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>>;
 
     /// Returns the absolute path to the repository. For worktrees, this will be the path to the
@@ -3113,13 +3115,14 @@ impl GitRepository for RealGitRepository {
         path: RepoPath,
         content: Rope,
         line_ending: LineEnding,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>> {
         let git = self.git_binary_in_worktree();
 
         self.executor
             .spawn(async move {
                 let git = git?;
-                crate::blame::Blame::for_path(&git, &path, &content, line_ending).await
+                crate::blame::Blame::for_path(&git, &path, &content, line_ending, options).await
             })
             .boxed()
     }
@@ -3128,13 +3131,14 @@ impl GitRepository for RealGitRepository {
         &self,
         path: RepoPath,
         revision: Oid,
+        options: crate::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<crate::blame::Blame>> {
         let git = self.git_binary_in_worktree();
 
         self.executor
             .spawn(async move {
                 let git = git?;
-                crate::blame::Blame::for_path_at_revision(&git, &path, revision).await
+                crate::blame::Blame::for_path_at_revision(&git, &path, revision, options).await
             })
             .boxed()
     }
@@ -7319,7 +7323,11 @@ mod tests {
         let second_sha = git_command_output(repo_dir.path(), ["rev-parse", "HEAD"]);
 
         let blame_at_head = repo
-            .blame_at_revision(repo_path(file_name), second_sha.parse().unwrap())
+            .blame_at_revision(
+                repo_path(file_name),
+                second_sha.parse().unwrap(),
+                crate::blame::BlameOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7347,7 +7355,11 @@ mod tests {
         );
 
         let blame_at_first = repo
-            .blame_at_revision(repo_path(file_name), first_sha.parse().unwrap())
+            .blame_at_revision(
+                repo_path(file_name),
+                first_sha.parse().unwrap(),
+                crate::blame::BlameOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7358,6 +7370,69 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(first_sha.clone(), 0..1)]
         );
+    }
+
+    #[gpui::test]
+    async fn test_blame_options(cx: &mut TestAppContext) {
+        use crate::blame::{BlameMovement, BlameOptions};
+
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_init_repo(repo_dir.path());
+        let moved = "a long line which is moved to another place in this file\n";
+        let kept = "a long line which stays where it has been all along\n";
+        fs::write(repo_dir.path().join("file.txt"), format!("{moved}{kept}")).unwrap();
+        git_command(repo_dir.path(), ["add", "-A"]);
+        git_command(repo_dir.path(), ["commit", "-m", "First commit"]);
+        let first_sha = git_command_output(repo_dir.path(), ["rev-parse", "HEAD"]);
+        let repo = RealGitRepository::new(
+            &repo_dir.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        let committed_lines = async |content: String, options: BlameOptions| {
+            repo.blame(
+                repo_path("file.txt"),
+                Rope::from(content),
+                LineEnding::Unix,
+                options,
+            )
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|entry| entry.sha.to_string() == first_sha)
+            .map(|entry| entry.range.len())
+            .sum::<usize>()
+        };
+
+        let indented = format!("    {moved}{kept}");
+        assert_eq!(
+            committed_lines(indented.clone(), BlameOptions::default()).await,
+            2
+        );
+        let keep_whitespace = BlameOptions {
+            ignore_whitespace: false,
+            movement: BlameMovement::None,
+        };
+        assert_eq!(committed_lines(indented, keep_whitespace).await, 1);
+
+        let swapped = format!("{kept}{moved}");
+        assert_eq!(
+            committed_lines(swapped.clone(), BlameOptions::default()).await,
+            1
+        );
+        for movement in [BlameMovement::WithinFile, BlameMovement::AcrossFiles] {
+            let options = BlameOptions {
+                ignore_whitespace: true,
+                movement,
+            };
+            assert_eq!(committed_lines(swapped.clone(), options).await, 2);
+        }
     }
 
     #[gpui::test]
@@ -7384,6 +7459,7 @@ mod tests {
                 repo_path("untracked.txt"),
                 Rope::from("line\n".repeat(1 << 20)),
                 LineEnding::Unix,
+                crate::blame::BlameOptions::default(),
             )
             .await
             .unwrap();

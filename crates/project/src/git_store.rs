@@ -35,14 +35,15 @@ use futures::{
     future::{self, BoxFuture, Shared},
     stream::{self, FuturesOrdered, FuturesUnordered},
 };
+use git::blame::{BlameMovement, BlameOptions};
 use git::{
-    rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
     operation::{
         CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
     },
     parse_git_remote_url,
+    rebase::{RebaseRange, RebaseStep},
     repository::{
         Branch, BranchesScanResult, CommitData, CommitDetails, CommitFileStatus, CommitOptions,
         CreateWorktreeTarget, DiffStatType, DiffType, FetchOptions, FileHistoryChangedFileSets,
@@ -2338,6 +2339,7 @@ impl GitStore {
         &self,
         buffer: &Entity<Buffer>,
         version: Option<clock::Global>,
+        options: BlameOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<Blame>>> {
         let buffer = buffer.read(cx);
@@ -2358,6 +2360,7 @@ impl GitStore {
             repo_path.clone(),
             buffer,
             content.clone(),
+            options,
             cx,
         );
 
@@ -2372,7 +2375,7 @@ impl GitStore {
                 .map_err(|err| anyhow::anyhow!(err))?;
             match repository_state {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => backend
-                    .blame(repo_path.clone(), content, line_ending)
+                    .blame(repo_path.clone(), content, line_ending, options)
                     .await
                     .with_context(|| format!("Failed to blame {:?}", repo_path.as_ref()))
                     .map(Some),
@@ -2382,6 +2385,8 @@ impl GitStore {
                             project_id: project_id.to_proto(),
                             buffer_id: buffer_id.into(),
                             version: serialize_version(&version),
+                            keep_whitespace: !options.ignore_whitespace,
+                            movement: blame_movement_to_proto(options.movement),
                         })
                         .await?;
                     Ok(deserialize_blame_buffer_response(response))
@@ -2407,6 +2412,7 @@ impl GitStore {
             repo_path,
             buffer,
             buffer.as_rope().clone(),
+            BlameOptions::default(),
             cx,
         )
     }
@@ -5065,9 +5071,11 @@ impl GitStore {
                 buffer.wait_for_version(version.clone())
             })
             .await?;
+        let options =
+            blame_options_from_proto(envelope.payload.keep_whitespace, envelope.payload.movement);
         let blame = this
             .update(&mut cx, |this, cx| {
-                this.blame_buffer(&buffer, Some(version), cx)
+                this.blame_buffer(&buffer, Some(version), options, cx)
             })
             .await?;
         Ok(serialize_blame_buffer_response(blame))
@@ -5085,11 +5093,13 @@ impl GitStore {
             .revision
             .parse::<git::Oid>()
             .with_context(|| format!("invalid revision {:?}", envelope.payload.revision))?;
+        let options =
+            blame_options_from_proto(envelope.payload.keep_whitespace, envelope.payload.movement);
         let (content, blame) = this
             .update(&mut cx, |this, cx| {
                 let repository = this.repositories().get(&repository_id)?;
                 Some(repository.update(cx, |repository, cx| {
-                    repository.blame_buffer_at_revision(path, revision, cx)
+                    repository.blame_buffer_at_revision(path, revision, options, cx)
                 }))
             })
             .context("missing repository")?
@@ -10600,9 +10610,7 @@ impl Repository {
                         ..
                     }) => {
                         let commits = commits.iter().map(ToString::to_string).collect();
-                        backend
-                            .apply_commits(operation, commits, environment)
-                            .await
+                        backend.apply_commits(operation, commits, environment).await
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Not supported for remote projects yet")
@@ -10613,10 +10621,7 @@ impl Repository {
     }
 
     /// The commits from the oldest of `commits` up to HEAD, which a rebase would rewrite.
-    pub fn rebase_range(
-        &mut self,
-        commits: Vec<Oid>,
-    ) -> oneshot::Receiver<Result<RebaseRange>> {
+    pub fn rebase_range(&mut self, commits: Vec<Oid>) -> oneshot::Receiver<Result<RebaseRange>> {
         self.send_job("rebase_range", None, move |repo, _cx| async move {
             match repo {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
@@ -11211,6 +11216,7 @@ impl Repository {
         &mut self,
         path: RepoPath,
         revision: Oid,
+        options: BlameOptions,
         cx: &App,
     ) -> Task<Result<(String, git::blame::Blame)>> {
         let repository_id = self.snapshot.id;
@@ -11221,7 +11227,7 @@ impl Repository {
                     RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
                         let content_task = backend
                             .load_revisions(vec![format!("{revision}:{}", path.as_unix_str())]);
-                        let blame_task = backend.blame_at_revision(path.clone(), revision);
+                        let blame_task = backend.blame_at_revision(path.clone(), revision, options);
                         let (mut contents, blame) = futures::try_join!(content_task, blame_task)?;
                         let content = contents.pop().flatten().with_context(|| {
                             format!(
@@ -11239,6 +11245,8 @@ impl Repository {
                                 repository_id: repository_id.0,
                                 path: path.as_unix_str().to_owned(),
                                 revision: revision.to_string(),
+                                keep_whitespace: !options.ignore_whitespace,
+                                movement: blame_movement_to_proto(options.movement),
                             })
                             .await?;
                         let blame = blame_from_proto(
@@ -12534,11 +12542,31 @@ impl Repository {
     }
 }
 
+fn blame_movement_to_proto(movement: BlameMovement) -> u32 {
+    match movement {
+        BlameMovement::None => 0,
+        BlameMovement::WithinFile => 1,
+        BlameMovement::AcrossFiles => 2,
+    }
+}
+
+fn blame_options_from_proto(keep_whitespace: bool, movement: u32) -> BlameOptions {
+    BlameOptions {
+        ignore_whitespace: !keep_whitespace,
+        movement: match movement {
+            1 => BlameMovement::WithinFile,
+            2 => BlameMovement::AcrossFiles,
+            _ => BlameMovement::None,
+        },
+    }
+}
+
 fn blame_at_head(
     repo: &Repository,
     repo_path: RepoPath,
     buffer: &Buffer,
     content: Rope,
+    options: BlameOptions,
     cx: &App,
 ) -> Task<Result<Option<Blame>>> {
     if buffer.encoding() == UTF_8 && !buffer.has_bom() {
@@ -12590,7 +12618,7 @@ fn blame_at_head(
         let is_unchanged = content.chunks().equals_str(&head.text);
 
         let Some(blame) = backend
-            .blame_at_revision(repo_path.clone(), revision)
+            .blame_at_revision(repo_path.clone(), revision, options)
             .await
             .with_context(|| format!("Failed to blame {:?}", repo_path.as_ref()))
             .log_err()

@@ -1330,6 +1330,7 @@ impl GitRepository for FakeGitRepository {
         path: RepoPath,
         _content: Rope,
         _line_ending: LineEnding,
+        _options: git::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<git::blame::Blame>> {
         self.with_state_async(false, move |state| {
             state
@@ -1344,6 +1345,7 @@ impl GitRepository for FakeGitRepository {
         &self,
         path: RepoPath,
         revision: Oid,
+        _options: git::blame::BlameOptions,
     ) -> BoxFuture<'_, Result<git::blame::Blame>> {
         self.with_state_async(false, move |state| {
             state
