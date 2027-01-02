@@ -2175,8 +2175,10 @@ impl GitGraph {
             BranchSidebarTarget::Source(log_source) if *log_source == self.log_source
         );
         let target = row.target.clone();
+        let key = row.key.clone();
         h_flex()
             .id(ElementId::Name(row.key.clone()))
+            .debug_selector(move || format!("git-sidebar-row-{key}"))
             .h(spec_rems(24.))
             .flex_none()
             .w_full()
@@ -2615,6 +2617,7 @@ impl GitGraph {
             )
             .child(
                 v_flex()
+                    .debug_selector(|| "git-sidebar-tree".into())
                     .track_focus(&self.branch_tree_focus)
                     .flex_1()
                     .min_h_0()

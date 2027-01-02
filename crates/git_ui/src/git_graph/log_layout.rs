@@ -2234,6 +2234,41 @@ mod tests {
             assert!(drawn > 0 && drawn < 200, "{drawn}");
         });
 
+        // The rows are 24 high, 12 from the sides and touch each other, as in the reference design.
+        let pixel = cx.update(|window, _| spec_rems(1.).to_pixels(window.rem_size()));
+        let padding = cx.update(|window, _| rems(0.25).to_pixels(window.rem_size()));
+        let tree = cx.debug_bounds("git-sidebar-tree").unwrap();
+        let head = cx
+            .debug_bounds("git-sidebar-row-git-graph-sidebar-head")
+            .unwrap();
+        let local = cx.debug_bounds("git-sidebar-row-local").unwrap();
+        let close = |left: Pixels, right: Pixels| (left - right).abs() < px(1.);
+        assert!(close(head.size.height, pixel * 24.), "{head:?}");
+        assert!(close(local.top(), head.bottom()), "{head:?} {local:?}");
+        assert!(
+            close(head.left() - tree.left(), pixel * 12.),
+            "{head:?} {tree:?}"
+        );
+        assert!(
+            close(tree.right() - head.right(), pixel * 12.),
+            "{head:?} {tree:?}"
+        );
+        assert!(close(head.top() - tree.top(), padding), "{head:?} {tree:?}");
+
+        graph.update(cx, |graph, cx| {
+            let last = graph.sidebar_content(cx).rows.len() - 1;
+            graph
+                .sidebar_scroll_handle
+                .scroll_to_item(last, ScrollStrategy::Bottom);
+        });
+        draw(cx);
+        draw(cx);
+        let last = cx
+            .debug_bounds("git-sidebar-row-git-graph-sidebar-branch-tags-n0000")
+            .expect("the last tag after scrolling to it");
+        assert!(last.bottom() <= tree.bottom() + px(1.), "{last:?} {tree:?}");
+        assert!(cx.debug_bounds("git-sidebar-row-local").is_none());
+
         graph.update_in(cx, |graph, window, cx| {
             graph.branch_sidebar_filter.update(cx, |editor, cx| {
                 editor.set_text("n1999", window, cx);
