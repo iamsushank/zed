@@ -114,11 +114,13 @@ impl ChangePopup {
                 };
                 let action = ShowChangeDiff {
                     buffer_id: hunk.buffer_id.into(),
-                    row: hunk.buffer_range.start.to_point(&buffer.read(cx).snapshot()).row,
+                    row: hunk
+                        .buffer_range
+                        .start
+                        .to_point(&buffer.read(cx).snapshot())
+                        .row,
                 };
-                editor
-                    .focus_handle(cx)
-                    .dispatch_action(&action, window, cx);
+                editor.focus_handle(cx).dispatch_action(&action, window, cx);
             })
             .log_err();
     }
@@ -600,7 +602,7 @@ mod tests {
                 .row()
                 .0 as f32;
             point(
-                bounds.left() + px(1.),
+                bounds.left() + editor.gutter_dimensions.change_lane_start() + px(1.),
                 bounds.top() + line_height * (top + 0.5),
             )
         });
