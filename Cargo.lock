@@ -21589,6 +21589,8 @@ dependencies = [
  "copilot",
  "copilot_chat",
  "copilot_ui",
+ "core-foundation",
+ "core-foundation-sys",
  "coverage",
  "crashes",
  "dap_adapters",

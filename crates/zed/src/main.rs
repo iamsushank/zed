@@ -196,6 +196,38 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
         .detach();
     }
 }
+/// By default macOS makes the strokes of text thicker. The design is made for text without that,
+/// the way browsers draw it. What the user chose for the system or for this app stays.
+///
+/// Has to run before the first text is drawn, because GPUI reads the value only once.
+#[cfg(target_os = "macos")]
+fn turn_off_font_smoothing_by_default() {
+    use core_foundation::{
+        base::{CFType, TCFType},
+        number::CFNumber,
+        string::CFString,
+    };
+    use core_foundation_sys::preferences::{
+        CFPreferencesCopyAppValue, CFPreferencesSetAppValue, kCFPreferencesCurrentApplication,
+    };
+
+    let key = CFString::new("AppleFontSmoothing");
+    let chosen = unsafe {
+        CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesCurrentApplication)
+    };
+    if chosen.is_null() {
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                CFNumber::from(0).as_CFTypeRef(),
+                kCFPreferencesCurrentApplication,
+            );
+        }
+    } else {
+        drop(unsafe { CFType::wrap_under_create_rule(chosen) });
+    }
+}
+
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn main() {
@@ -340,6 +372,9 @@ fn main() {
 
     #[cfg(windows)]
     check_for_conpty_dll();
+
+    #[cfg(target_os = "macos")]
+    turn_off_font_smoothing_by_default();
 
     let app = build_application()
         .with_assets(Assets)
