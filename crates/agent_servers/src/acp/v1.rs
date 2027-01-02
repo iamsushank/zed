@@ -10875,7 +10875,7 @@ fn handle_session_notification(
     ) && !ctx.accepts_subagent_updates
     {
         log::warn!(
-            "Ignoring a subagents update for {session_id:?}: Zed did not advertise the subagents capability"
+            "Ignoring a subagents update for {session_id:?}: the subagents capability was not advertised"
         );
         return;
     }

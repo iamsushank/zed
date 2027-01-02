@@ -1,4 +1,4 @@
-//! The Zed Rust Extension API allows you write extensions for [Zed](https://zed.dev/) in Rust.
+//! The API for plugins that are written in Rust.
 
 pub mod http_client;
 pub mod process;
