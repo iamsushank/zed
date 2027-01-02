@@ -47,7 +47,7 @@ impl PushPreview {
 
     pub fn has_remote_branch(&self, remote: &str, target: &str) -> bool {
         let name = format!("{remote}/{target}");
-        self.remote_branches.iter().any(|branch| *branch == name)
+        self.remote_branches.contains(&name)
     }
 }
 

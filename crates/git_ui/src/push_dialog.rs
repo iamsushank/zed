@@ -1864,7 +1864,7 @@ async fn push_one(
     workspace: &WeakEntity<Workspace>,
     push: PlannedPush,
     cx: &mut AsyncWindowContext,
-) -> Result<Pushed, FailedPush> {
+) -> Result<Pushed, Box<FailedPush>> {
     let result = match push.request.arguments() {
         Ok(arguments) => {
             run_command(
@@ -1884,7 +1884,7 @@ async fn push_one(
             output,
             push,
         }),
-        Err(error) => Err(FailedPush { push, error }),
+        Err(error) => Err(Box::new(FailedPush { push, error })),
     }
 }
 
@@ -1996,7 +1996,7 @@ async fn run_pushes(
         for push in pending {
             match push_one(&workspace, push, cx).await {
                 Ok(result) => pushed.push(result),
-                Err(failure) => failures.push(failure),
+                Err(failure) => failures.push(*failure),
             }
         }
         if failures.is_empty() {
@@ -2033,7 +2033,7 @@ async fn run_pushes(
                     match push_one(&workspace, push, cx).await {
                         Ok(result) => pushed.push(result),
                         Err(failure) => {
-                            report_failures(&workspace, vec![failure], is_multiple, cx).await
+                            report_failures(&workspace, vec![*failure], is_multiple, cx).await
                         }
                     }
                 }
