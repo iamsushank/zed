@@ -4544,7 +4544,8 @@ impl EditorElement {
         }
 
         // Don't show hover popovers when context menu is open to avoid overlap
-        let has_context_menu = self.editor.read(cx).mouse_context_menu.is_some();
+        let has_context_menu = self.editor.read(cx).mouse_context_menu.is_some()
+            || self.editor.read(cx).change_popup.is_some();
         if has_context_menu {
             return;
         }

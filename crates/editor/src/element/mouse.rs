@@ -14,6 +14,7 @@ use project::DisableAiSettings;
 use settings::Settings;
 use sum_tree::Bias;
 use text::SelectionGoal;
+use ui::prelude::spec_rems;
 use util::{RangeExt, debug_panic};
 
 use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
@@ -278,6 +279,63 @@ impl EditorElement {
         }
     }
 
+    fn layout_change_popup(
+        &self,
+        editor_snapshot: &EditorSnapshot,
+        content_origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let popup = self.editor.read(cx).change_popup.clone()?;
+        let line_height = self.style.text.line_height_in_pixels(window.rem_size());
+        let (line, deletion_only, height) = {
+            let popup = popup.read(cx);
+            (
+                popup.line,
+                popup.deletion_only,
+                popup.estimated_height(line_height, window.rem_size()),
+            )
+        };
+        let (line_origin, right) = self.editor.update(cx, |editor, cx| {
+            Some((
+                editor.to_pixel_point(line, editor_snapshot, window, cx)?,
+                editor.last_bounds?.right(),
+            ))
+        })?;
+        let line_origin = content_origin + line_origin;
+        let x = line_origin.x.max(content_origin.x);
+        let below = if deletion_only {
+            line_origin.y
+        } else {
+            line_origin.y + line_height
+        };
+        let viewport = window.viewport_size();
+        // Above the line when there is no room under it, so that the line stays visible.
+        let (y, anchor) =
+            if below + height > viewport.height && line_origin.y - height >= Pixels::ZERO {
+                (line_origin.y - px(2.), gpui::Anchor::BottomLeft)
+            } else {
+                (below + px(2.), gpui::Anchor::TopLeft)
+            };
+        let max_width = spec_rems(720.)
+            .to_pixels(window.rem_size())
+            .min((right - x).max(spec_rems(240.).to_pixels(window.rem_size())))
+            .min(viewport.width - px(16.));
+        popup.update(cx, |popup, _| popup.max_width = max_width);
+
+        let mut element = deferred(
+            anchored()
+                .position(point(x, y))
+                .child(popup)
+                .anchor(anchor)
+                .snap_to_window_with_margin(px(8.)),
+        )
+        .with_priority(1)
+        .into_any();
+        element.prepaint_as_root(point(x, y), AvailableSpace::min_size(), window, cx);
+        Some(element)
+    }
+
     pub(super) fn layout_mouse_context_menu(
         &self,
         editor_snapshot: &EditorSnapshot,
@@ -286,6 +344,9 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
+        if self.editor.read(cx).mouse_context_menu.is_none() {
+            return self.layout_change_popup(editor_snapshot, content_origin, window, cx);
+        }
         let position = self.editor.update(cx, |editor, cx| {
             let visible_start_point = editor.display_to_pixel_point(
                 DisplayPoint::new(visible_range.start, 0),
@@ -599,7 +660,23 @@ impl EditorElement {
                         .then(|| multi_buffer_range.clone()),
                 })
         {
-            editor.toggle_single_diff_hunk(hovered_hunk, cx);
+            // A view of nothing but differences has its blocks open already.
+            if editor.buffer().read(cx).all_diff_hunks_expanded() || !editor.mode().is_full() {
+                editor.toggle_single_diff_hunk(hovered_hunk, cx);
+            } else {
+                let row = point_for_position.previous_valid.row();
+                let clicked_row = position_map
+                    .snapshot
+                    .display_point_to_point(DisplayPoint::new(row, 0), Bias::Left)
+                    .row;
+                editor.open_change_popup(
+                    hovered_hunk.start,
+                    Some(MultiBufferRow(clicked_row)),
+                    window,
+                    cx,
+                );
+                window.prevent_default();
+            }
             cx.notify();
             return;
         } else if gutter_hitbox.is_hovered(window) {
