@@ -79,6 +79,7 @@ pub struct PlatformTitleBar {
     button_layout: Option<WindowButtonLayout>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     tint: Option<Hsla>,
+    on_frame: bool,
 }
 
 impl PlatformTitleBar {
@@ -95,6 +96,7 @@ impl PlatformTitleBar {
             button_layout: None,
             multi_workspace: None,
             tint: None,
+            on_frame: false,
         }
     }
 
@@ -132,6 +134,11 @@ impl PlatformTitleBar {
     }
 
     /// The colour that glows behind the project widget at the start of the title bar.
+    /// Leaves the background to the window frame behind the title bar.
+    pub fn set_on_frame(&mut self, on_frame: bool) {
+        self.on_frame = on_frame;
+    }
+
     pub fn set_tint(&mut self, tint: Option<Hsla>) {
         self.tint = tint;
     }
@@ -380,7 +387,7 @@ impl Render for PlatformTitleBar {
                     .border(theme::CLIENT_SIDE_DECORATION_BORDER)
                     .border_color(titlebar_color),
             })
-            .bg(titlebar_color)
+            .when(!self.on_frame, |this| this.bg(titlebar_color))
             .content_stretch()
             .child(
                 div()

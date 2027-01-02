@@ -305,6 +305,12 @@ impl Render for TitleBar {
         }
 
         let toolbar_gap = spec_rems(10.);
+        // With islands the glow is painted behind the whole frame, from where the project
+        // badge is laid out; the title bar must not cover it.
+        let islands = workspace::WorkspaceSettings::get_global(cx).islands_layout;
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.read(cx).project_glow().set(None);
+        }
         let project_tint = title_bar_settings
             .main_toolbar
             .then(|| {
@@ -314,7 +320,7 @@ impl Render for TitleBar {
                 })
             })
             .flatten()
-            .filter(|_| title_bar_settings.show_project_items && !show_menus);
+            .filter(|_| !islands && title_bar_settings.show_project_items && !show_menus);
 
         children.push(
             h_flex()
@@ -384,6 +390,7 @@ impl Render for TitleBar {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
                 this.set_tint(None);
+                this.set_on_frame(false);
                 this.set_children(
                     self.application_menu
                         .clone()
@@ -413,6 +420,7 @@ impl Render for TitleBar {
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
                 this.set_tint(project_tint);
+                this.set_on_frame(islands);
                 this.set_children(children);
             });
             self.platform_titlebar.clone().into_any_element()

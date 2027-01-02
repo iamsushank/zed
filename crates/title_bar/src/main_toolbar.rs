@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, Rems,
-    SharedString, Styled, Task, TaskExt, Window, linear_color_stop, linear_gradient,
+    SharedString, Styled, Task, TaskExt, Window, canvas, linear_color_stop, linear_gradient,
 };
 use platform_title_bar::TitleBarSettings;
 use project::{Project, TaskSourceKind};
@@ -24,6 +24,7 @@ use crate::TitleBar;
 use workspace::{
     Workspace,
     tasks::{RunExecutor, run_executor_unavailable, run_executors_for},
+    welcome::ProjectGlow,
 };
 
 const MAX_RUN_CONFIGURATION_LABEL_LENGTH: usize = 32;
@@ -44,15 +45,14 @@ pub(crate) fn toolbar_chevron() -> Icon {
         .color(Color::Muted)
 }
 
-fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
-    let start = workspace::welcome::project_color(name);
-    let end = gpui::hsla(
-        (start.h + 0.06) % 1.0,
-        start.s,
-        (start.l - 0.08).max(0.22),
-        1.,
-    );
+fn render_project_avatar(
+    name: &str,
+    glow: Option<ProjectGlow>,
+    cx: &gpui::App,
+) -> impl IntoElement {
+    let (start, end) = workspace::welcome::project_colors(name);
     h_flex()
+        .relative()
         .flex_none()
         .justify_center()
         .size(spec_rems(20.))
@@ -66,6 +66,16 @@ fn render_project_avatar(name: &str, cx: &gpui::App) -> impl IntoElement {
         .text_size(spec_rems(13.))
         .text_color(gpui::white())
         .child(workspace::welcome::project_initials(name))
+        .when_some(glow, |this, glow| {
+            this.child(
+                canvas(
+                    move |bounds, _, _| glow.set(Some((bounds.center().x, start))),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
 }
 
 impl TitleBar {
@@ -83,6 +93,11 @@ impl TitleBar {
             Color::Muted
         };
 
+        let glow = self
+            .workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).project_glow());
+
         ButtonLike::new("project_name_trigger")
             .tab_index(0isize)
             .selected_style(ButtonStyle::Tinted(TintColor::Accent))
@@ -93,7 +108,7 @@ impl TitleBar {
                     .pr(spec_rems(2.))
                     .gap(spec_rems(6.))
                     .when(show_badge, |this| {
-                        this.child(render_project_avatar(display_name, cx))
+                        this.child(render_project_avatar(display_name, glow, cx))
                     })
                     .child(
                         h_flex()

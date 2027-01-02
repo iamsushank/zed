@@ -1668,7 +1668,7 @@ const STRIPE_WIDTH: gpui::Rems = spec_rems(40.);
 
 /// Rounds the corners of an island over its content: GPUI clips children to rectangles
 /// only, so a panel or pane painting a background would square them off.
-fn island_corners(cx: &App) -> Canvas<()> {
+fn island_corners(glow: welcome::ProjectGlow, cx: &App) -> Canvas<()> {
     let frame = cx.theme().colors().background;
     canvas(
         |_, _, _| {},
@@ -1685,6 +1685,7 @@ fn island_corners(cx: &App) -> Canvas<()> {
                 point(bounds.origin.x, far.y),
                 far,
             ] {
+                let frame = glow.frame_color(frame, corner + point(radius / 2., radius / 2.));
                 let mask = ContentMask {
                     bounds: Bounds::new(corner, corner_size),
                 };
@@ -1713,6 +1714,7 @@ struct StripeButtons {
 
 pub struct Workspace {
     weak_self: WeakEntity<Self>,
+    project_glow: welcome::ProjectGlow,
     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
     zoomed: Option<AnyWeakView>,
     previous_dock_drag_coordinates: Option<Point<Pixels>>,
@@ -2197,6 +2199,7 @@ impl Workspace {
 
         Workspace {
             weak_self: weak_handle.clone(),
+            project_glow: Default::default(),
             zoomed: None,
             zoomed_position: None,
             maximized_pane: None,
@@ -3068,6 +3071,10 @@ impl Workspace {
         for dock in [&self.left_dock, &self.bottom_dock, &self.right_dock] {
             dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         }
+    }
+
+    pub fn project_glow(&self) -> welcome::ProjectGlow {
+        self.project_glow.clone()
     }
 
     pub fn status_bar(&self) -> &Entity<StatusBar> {
@@ -8608,7 +8615,9 @@ impl Workspace {
                 container = container.h(size);
             }
             if WorkspaceSettings::get_global(cx).islands_layout {
-                let corners = island_corners(cx).absolute().inset_0();
+                let corners = island_corners(self.project_glow.clone(), cx)
+                    .absolute()
+                    .inset_0();
                 container = match position {
                     DockPosition::Left => container
                         .pr(dock::ISLAND_GAP)
@@ -8644,7 +8653,7 @@ impl Workspace {
             .py(spec_rems(6.))
             .gap(spec_rems(10.))
             .items_center()
-            .bg(colors.background)
+            .when(!islands, |this| this.bg(colors.background))
             .border_color(colors.border);
         let stripe = if islands {
             stripe
@@ -8847,8 +8856,11 @@ impl Workspace {
                 cx,
             ))
             .when(islands, |this| {
-                this.relative()
-                    .child(island_corners(cx).absolute().inset_0())
+                this.relative().child(
+                    island_corners(self.project_glow.clone(), cx)
+                        .absolute()
+                        .inset_0(),
+                )
             })
     }
 
@@ -9747,6 +9759,19 @@ impl Render for Workspace {
             .items_start()
             .text_color(colors.text)
             .overflow_hidden()
+            // The frame is one surface: the glow of the project lies behind the title bar,
+            // the stripes, the status bar and the gaps between the islands.
+            .when(islands, |this| {
+                let glow = self.project_glow.clone();
+                this.bg(colors.background).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, (), window, cx| glow.paint(window, cx),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             // Expose the title bar as an ARIA toolbar so region navigation
             // (FocusNextPart) can reach the top bar's controls and assistive
             // technology announces it as a toolbar. The contained controls form
@@ -9807,7 +9832,7 @@ impl Render for Workspace {
                             .child(
                                 div()
                                     .id("workspace")
-                                    .bg(colors.background)
+                                    .when(!islands, |this| this.bg(colors.background))
                                     .relative()
                                     .flex_1()
                                     .h_full()

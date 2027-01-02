@@ -6,7 +6,7 @@ use gpui::{
     Anchor, AnyView, App, Context, Decorations, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, Role, SharedString, Styled, Subscription, WeakEntity, Window,
 };
-use settings::{SettingsContent, update_settings_file};
+use settings::{Settings as _, SettingsContent, update_settings_file};
 use std::sync::Arc;
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
 use ui::{ContextMenu, Divider, IconPosition, Indicator, Tooltip, prelude::*, right_click_menu};
@@ -158,7 +158,11 @@ impl Render for StatusBar {
             .pb(px(3.))
             .text_size(spec_rems(13.))
             .text_color(cx.theme().colors().text_muted)
-            .bg(cx.theme().colors().status_bar_background)
+            // With islands the window frame, and the glow on it, show through.
+            .when(
+                !crate::WorkspaceSettings::get_global(cx).islands_layout,
+                |this| this.bg(cx.theme().colors().status_bar_background),
+            )
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
                 Decorations::Client { tiling, .. } => el

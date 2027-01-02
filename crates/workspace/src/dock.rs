@@ -1938,18 +1938,14 @@ impl Render for PanelButtons {
                                 }
                                 if is_stripe {
                                     let workspace = workspace_for_menu.clone();
-                                    menu = menu.separator().entry(
-                                        "Hide",
-                                        None,
-                                        move |window, cx| {
+                                    menu =
+                                        menu.separator().entry("Hide", None, move |window, cx| {
                                             workspace
                                                 .update(cx, |workspace, cx| {
-                                                    workspace
-                                                        .hide_stripe_button(name, window, cx)
+                                                    workspace.hide_stripe_button(name, window, cx)
                                                 })
                                                 .log_err();
-                                        },
-                                    );
+                                        });
                                 } else if let Some(hide) = panel_hide {
                                     menu = crate::status_bar::add_hide_button_entry(
                                         menu.separator(),

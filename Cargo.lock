@@ -21027,6 +21027,7 @@ dependencies = [
  "git",
  "gpui",
  "gpui_http_client",
+ "image",
  "itertools 0.14.0",
  "language",
  "log",
