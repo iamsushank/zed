@@ -7965,6 +7965,7 @@ impl GitPanel {
 
         workspace.update(cx, |workspace, cx| {
             let SuccessMessage { message, style } = remote_output::format_output(&action, info);
+            git::console::record(git::console::ConsoleKind::Info, &message);
             let workspace_weak = cx.weak_entity();
             let operation = action.name();
 

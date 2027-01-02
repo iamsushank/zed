@@ -8,14 +8,11 @@ use serde::{Deserialize, Serialize};
 const LANE_WIDTH: Pixels = px(14.);
 const LINE_WIDTH: Pixels = px(1.4);
 const NODE_RADIUS: Pixels = px(3.8);
-const HEAD_NODE_RADIUS: Pixels = px(5.);
+// A circle of radius 5 with a stroke of 1.5 around its edge in the reference design.
+const HEAD_RING_SIZE: Pixels = px(11.5);
 const HEAD_NODE_INNER_RADIUS: Pixels = px(2.5);
 const HEAD_NODE_BORDER: Pixels = px(1.5);
 const VIEW_OPTIONS_KEY: &str = "git_log_view_options";
-
-/// Every branch gets its own colour; they are computed, so they do not run out like the
-/// accents of a theme.
-pub(super) const LANE_COLOR_COUNT: usize = 255;
 
 // Sizes of the reference design, which is drawn with 13px text, scaled with the UI font.
 const ROW_HEIGHT: Rems = spec_rems(26.);
@@ -27,7 +24,7 @@ const COLUMN_MAX_WIDTH: f32 = 800.;
 const SUBJECT_BASIS_WIDTH: f32 = 220.;
 const ROW_SPACING: f32 = 8.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum LogColumn {
     Author,
     Date,
@@ -52,6 +49,44 @@ impl LogColumn {
             Self::Hash => 2,
         }
     }
+}
+
+/// A column of the commit list; `None` is the commit message, which takes the room that is left.
+type ColumnSlot = Option<LogColumn>;
+
+const DEFAULT_COLUMN_ORDER: [ColumnSlot; 4] = [
+    None,
+    Some(LogColumn::Author),
+    Some(LogColumn::Date),
+    Some(LogColumn::Hash),
+];
+
+fn column_title(slot: ColumnSlot) -> &'static str {
+    match slot {
+        None => "Commit",
+        Some(LogColumn::Author) => "Author",
+        Some(LogColumn::Date) => "Date",
+        Some(LogColumn::Hash) => "Hash",
+    }
+}
+
+/// `order` with `source` moved before or behind `target`.
+fn moved_column(
+    order: [ColumnSlot; 4],
+    source: ColumnSlot,
+    target: ColumnSlot,
+    after: bool,
+) -> [ColumnSlot; 4] {
+    if source == target {
+        return order;
+    }
+    let mut moved = order.to_vec();
+    moved.retain(|slot| *slot != source);
+    let Some(position) = moved.iter().position(|slot| *slot == target) else {
+        return order;
+    };
+    moved.insert(position + usize::from(after), source);
+    moved.try_into().unwrap_or(order)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,48 +121,77 @@ fn column_layout(row_width: f32, widths: [Option<f32>; 3]) -> ColumnLayout {
 }
 
 /// The widths after the divider on the left edge of `column` moved `distance` to the right.
-/// Only the columns on both sides of the divider change; the message takes up the rest.
+/// `order` holds the shown columns. Only the columns on both sides of the divider change; the
+/// message takes up the rest.
 fn resized_columns(
     widths: [u16; 3],
-    shown: [bool; 3],
-    column: LogColumn,
+    order: &[ColumnSlot],
+    column: ColumnSlot,
     distance: f32,
 ) -> [u16; 3] {
     let clamp = |width: f32| width.clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH).round();
     let mut resized = widths;
-    let index = column.index();
-    let Some(&width) = widths.get(index) else {
+    // The first column has no divider that could move.
+    let Some(previous) = order
+        .iter()
+        .position(|slot| *slot == column)
+        .and_then(|position| order.get(position.checked_sub(1)?))
+        .copied()
+    else {
         return widths;
     };
-    let previous = shown
-        .iter()
-        .take(index)
-        .rposition(|shown| *shown)
-        .and_then(|previous| Some((previous, *widths.get(previous)?)));
-    let new_width = match previous {
-        Some((previous, previous_width)) => {
-            let left = clamp(previous_width as f32 + distance);
-            if let Some(slot) = resized.get_mut(previous) {
-                *slot = left as u16;
-            }
-            clamp(width as f32 + previous_width as f32 - left)
+    let width_of = |column: LogColumn| widths.get(column.index()).map(|&width| width as f32);
+    let mut set = |column: LogColumn, width: f32| {
+        if let Some(slot) = resized.get_mut(column.index()) {
+            *slot = width as u16;
         }
-        None => clamp(width as f32 - distance),
     };
-    if let Some(slot) = resized.get_mut(index) {
-        *slot = new_width as u16;
+    match (previous, column) {
+        (Some(previous), Some(column)) => {
+            if let Some((previous_width, width)) = width_of(previous).zip(width_of(column)) {
+                let left = clamp(previous_width + distance);
+                set(previous, left);
+                set(column, clamp(width + previous_width - left));
+            }
+        }
+        (None, Some(column)) => {
+            if let Some(width) = width_of(column) {
+                set(column, clamp(width - distance));
+            }
+        }
+        (Some(previous), None) => {
+            if let Some(width) = width_of(previous) {
+                set(previous, clamp(width + distance));
+            }
+        }
+        (None, None) => {}
     }
     resized
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ColumnDrag {
-    column: LogColumn,
+    column: ColumnSlot,
     start_x: Pixels,
     widths: [u16; 3],
 }
 
 struct DraggedColumnDivider;
+
+/// A column header that is dragged to another place.
+struct DraggedColumnHeader {
+    column: ColumnSlot,
+}
+
+impl Render for DraggedColumnHeader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .rounded(px(4.))
+            .bg(cx.theme().colors().elevated_surface_background)
+            .child(Label::new(column_title(self.column)).color(Color::Muted))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -142,8 +206,12 @@ pub(super) struct LogViewOptions {
     highlight_merge_commits: bool,
     highlight_current_branch: bool,
     pub(super) group_branches_by_directory: bool,
+    pub(super) group_branches_by_repository: bool,
     /// Widths that the user chose, in the order of `LogColumn`.
     column_widths: [Option<u16>; 3],
+    column_order: [ColumnSlot; 4],
+    show_column_headers: bool,
+    show_column_dividers: bool,
 }
 
 impl Default for LogViewOptions {
@@ -159,7 +227,11 @@ impl Default for LogViewOptions {
             highlight_merge_commits: true,
             highlight_current_branch: true,
             group_branches_by_directory: true,
+            group_branches_by_repository: false,
             column_widths: [None; 3],
+            column_order: DEFAULT_COLUMN_ORDER,
+            show_column_headers: false,
+            show_column_dividers: false,
         }
     }
 }
@@ -175,10 +247,14 @@ const SHOW_OPTIONS: [ViewOption; 3] = [
         &mut options.references_on_the_left
     }),
 ];
-const COLUMN_OPTIONS: [ViewOption; 3] = [
+const COLUMN_OPTIONS: [ViewOption; 5] = [
     ("Author", |options| &mut options.show_author),
     ("Date", |options| &mut options.show_date),
     ("Hash", |options| &mut options.show_hash),
+    ("Column Headers", |options| &mut options.show_column_headers),
+    ("Column Dividers", |options| {
+        &mut options.show_column_dividers
+    }),
 ];
 const HIGHLIGHT_OPTIONS: [ViewOption; 3] = [
     ("My Commits", |options| &mut options.highlight_my_commits),
@@ -201,6 +277,28 @@ impl LogViewOptions {
 
     fn shown_columns(&self) -> [bool; 3] {
         [self.show_author, self.show_date, self.show_hash]
+    }
+
+    fn shows(&self, slot: ColumnSlot) -> bool {
+        slot.is_none_or(|column| {
+            self.shown_columns()
+                .get(column.index())
+                .is_some_and(|shown| *shown)
+        })
+    }
+
+    /// The shown columns from left to right.
+    fn shown_order(&self) -> Vec<ColumnSlot> {
+        // A stored order that lacks a column or names one twice is not one of ours.
+        let complete = DEFAULT_COLUMN_ORDER
+            .iter()
+            .all(|slot| self.column_order.contains(slot));
+        let order = if complete {
+            self.column_order
+        } else {
+            DEFAULT_COLUMN_ORDER
+        };
+        order.into_iter().filter(|&slot| self.shows(slot)).collect()
     }
 
     pub(super) fn load(cx: &App) -> Self {
@@ -390,7 +488,7 @@ fn ref_labels(
 struct GraphPiece {
     from: (f32, f32),
     to: (f32, f32),
-    color_idx: usize,
+    color: Hsla,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -405,13 +503,9 @@ impl RowGraph {
         self.lanes = self.lanes.max(lane.ceil() as usize + 1);
     }
 
-    fn push(&mut self, from: (f32, f32), to: (f32, f32), color_idx: usize) {
+    fn push(&mut self, from: (f32, f32), to: (f32, f32), color: Hsla) {
         self.reserve_lane(from.0.max(to.0));
-        self.pieces.push(GraphPiece {
-            from,
-            to,
-            color_idx,
-        });
+        self.pieces.push(GraphPiece { from, to, color });
     }
 }
 
@@ -421,31 +515,31 @@ struct RowGraphs {
 }
 
 impl RowGraphs {
-    fn push(&mut self, row: usize, from: (f32, f32), to: (f32, f32), color_idx: usize) {
+    fn push(&mut self, row: usize, from: (f32, f32), to: (f32, f32), color: Hsla) {
         if let Some(row) = row
             .checked_sub(self.range.start)
             .and_then(|index| self.rows.get_mut(index))
         {
-            row.push(from, to, color_idx);
+            row.push(from, to, color);
         }
     }
 
-    fn push_straight(&mut self, lane: f32, from_row: usize, to_row: usize, color_idx: usize) {
+    fn push_straight(&mut self, lane: f32, from_row: usize, to_row: usize, color: Hsla) {
         for row in from_row.max(self.range.start)..(to_row + 1).min(self.range.end) {
             let top = if row == from_row { 0.5 } else { 0. };
             let bottom = if row == to_row { 0.5 } else { 1. };
             if top < bottom {
-                self.push(row, (lane, top), (lane, bottom), color_idx);
+                self.push(row, (lane, top), (lane, bottom), color);
             }
         }
     }
 
-    fn push_diagonal(&mut self, from_lane: f32, to_lane: f32, to_row: usize, color_idx: usize) {
+    fn push_diagonal(&mut self, from_lane: f32, to_lane: f32, to_row: usize, color: Hsla) {
         let middle = (from_lane + to_lane) / 2.;
         if let Some(from_row) = to_row.checked_sub(1) {
-            self.push(from_row, (from_lane, 0.5), (middle, 1.), color_idx);
+            self.push(from_row, (from_lane, 0.5), (middle, 1.), color);
         }
-        self.push(to_row, (middle, 0.), (to_lane, 0.5), color_idx);
+        self.push(to_row, (middle, 0.), (to_lane, 0.5), color);
     }
 }
 
@@ -464,19 +558,18 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
         row.reserve_lane(commit.lane as f32);
     }
 
-    for line in &data.lines {
-        if line.full_interval.start >= graphs.range.end
-            || line.full_interval.end < graphs.range.start
-        {
-            continue;
-        }
-        let color_idx = line.color_idx;
+    let lines = match graphs.range.end.checked_sub(1) {
+        Some(last_row) => data.lines_touching(graphs.range.start, last_row),
+        None => Vec::new(),
+    };
+    for line in lines {
+        let color = line.color.get();
         let mut lane = line.child_column as f32;
         let mut row = line.full_interval.start;
         for segment in &line.segments {
             match segment {
                 CommitLineSegment::Straight { to_row } => {
-                    graphs.push_straight(lane, row, *to_row, color_idx);
+                    graphs.push_straight(lane, row, *to_row, color);
                     row = *to_row;
                 }
                 CommitLineSegment::Curve {
@@ -484,10 +577,10 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
                 } => {
                     let to_lane = *to_column as f32;
                     if *on_row > row {
-                        graphs.push_straight(lane, row, on_row - 1, color_idx);
-                        graphs.push_diagonal(lane, to_lane, *on_row, color_idx);
+                        graphs.push_straight(lane, row, on_row - 1, color);
+                        graphs.push_diagonal(lane, to_lane, *on_row, color);
                     } else {
-                        graphs.push(row, (lane, 0.5), (to_lane, 0.5), color_idx);
+                        graphs.push(row, (lane, 0.5), (to_lane, 0.5), color);
                     }
                     lane = to_lane;
                     row = *on_row;
@@ -498,26 +591,6 @@ fn row_graphs(data: &GraphData, range: Range<usize>) -> Vec<RowGraph> {
     graphs.rows
 }
 
-/// The colour that JetBrains IDEs give to a branch of the graph: the number picks a hue, and
-/// the saturation and brightness are always the same.
-fn lane_color(color_idx: usize) -> Hsla {
-    let channel = |factor: usize, offset: usize| ((color_idx * factor + offset) % 100 + 70) as f32;
-    let (red, green, blue) = (channel(200, 30), channel(130, 50), channel(90, 100));
-    let max = red.max(green).max(blue);
-    let delta = max - red.min(green).min(blue);
-    let hue = if delta == 0. {
-        0.
-    } else if max == red {
-        ((green - blue) / delta / 6.).rem_euclid(1.)
-    } else if max == green {
-        (2. + (blue - red) / delta) / 6.
-    } else {
-        (4. + (red - green) / delta) / 6.
-    };
-    // Saturation and brightness of 60% each, as lightness.
-    gpui::hsla(hue, 3. / 7., 0.42, 1.)
-}
-
 fn paint_circle(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
     let bounds = Bounds::centered_at(center, size(radius * 2., radius * 2.));
     window.paint_quad(fill(bounds, color).corner_radii(radius));
@@ -526,7 +599,7 @@ fn paint_circle(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut
 fn render_row_graph(
     graph: RowGraph,
     lane: usize,
-    color_idx: usize,
+    color: Hsla,
     is_head: bool,
     background: Hsla,
 ) -> impl IntoElement {
@@ -537,7 +610,7 @@ fn render_row_graph(
         };
         for piece in &graph.pieces {
             let (from, to) = (position(piece.from), position(piece.to));
-            let color = lane_color(piece.color_idx);
+            let color = piece.color;
             if from.x == to.x {
                 let line = Bounds::from_corners(
                     from - point(LINE_WIDTH / 2., px(0.)),
@@ -555,11 +628,10 @@ fn render_row_graph(
         }
 
         let center = position((lane as f32, 0.5));
-        let color = lane_color(color_idx);
         if is_head {
             window.paint_quad(quad(
-                Bounds::centered_at(center, size(HEAD_NODE_RADIUS * 2., HEAD_NODE_RADIUS * 2.)),
-                HEAD_NODE_RADIUS,
+                Bounds::centered_at(center, size(HEAD_RING_SIZE, HEAD_RING_SIZE)),
+                HEAD_RING_SIZE / 2.,
                 background,
                 HEAD_NODE_BORDER,
                 color,
@@ -654,6 +726,7 @@ impl GitGraph {
     ) {
         change(&mut self.view_options);
         self.view_options.save(cx);
+        self.invalidate_sidebar();
         cx.notify();
     }
 
@@ -705,6 +778,9 @@ impl GitGraph {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
             )
+            .flex()
+            .flex_col()
+            .children(self.render_column_headers(window, cx))
             .child(
                 Table::new(1)
                     .interactable(&self.table_interaction_state)
@@ -747,47 +823,11 @@ impl GitGraph {
                 (index, self.graph_data.commits.get(index).cloned())
             })
             .collect::<Vec<_>>();
-        let remote_names = repository
-            .as_ref()
-            .filter(|_| {
-                commits.iter().any(|(_, commit)| {
-                    commit
-                        .as_ref()
-                        .is_some_and(|commit| !commit.data.ref_names.is_empty())
-                })
-            })
-            .map(|repository| {
-                repository
-                    .read(cx)
-                    .branch_list
-                    .iter()
-                    .filter(|branch| branch.is_remote())
-                    .map(|branch| branch.name().to_string())
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
+        let remote_names = &self.graph_data.remote_branch_names;
         let marks_current_branch = self.marks_current_branch(cx);
         let is_focused = self.is_list_focused(window, cx);
-        // The list knows its width before it asks for the rows.
-        let row_width = self
-            .table_interaction_state
-            .read(cx)
-            .scroll_handle
-            .0
-            .borrow()
-            .last_item_size
-            .map_or(window.viewport_size().width, |size| size.item.width);
-        let pixel = spec_rems(1.).to_pixels(window.rem_size());
-        let shown = options.shown_columns();
-        let layout = column_layout(
-            row_width / pixel,
-            LogColumn::ALL.map(|column| {
-                shown
-                    .get(column.index())
-                    .is_some_and(|shown| *shown)
-                    .then(|| options.column_width(column) as f32)
-            }),
-        );
+        let (pixel, layout) = self.log_column_layout(window, cx);
+        let order = options.shown_order();
         let spacing = pixel * layout.spacing;
 
         commits
@@ -866,8 +906,9 @@ impl GitGraph {
                         .map_or(cx.theme().colors().editor_background, |color| {
                             cx.theme().colors().editor_background.blend(color)
                         });
-                    render_row_graph(graph, commit.lane, commit.color_idx, is_head, background)
+                    render_row_graph(graph, commit.lane, commit.color.get(), is_head, background)
                 });
+                let first = order.first().copied();
                 let column = |column: LogColumn, text: SharedString, weight: Option<FontWeight>| {
                     let width = layout.columns.get(column.index()).copied();
                     div()
@@ -883,10 +924,13 @@ impl GitGraph {
                                     .truncate(),
                             ),
                         )
-                        .child(self.render_column_divider(index, column, cx))
+                        .when(first != Some(Some(column)), |this| {
+                            this.child(self.render_column_divider(Some(index), Some(column), cx))
+                        })
                 };
 
                 let message = h_flex()
+                    .relative()
                     .flex_none()
                     .w(pixel * layout.subject)
                     .h_full()
@@ -902,7 +946,37 @@ impl GitGraph {
                             .overflow_hidden()
                             .child(subject),
                     )
-                    .children(references_after);
+                    .children(references_after)
+                    .when(first != Some(None), |this| {
+                        this.child(self.render_column_divider(Some(index), None, cx))
+                    });
+
+                let mut message = Some(message);
+                let mut cells = Vec::with_capacity(order.len());
+                for &slot in &order {
+                    match slot {
+                        None => cells.extend(message.take().map(IntoElement::into_any_element)),
+                        Some(LogColumn::Author) => cells.push(
+                            column(
+                                LogColumn::Author,
+                                author.clone(),
+                                is_mine.then_some(FontWeight::SEMIBOLD),
+                            )
+                            .into_any_element(),
+                        ),
+                        Some(LogColumn::Date) => cells.push(
+                            column(LogColumn::Date, time.clone().into(), None).into_any_element(),
+                        ),
+                        Some(LogColumn::Hash) => cells.push(
+                            column(
+                                LogColumn::Hash,
+                                commit.data.sha.display_short().into(),
+                                None,
+                            )
+                            .into_any_element(),
+                        ),
+                    }
+                }
 
                 vec![
                     h_flex()
@@ -910,58 +984,99 @@ impl GitGraph {
                         .w_full()
                         .px(spacing)
                         .gap(spacing)
-                        .child(message)
-                        .when(options.show_author, |row| {
-                            row.child(column(
-                                LogColumn::Author,
-                                author,
-                                is_mine.then_some(FontWeight::SEMIBOLD),
-                            ))
-                        })
-                        .when(options.show_date, |row| {
-                            row.child(column(LogColumn::Date, time.into(), None))
-                        })
-                        .when(options.show_hash, |row| {
-                            row.child(column(
-                                LogColumn::Hash,
-                                commit.data.sha.display_short().into(),
-                                None,
-                            ))
-                        })
+                        .children(cells)
                         .into_any_element(),
                 ]
             })
             .collect()
     }
 
-    /// The invisible strip on the left edge of a column, which resizes it.
+    /// The widths of the columns, in pixels of the reference design, and the size of one.
+    fn log_column_layout(&self, window: &Window, cx: &App) -> (Pixels, ColumnLayout) {
+        // The list knows its width before it asks for the rows.
+        let row_width = self
+            .table_interaction_state
+            .read(cx)
+            .scroll_handle
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(window.viewport_size().width, |size| size.item.width);
+        let pixel = spec_rems(1.).to_pixels(window.rem_size());
+        let options = self.view_options;
+        let layout = column_layout(
+            row_width / pixel,
+            LogColumn::ALL.map(|column| {
+                options
+                    .shows(Some(column))
+                    .then(|| options.column_width(column) as f32)
+            }),
+        );
+        (pixel, layout)
+    }
+
+    /// The strip on the left edge of a column, which resizes it. Its line is only painted if
+    /// dividers are turned on; the header, which has no commit, also shows a grip.
     fn render_column_divider(
         &self,
-        commit_index: usize,
-        column: LogColumn,
+        commit_index: Option<usize>,
+        slot: ColumnSlot,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let name = slot.map_or_else(|| "Commit".to_string(), |column| format!("{column:?}"));
+        let row = commit_index.map_or_else(|| "header".to_string(), |index| index.to_string());
+        let shows_line = self.view_options.show_column_dividers;
+        let colors = cx.theme().colors();
         div()
-            .id(("git-log-column-divider", commit_index * 3 + column.index()))
-            .debug_selector(|| format!("git-log-column-divider-{commit_index}-{column:?}"))
+            .id(SharedString::from(format!(
+                "git-log-column-divider-{row}-{name}"
+            )))
+            .debug_selector(|| format!("git-log-column-divider-{row}-{name}"))
             .absolute()
             .top_0()
             .left(spec_rems(-4.))
             .w(spec_rems(8.))
             .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_col_resize()
+            .when(shows_line, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(spec_rems(4.))
+                        .w(px(1.))
+                        .h_full()
+                        .bg(colors.border),
+                )
+                .when(commit_index.is_none(), |this| {
+                    this.child(
+                        div()
+                            .w(px(2.))
+                            .h(spec_rems(16.))
+                            .rounded(px(1.))
+                            .bg(colors.text_disabled),
+                    )
+                })
+            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if event.click_count == 2 {
-                        this.reset_column_width(column, cx);
+                        if let Some(column) = slot {
+                            this.reset_column_width(column, cx);
+                        }
                         return;
                     }
+                    // Escape reaches the list while the divider is dragged.
+                    window.focus(&this.focus_handle, cx);
                     let widths =
                         LogColumn::ALL.map(|column| this.view_options.column_width(column));
                     this.column_drag = Some(ColumnDrag {
-                        column,
+                        column: slot,
                         start_x: event.position.x,
                         widths,
                     });
@@ -971,6 +1086,179 @@ impl GitGraph {
             .on_drag(DraggedColumnDivider, |_, _, _, cx| cx.new(|_| gpui::Empty))
     }
 
+    /// The names of the columns, by which they are dragged to another place.
+    pub(super) fn render_column_headers(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.view_options.show_column_headers {
+            return None;
+        }
+        let (pixel, layout) = self.log_column_layout(window, cx);
+        let spacing = pixel * layout.spacing;
+        let order = self.view_options.shown_order();
+        let colors = cx.theme().colors();
+        let accent = colors.border_focused;
+        let cells = order.iter().enumerate().map(|(position, &slot)| {
+            let width = match slot {
+                None => layout.subject,
+                Some(column) => layout
+                    .columns
+                    .get(column.index())
+                    .copied()
+                    .unwrap_or_default(),
+            };
+            let source_of_drop = order.clone();
+            div()
+                .id(SharedString::from(format!(
+                    "git-log-column-header-{}",
+                    column_title(slot)
+                )))
+                .relative()
+                .flex_none()
+                .h_full()
+                .w(pixel * width)
+                .cursor_pointer()
+                .child(
+                    h_flex().size_full().pl(spacing).overflow_hidden().child(
+                        Label::new(column_title(slot))
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .when(position > 0, |this| {
+                    this.child(self.render_column_divider(None, slot, cx))
+                })
+                .drag_over::<DraggedColumnHeader>(move |style, _, _, _| {
+                    style.bg(accent.opacity(0.25))
+                })
+                .on_drag(
+                    DraggedColumnHeader { column: slot },
+                    move |_, _, window, cx| {
+                        cx.stop_propagation();
+                        window.refresh();
+                        cx.new(|_| DraggedColumnHeader { column: slot })
+                    },
+                )
+                .on_drop(
+                    cx.listener(move |this, dragged: &DraggedColumnHeader, _, cx| {
+                        let from = source_of_drop
+                            .iter()
+                            .position(|other| *other == dragged.column);
+                        let after = from.is_some_and(|from| from < position);
+                        this.move_column(dragged.column, slot, after, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.deploy_column_menu(event.position, slot, window, cx);
+                    }),
+                )
+        });
+        Some(
+            h_flex()
+                .flex_none()
+                .h(ROW_HEIGHT)
+                .w_full()
+                .px(spacing)
+                .gap(spacing)
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .children(cells.collect::<Vec<_>>())
+                .into_any_element(),
+        )
+    }
+
+    fn move_column(
+        &mut self,
+        source: ColumnSlot,
+        target: ColumnSlot,
+        after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_view_options(
+            |options| {
+                options.column_order = moved_column(options.column_order, source, target, after)
+            },
+            cx,
+        );
+    }
+
+    fn deploy_column_menu(
+        &mut self,
+        position: Point<Pixels>,
+        slot: ColumnSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.view_options.shown_order();
+        let index = order.iter().position(|other| *other == slot);
+        let left = index.and_then(|index| order.get(index.checked_sub(1)?).copied());
+        let right = index.and_then(|index| order.get(index + 1).copied());
+        let graph = cx.weak_entity();
+        let context_menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (label, target, after) in [("Move Left", left, false), ("Move Right", right, true)]
+            {
+                let graph = graph.clone();
+                if let Some(target) = target {
+                    menu = menu.entry(label, None, move |_, cx| {
+                        graph
+                            .update(cx, |graph, cx| graph.move_column(slot, target, after, cx))
+                            .log_err();
+                    });
+                }
+            }
+            if let Some(column) = slot {
+                let reset = graph.clone();
+                let hide = graph;
+                menu = menu
+                    .entry("Reset Width", None, move |_, cx| {
+                        reset
+                            .update(cx, |graph, cx| graph.reset_column_width(column, cx))
+                            .log_err();
+                    })
+                    .separator()
+                    .entry("Hide Column", None, move |_, cx| {
+                        hide.update(cx, |graph, cx| {
+                            graph.update_view_options(
+                                |options| match column {
+                                    LogColumn::Author => options.show_author = false,
+                                    LogColumn::Date => options.show_date = false,
+                                    LogColumn::Hash => options.show_hash = false,
+                                },
+                                cx,
+                            )
+                        })
+                        .log_err();
+                    });
+            }
+            menu
+        });
+        self.set_context_menu(context_menu, position, None, window, cx);
+    }
+
+    /// Ends a drag of a column or of its divider; false if there is none.
+    pub(super) fn cancel_column_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let resizing = self.column_drag.is_some();
+        self.finish_column_drag(cx);
+        let dragging = cx.has_active_drag();
+        if dragging {
+            cx.stop_active_drag(window);
+        }
+        resizing || dragging
+    }
+
     fn drag_column(&mut self, pointer_x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.column_drag else {
             return;
@@ -978,7 +1266,7 @@ impl GitGraph {
         let distance = (pointer_x - drag.start_x) / spec_rems(1.).to_pixels(window.rem_size());
         let resized = resized_columns(
             drag.widths,
-            self.view_options.shown_columns(),
+            &self.view_options.shown_order(),
             drag.column,
             distance,
         );
@@ -1138,6 +1426,10 @@ impl GitGraph {
                             let focus_handle = tab_focus_handle.clone();
                             Some(ContextMenu::build(window, cx, move |menu, _, _| {
                                 menu.context(focus_handle)
+                                    .action(
+                                        "In Tool Window",
+                                        crate::git_tool_window::OpenLogTab.boxed_clone(),
+                                    )
                                     .action("In Editor", Open.boxed_clone())
                             }))
                         },
@@ -1222,12 +1514,12 @@ impl GitGraph {
                         let graph = graph.clone();
                         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                             for (header, options) in [
-                                ("Show", SHOW_OPTIONS),
-                                ("Columns", COLUMN_OPTIONS),
-                                ("Highlight", HIGHLIGHT_OPTIONS),
+                                ("Show", SHOW_OPTIONS.as_slice()),
+                                ("Columns", COLUMN_OPTIONS.as_slice()),
+                                ("Highlight", HIGHLIGHT_OPTIONS.as_slice()),
                             ] {
                                 menu = menu.header(header);
-                                for (label, option) in options {
+                                for &(label, option) in options {
                                     let graph = graph.clone();
                                     let mut current = current;
                                     menu = menu.toggleable_entry(
@@ -1285,6 +1577,90 @@ pub(super) struct RecentFilters {
 }
 
 const RECENT_FILTERS_LIMIT: usize = 10;
+
+/// `RecentFilters` as they are kept between sessions.
+#[derive(Serialize, Deserialize)]
+struct StoredFilters {
+    branch: Option<String>,
+    path: Option<String>,
+    user: Option<String>,
+    date: Option<DateFilter>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    regex: bool,
+}
+
+fn recent_filters_key(work_directory: &std::path::Path) -> String {
+    format!(
+        "git_log_recent_filters:{}",
+        work_directory.to_string_lossy()
+    )
+}
+
+pub(super) fn load_recent_filters(
+    work_directory: &std::path::Path,
+    cx: &App,
+) -> Vec<RecentFilters> {
+    KeyValueStore::global(cx)
+        .read_kvp(&recent_filters_key(work_directory))
+        .log_err()
+        .flatten()
+        .and_then(|stored| serde_json::from_str::<Vec<StoredFilters>>(&stored).log_err())
+        .unwrap_or_default()
+        .into_iter()
+        .take(RECENT_FILTERS_LIMIT)
+        .map(|stored| RecentFilters {
+            log_source: match (stored.branch, stored.path) {
+                (Some(branch), _) => LogSource::Branch(branch.into()),
+                (None, Some(path)) => RepoPath::new(&path)
+                    .log_err()
+                    .map_or(LogSource::All, LogSource::Path),
+                (None, None) => LogSource::All,
+            },
+            user: stored.user.map(Into::into),
+            date: stored.date,
+            text: stored.text,
+            regex: stored.regex,
+        })
+        .collect()
+}
+
+/// Writes after `previous`: tasks of their own may run in any order, and an older list must not
+/// end up over a newer one.
+fn save_recent_filters(
+    work_directory: &std::path::Path,
+    filters: &[RecentFilters],
+    previous: Task<()>,
+    cx: &App,
+) -> Task<()> {
+    let stored = filters
+        .iter()
+        .map(|filters| StoredFilters {
+            branch: match &filters.log_source {
+                LogSource::Branch(name) => Some(name.to_string()),
+                _ => None,
+            },
+            path: match &filters.log_source {
+                LogSource::Path(path) => Some(path.as_unix_str().to_string()),
+                _ => None,
+            },
+            user: filters.user.as_ref().map(ToString::to_string),
+            date: filters.date,
+            text: filters.text.clone(),
+            regex: filters.regex,
+        })
+        .collect::<Vec<_>>();
+    let Some(serialized) = serde_json::to_string(&stored).log_err() else {
+        return previous;
+    };
+    let key = recent_filters_key(work_directory);
+    let store = KeyValueStore::global(cx);
+    cx.background_spawn(async move {
+        previous.await;
+        store.write_kvp(key, serialized).await.log_err();
+    })
+}
 
 impl RecentFilters {
     fn label(&self) -> String {
@@ -1394,6 +1770,15 @@ impl GitGraph {
         self.recent_filters.retain(|recent| *recent != filters);
         self.recent_filters.insert(0, filters);
         self.recent_filters.truncate(RECENT_FILTERS_LIMIT);
+        if let Some(repository) = self.get_repository(cx) {
+            let previous = std::mem::replace(&mut self.saving_filters, Task::ready(()));
+            self.saving_filters = save_recent_filters(
+                &repository.read(cx).work_directory_abs_path,
+                &self.recent_filters,
+                previous,
+                cx,
+            );
+        }
     }
 
     fn apply_filters(
@@ -1554,36 +1939,79 @@ mod tests {
     #[test]
     fn a_divider_moves_width_between_its_neighbours() {
         let widths = [130, 140, 72];
-        let all = [true; 3];
+        let order = DEFAULT_COLUMN_ORDER;
+        let (author, date, hash) = (
+            Some(LogColumn::Author),
+            Some(LogColumn::Date),
+            Some(LogColumn::Hash),
+        );
         // The message gives the first column its room, and takes it back.
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, -20.),
+            resized_columns(widths, &order, author, -20.),
             [150, 140, 72]
         );
+        assert_eq!(resized_columns(widths, &order, date, 20.), [150, 120, 72]);
+        assert_eq!(resized_columns(widths, &order, date, -200.), [40, 230, 72]);
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Date, 20.),
-            [150, 120, 72]
-        );
-        assert_eq!(
-            resized_columns(widths, all, LogColumn::Date, -200.),
-            [40, 230, 72]
-        );
-        assert_eq!(
-            resized_columns(widths, [false, true, true], LogColumn::Date, 10.),
+            resized_columns(widths, &[None, date, hash], date, 10.),
             [130, 130, 72]
         );
         assert_eq!(
-            resized_columns(widths, [true, false, true], LogColumn::Hash, 10.),
+            resized_columns(widths, &[None, author, hash], hash, 10.),
             [140, 140, 62]
         );
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, -5000.),
+            resized_columns(widths, &order, author, -5000.),
             [800, 140, 72]
         );
         assert_eq!(
-            resized_columns(widths, all, LogColumn::Author, 5000.),
+            resized_columns(widths, &order, author, 5000.),
             [40, 140, 72]
         );
+        // Behind the message, its divider resizes the column before it.
+        assert_eq!(
+            resized_columns(widths, &[author, None, date], None, 10.),
+            [140, 140, 72]
+        );
+        assert_eq!(
+            resized_columns(widths, &[author, None], author, 10.),
+            widths
+        );
+    }
+
+    #[test]
+    fn columns_are_moved_before_and_behind_others() {
+        let (author, date, hash) = (
+            Some(LogColumn::Author),
+            Some(LogColumn::Date),
+            Some(LogColumn::Hash),
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, date, None, false),
+            [date, None, author, hash]
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, None, hash, true),
+            [author, date, hash, None]
+        );
+        assert_eq!(
+            moved_column(DEFAULT_COLUMN_ORDER, date, date, true),
+            DEFAULT_COLUMN_ORDER
+        );
+    }
+
+    #[test]
+    fn a_stored_order_that_is_not_complete_is_not_used() {
+        let options: LogViewOptions =
+            serde_json::from_str(r#"{"column_order":["Date","Date",null,"Hash"]}"#)
+                .expect("the options are valid");
+        assert_eq!(
+            options.shown_order(),
+            [None, Some(LogColumn::Author), Some(LogColumn::Date)]
+        );
+        let options: LogViewOptions = serde_json::from_str("{}").expect("the options are valid");
+        assert_eq!(options.column_order, DEFAULT_COLUMN_ORDER);
+        assert!(!options.show_column_headers && !options.show_column_dividers);
     }
 
     #[test]
@@ -1655,32 +2083,6 @@ mod tests {
         assert_eq!(shown(time), format!("Today {}", clock(time)));
     }
 
-    #[test]
-    fn lanes_have_the_colours_of_the_reference() {
-        // Calculated with `laneColor` of OpenIDEA.
-        let expected_colors = [
-            (0, [116., 153., 61.]),
-            (1, [61., 138., 153.]),
-            (2, [87., 61., 153.]),
-            (3, [61., 84., 153.]),
-            (4, [61., 153., 130.]),
-            (5, [116., 61., 153.]),
-            (6, [61., 61., 153.]),
-            (7, [61., 153., 61.]),
-            (8, [74., 153., 61.]),
-        ];
-        for (color_idx, expected) in expected_colors {
-            let color = gpui::Rgba::from(lane_color(color_idx));
-            let channels = [color.r, color.g, color.b].map(|channel| (channel * 255.).round());
-            for (channel, expected) in channels.into_iter().zip(expected) {
-                assert!(
-                    (channel - expected).abs() <= 1.,
-                    "{color_idx}: {channels:?}"
-                );
-            }
-        }
-    }
-
     fn commits(edges: &[(u32, &[u32], &str)]) -> Vec<Arc<InitialGraphCommitData>> {
         let oid = |number: u32| Oid::from_bytes(&[number.to_be_bytes(); 5].concat()).unwrap();
         edges
@@ -1701,7 +2103,7 @@ mod tests {
 
     #[test]
     fn edges_are_split_into_rows() {
-        let mut data = GraphData::new(LANE_COLOR_COUNT).tracking_head_branch();
+        let mut data = GraphData::new().tracking_head_branch();
         data.add_commits(&commits(&[
             (5, &[3], "feature"),
             (4, &[2, 3], "HEAD -> main"),
@@ -1775,6 +2177,156 @@ mod tests {
             workspace.add_item_to_active_pane(Box::new(graph.clone()), None, true, window, cx);
             graph
         })
+    }
+
+    #[test]
+    fn numbers_in_names_are_ordered_as_numbers() {
+        let mut tags = ["v1.9", "v1.10", "beta", "v1.2", "Alpha"];
+        tags.sort_by(|left, right| natural_order(right, left));
+        assert_eq!(tags, ["v1.10", "v1.9", "v1.2", "beta", "Alpha"]);
+    }
+
+    #[gpui::test]
+    async fn only_the_visible_branches_become_elements(cx: &mut TestAppContext) {
+        const COUNT: usize = 2000;
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            let head = std::fs::read_to_string(root.join(".git/refs/heads/main")).unwrap();
+            let head = head.trim();
+            let mut packed = String::new();
+            for kind in ["heads", "tags"] {
+                for number in 0..COUNT {
+                    packed.push_str(&format!("{head} refs/{kind}/n{number:04}\n"));
+                }
+            }
+            std::fs::write(root.join(".git/packed-refs"), packed).unwrap();
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        wait_until("the branches and tags", cx, |cx| {
+            graph.read_with(cx, |graph, cx| {
+                // The HEAD row, both groups and all their refs, `main` among them.
+                graph.sidebar_content(cx).rows.len() == 2 * COUNT + 4
+            })
+        })
+        .await;
+        graph.read_with(cx, |graph, cx| {
+            let content = graph.sidebar_content(cx);
+            let clashing = LogSource::Branch("tags/n0000".into());
+            assert!(content.rows.iter().any(|row| matches!(
+                &row.target,
+                BranchSidebarTarget::Source(log_source) if *log_source == clashing
+            )));
+        });
+
+        let draw = |cx: &mut VisualTestContext| {
+            graph.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        let builds = graph.read_with(cx, |graph, _| graph.sidebar_builds.get());
+        draw(cx);
+        draw(cx);
+        graph.read_with(cx, |graph, _| {
+            assert_eq!(graph.sidebar_builds.get(), builds);
+            let drawn = graph.sidebar_rows_drawn.get();
+            assert!(drawn > 0 && drawn < 200, "{drawn}");
+        });
+
+        // The rows are 24 high, 12 from the sides and touch each other, as in the reference design.
+        let pixel = cx.update(|window, _| spec_rems(1.).to_pixels(window.rem_size()));
+        let padding = cx.update(|window, _| rems(0.25).to_pixels(window.rem_size()));
+        let tree = cx.debug_bounds("git-sidebar-tree").unwrap();
+        let head = cx
+            .debug_bounds("git-sidebar-row-git-graph-sidebar-head")
+            .unwrap();
+        let local = cx.debug_bounds("git-sidebar-row-local").unwrap();
+        let close = |left: Pixels, right: Pixels| (left - right).abs() < px(1.);
+        assert!(close(head.size.height, pixel * 24.), "{head:?}");
+        assert!(close(local.top(), head.bottom()), "{head:?} {local:?}");
+        assert!(
+            close(head.left() - tree.left(), pixel * 12.),
+            "{head:?} {tree:?}"
+        );
+        assert!(
+            close(tree.right() - head.right(), pixel * 12.),
+            "{head:?} {tree:?}"
+        );
+        assert!(close(head.top() - tree.top(), padding), "{head:?} {tree:?}");
+
+        graph.update(cx, |graph, cx| {
+            let last = graph.sidebar_content(cx).rows.len() - 1;
+            graph
+                .sidebar_scroll_handle
+                .scroll_to_item(last, ScrollStrategy::Bottom);
+        });
+        draw(cx);
+        draw(cx);
+        let last = cx
+            .debug_bounds("git-sidebar-row-git-graph-sidebar-branch-tags-n0000")
+            .expect("the last tag after scrolling to it");
+        assert!(last.bottom() <= tree.bottom() + px(1.), "{last:?} {tree:?}");
+        assert!(cx.debug_bounds("git-sidebar-row-local").is_none());
+
+        graph.update_in(cx, |graph, window, cx| {
+            graph.branch_sidebar_filter.update(cx, |editor, cx| {
+                editor.set_text("n1999", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        graph.read_with(cx, |graph, cx| {
+            assert_eq!(graph.sidebar_builds.get(), builds + 1);
+            // HEAD, and each group with its one match.
+            assert_eq!(graph.sidebar_content(cx).rows.len(), 5);
+        });
+    }
+
+    #[gpui::test]
+    async fn the_branches_have_a_group_of_tags(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            git(root, &["tag", "v2"]);
+            git(root, &["tag", "v10"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        wait_until("the tags", cx, |cx| {
+            graph.read_with(cx, |graph, _| {
+                graph.sidebar_tags.get(&graph.repo_id)
+                    == Some(&vec!["v10".to_string(), "v2".to_string()])
+            })
+        })
+        .await;
+    }
+
+    #[gpui::test]
+    async fn recent_filters_are_kept_for_the_next_log(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        graph.update(cx, |graph, cx| {
+            graph.set_log_source(LogSource::Branch("main".into()), cx);
+            graph.user_filter = Some("Test".into());
+            graph.date_filter = Some(DateFilter::Last7Days);
+            graph.remember_filters(cx);
+        });
+        let expected = graph.read_with(cx, |graph, _| graph.recent_filters.clone());
+        assert_eq!(expected.len(), 2);
+        // The database writes on a thread of its own.
+        wait_until("the stored filters", cx, |cx| {
+            cx.update(|_, cx| load_recent_filters(&fixture.root, cx) == expected)
+        })
+        .await;
+
+        let next = open(&fixture, cx);
+        next.read_with(cx, |graph, _| assert!(graph.recent_filters == expected));
     }
 
     #[gpui::test]
@@ -1889,14 +2441,92 @@ mod tests {
         });
     }
 
-    /// Prints what the layout costs with a long history.
     #[test]
-    #[ignore]
-    fn measure_the_rows_of_a_long_history() {
-        const COUNT: u32 = 100_000;
-        let history = (0..COUNT)
+    fn a_long_history_is_not_coloured_anew_for_every_page() {
+        const PAGES: u32 = 300;
+        const PAGE: u32 = 1000;
+        let history = long_history(PAGES * PAGE);
+        let mut data = GraphData::new();
+        for page in history.chunks(PAGE as usize) {
+            data.add_commits(page);
+        }
+        data.finish_coloring();
+        assert!(data.recolor_count < 40, "{}", data.recolor_count);
+        assert_eq!(data.colored_count, history.len());
+
+        let started = Instant::now();
+        data.recolor();
+        println!(
+            "colouring {} commits: {:?}",
+            history.len(),
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn commits_between_two_colourings_have_the_colour_of_their_line() {
+        let history = long_history(1100);
+        let mut data = GraphData::new();
+        data.add_commits(&history[..1000]);
+        data.add_commits(&history[1000..]);
+        assert_eq!(data.recolor_count, 1);
+        let color = |row: usize| data.commits.get(row).map(|commit| commit.color.get());
+        assert_eq!(color(1099), color(999));
+    }
+
+    #[test]
+    fn the_index_of_lines_finds_what_a_walk_over_all_of_them_finds() {
+        // A side branch that spans many blocks beside short merges.
+        let mut history = (2..=1000u32)
+            .rev()
+            .map(|number| {
+                let parents = match number {
+                    1000 => vec![999, 3],
+                    _ if number.is_multiple_of(7) && number > 10 => {
+                        vec![number - 1, number - 5]
+                    }
+                    _ => vec![number - 1],
+                };
+                (number, parents)
+            })
+            .collect::<Vec<_>>();
+        history.push((1, Vec::new()));
+        let edges = history
+            .iter()
+            .map(|(number, parents)| (*number, parents.as_slice(), ""))
+            .collect::<Vec<_>>();
+        let mut data = GraphData::new();
+        data.add_commits(&commits(&edges));
+
+        for (first, last) in [
+            (0, 0),
+            (0, 39),
+            (127, 128),
+            (100, 400),
+            (500, 540),
+            (960, 999),
+        ] {
+            let walked = data
+                .lines
+                .iter()
+                .filter(|line| line.full_interval.start <= last && line.full_interval.end >= first)
+                .map(Rc::as_ptr)
+                .collect::<Vec<_>>();
+            let found = data
+                .lines_touching(first, last)
+                .into_iter()
+                .map(Rc::as_ptr)
+                .collect::<Vec<_>>();
+            assert!(!walked.is_empty());
+            assert_eq!(found, walked, "{first}..={last}");
+        }
+    }
+
+    /// `count` commits in one line, every fifth of them a merge.
+    fn long_history(count: u32) -> Vec<Arc<InitialGraphCommitData>> {
+        let history = (0..count)
             .map(|index| {
-                let number = COUNT - index;
+                let number = count - index;
                 let parents = match number {
                     0 | 1 => Vec::new(),
                     _ if number.is_multiple_of(5) => vec![number - 1, number - 4],
@@ -1905,21 +2535,33 @@ mod tests {
                 (number, parents)
             })
             .collect::<Vec<_>>();
-        let edges = history
+        let mut edges = history
             .iter()
             .map(|(number, parents)| (*number, parents.as_slice(), ""))
             .collect::<Vec<_>>();
-        let mut edges = edges;
-        edges[0].2 = "HEAD -> main";
-        let commits = commits(&edges);
+        if let Some(first) = edges.first_mut() {
+            first.2 = "HEAD -> main";
+        }
+        commits(&edges)
+    }
+
+    /// Prints what the layout costs with a long history.
+    #[test]
+    #[ignore]
+    fn measure_the_rows_of_a_long_history() {
+        const COUNT: u32 = 100_000;
+        let commits = long_history(COUNT);
         let load = |mut data: GraphData| {
             let started = Instant::now();
             data.add_commits(&commits);
             println!("adding {COUNT} commits: {:?}", started.elapsed());
             data
         };
-        load(GraphData::new(8));
-        let data = load(GraphData::new(LANE_COLOR_COUNT).tracking_head_branch());
+        load(GraphData::new());
+        let mut data = load(GraphData::new().tracking_head_branch());
+        let started = Instant::now();
+        data.recolor();
+        println!("colouring {COUNT} commits: {:?}", started.elapsed());
         for start in [0, COUNT as usize / 2, COUNT as usize - 40] {
             let started = Instant::now();
             for _ in 0..100 {

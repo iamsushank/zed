@@ -6,6 +6,7 @@
       "name": "Islands Light",
       "appearance": "light",
       "style": {
+        "accents": ["#0431faff", "#319331ff", "#7b3814ff"],
         "drop_target.border": "#3871e1ff",
         "pane_group.border": "#e9eaeeff",
         "panel.indent_guide": "#ebecf0ff",
@@ -560,6 +561,7 @@
       "name": "Islands Dark",
       "appearance": "dark",
       "style": {
+        "accents": ["#e8c25bff", "#d78bd6ff", "#4ea7f0ff"],
         "drop_target.border": "#3871e1ff",
         "pane_group.border": "#26282cff",
         "panel.indent_guide": "#323438ff",

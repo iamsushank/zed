@@ -107,6 +107,8 @@ pub(crate) fn show_message(
     message: impl Into<SharedString>,
     cx: &mut Context<Workspace>,
 ) {
+    let message = message.into();
+    git::console::record(git::console::ConsoleKind::Info, &message);
     let toast = StatusToast::new(message, cx, |toast, _| {
         toast.icon(
             Icon::new(IconName::Info)

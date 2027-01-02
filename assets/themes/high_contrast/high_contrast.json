@@ -6,6 +6,7 @@
       "name": "High Contrast",
       "appearance": "dark",
       "style": {
+        "accents": ["#ffd700ff", "#ee90eeff", "#87cefaff"],
         "drop_target.border": "#8fb3ffff",
         "pane_group.border": "#45474dff",
         "panel.indent_guide": "#45474dff",

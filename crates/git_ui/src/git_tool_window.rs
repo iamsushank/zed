@@ -2,19 +2,23 @@ use crate::{
     git_graph::{self, GitGraph},
     worktrees_tab::WorktreesTab,
 };
+use editor::{Editor, HighlightKey, actions::MoveToEnd};
 use git::{
     console::{self, ConsoleKind, ConsoleLine},
     repository::LogSource,
 };
 use gpui::{
-    Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, FollowMode, ListAlignment, ListState, Pixels, Subscription, Task,
-    WeakEntity, Window, actions, list,
+    Action, Anchor, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, HighlightStyle, Pixels, Subscription, Task, TextStyleRefinement,
+    WeakEntity, Window, actions,
 };
+use language::{Point, language_settings::SoftWrap};
+use multi_buffer::MultiBufferRow;
 use project::{
     Project,
     git_store::{GitStore, GitStoreEvent, RepositoryId},
 };
+use settings::CurrentLineHighlight;
 use time::{OffsetDateTime, UtcOffset};
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -39,6 +43,8 @@ actions!(
         ActivateConsoleTab,
         /// Activates the Worktrees tab in the Git tool window.
         ActivateWorktreesTab,
+        /// Opens another Log in a tab of the Git tool window.
+        OpenLogTab,
     ]
 );
 
@@ -46,32 +52,57 @@ actions!(
 enum GitToolWindowTab {
     Git,
     Log,
+    /// One of the further Log tabs, by its id.
+    FurtherLog(usize),
     Console,
     Worktrees,
 }
 
-/// The Git commands that were run, as `git::console` keeps them.
+/// A Log in a tab of its own, which can be closed.
+struct FurtherLog {
+    id: usize,
+    label: SharedString,
+    repo_id: RepositoryId,
+    graph: Entity<GitGraph>,
+}
+
+/// The Git commands that were run, as `git::console` keeps them, in a read-only editor so that
+/// their text can be selected and copied.
 struct ConsoleTab {
-    lines: Vec<ConsoleLine>,
-    list: ListState,
+    editor: Entity<Editor>,
+    /// The ids and kinds of the lines in the editor, one for each of its rows.
+    lines: Vec<(u64, ConsoleKind)>,
     local_offset: UtcOffset,
     _changes: Task<()>,
 }
 
 impl ConsoleTab {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let changes = console::changes();
-        let list = ListState::new(0, ListAlignment::Top, px(256.));
-        list.set_follow_mode(FollowMode::Tail);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::multi_line(window, cx);
+            editor.set_read_only(true);
+            editor.set_show_gutter(false, cx);
+            editor.set_show_wrap_guides(false, cx);
+            editor.set_show_indent_guides(false, cx);
+            editor.set_show_edit_predictions(Some(false), window, cx);
+            editor.set_current_line_highlight(Some(CurrentLineHighlight::None));
+            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+            editor.set_text_style_refinement(TextStyleRefinement {
+                font_size: Some(spec_rems(12.).into()),
+                ..Default::default()
+            });
+            editor.set_placeholder_text("Git commands run by the IDE appear here.", window, cx);
+            editor
+        });
         let mut this = Self {
+            editor,
             lines: Vec::new(),
-            list,
             local_offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
-            _changes: cx.spawn(async move |this, cx| {
+            _changes: cx.spawn_in(window, async move |this, cx| {
                 while changes.recv().await.is_ok() {
-                    let updated = this.update(cx, |this, cx| {
-                        this.read_lines();
-                        cx.notify();
+                    let updated = this.update_in(cx, |this, window, cx| {
+                        this.read_lines(window, cx);
                     });
                     if updated.is_err() {
                         break;
@@ -79,78 +110,125 @@ impl ConsoleTab {
                 }
             }),
         };
-        this.read_lines();
+        this.read_lines(window, cx);
         this
     }
 
-    /// Replaces only the rows that changed, so that the scroll position stays.
-    fn read_lines(&mut self) {
+    fn line_text(&self, line: &ConsoleLine) -> String {
+        if line.kind == ConsoleKind::Command {
+            let time = OffsetDateTime::from(line.time).to_offset(self.local_offset);
+            format!(
+                "{:02}:{:02}:{:02}  {}",
+                time.hour(),
+                time.minute(),
+                time.second(),
+                line.text
+            )
+        } else {
+            line.text.to_string()
+        }
+    }
+
+    /// Edits only the rows that changed, so that the selection and the scroll position stay.
+    fn read_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lines = console::lines();
         let first_id = lines.first().map(|line| line.id);
         let dropped = first_id.map_or(self.lines.len(), |first_id| {
-            self.lines.partition_point(|line| line.id < first_id)
+            self.lines.partition_point(|(id, _)| *id < first_id)
         });
-        self.list.splice(0..dropped, 0);
         let kept = self.lines.len() - dropped;
-        self.list
-            .splice(kept..kept, lines.len().saturating_sub(kept));
-        self.lines = lines;
+        let added = lines.get(kept..).unwrap_or_default();
+        if dropped == 0 && added.is_empty() {
+            return;
+        }
+
+        let mut text = String::new();
+        for (index, line) in added.iter().enumerate() {
+            if kept > 0 || index > 0 {
+                text.push('\n');
+            }
+            text.push_str(&self.line_text(line));
+        }
+        let follows = self.editor.update(cx, |editor, cx| {
+            let last_row = editor.display_snapshot(cx).max_point().row().0;
+            let scrolled = editor.scroll_position(cx).y;
+            let follows = editor
+                .visible_line_count()
+                .is_none_or(|visible| scrolled + visible >= f64::from(last_row));
+            let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+                return follows;
+            };
+            buffer.update(cx, |buffer, cx| {
+                let end = buffer.len();
+                if kept == 0 {
+                    buffer.edit([(0..end, text)], None, cx);
+                } else {
+                    buffer.edit([(end..end, text)], None, cx);
+                    if dropped > 0 {
+                        let start = Point::new(dropped as u32, 0);
+                        buffer.edit([(Point::zero()..start, "")], None, cx);
+                    }
+                }
+            });
+            follows
+        });
+        self.lines = lines.iter().map(|line| (line.id, line.kind)).collect();
+        self.highlight_lines(cx);
+        if follows {
+            self.editor.update(cx, |editor, cx| {
+                let has_selection = editor
+                    .selections
+                    .all::<Point>(&editor.display_snapshot(cx))
+                    .iter()
+                    .any(|selection| !selection.is_empty());
+                if !has_selection {
+                    editor.move_to_end(&MoveToEnd, window, cx);
+                }
+            });
+        }
+        cx.notify();
     }
 
-    fn render_line(&self, index: usize, cx: &App) -> AnyElement {
-        let Some(line) = self.lines.get(index) else {
-            return Empty.into_any_element();
-        };
+    fn highlight_lines(&mut self, cx: &mut Context<Self>) {
         let colors = cx.theme().colors();
         let status = cx.theme().status();
-        let color = match line.kind {
-            ConsoleKind::Command => colors.text,
-            ConsoleKind::Output => colors.text_muted,
-            ConsoleKind::Error => status.error,
-            ConsoleKind::Info => status.success,
-        };
-        h_flex()
-            .w_full()
-            .px(spec_rems(10.))
-            .items_start()
-            .gap(spec_rems(8.))
-            .text_color(color)
-            .when(line.kind == ConsoleKind::Command, |this| {
-                let time = OffsetDateTime::from(line.time).to_offset(self.local_offset);
-                this.pt(spec_rems(4.)).child(
-                    div()
-                        .flex_none()
-                        .text_color(colors.text_placeholder)
-                        .child(format!(
-                            "{:02}:{:02}:{:02}",
-                            time.hour(),
-                            time.minute(),
-                            time.second()
-                        )),
-                )
-            })
-            .child(div().flex_1().min_w_0().child(line.text.clone()))
-            .into_any_element()
+        let styles = [
+            (ConsoleKind::Command, colors.text),
+            (ConsoleKind::Output, colors.text_muted),
+            (ConsoleKind::Error, status.error),
+            (ConsoleKind::Info, status.success),
+        ];
+        let lines = &self.lines;
+        self.editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            for (key, (kind, color)) in styles.into_iter().enumerate() {
+                let ranges = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, line_kind))| *line_kind == kind)
+                    .map(|(row, _)| {
+                        let row = MultiBufferRow(row as u32);
+                        let end = Point::new(row.0, snapshot.line_len(row));
+                        snapshot.anchor_before(Point::new(row.0, 0))..snapshot.anchor_after(end)
+                    })
+                    .collect();
+                editor.highlight_text(
+                    HighlightKey::ConsoleAnsiHighlight(key),
+                    ranges,
+                    HighlightStyle {
+                        color: Some(color),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+        });
     }
 }
 
 impl Render for ConsoleTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
-        let content = if self.lines.is_empty() {
-            div()
-                .px(spec_rems(10.))
-                .text_color(colors.text_muted)
-                .child("Git commands run by the IDE appear here.")
-                .into_any_element()
-        } else {
-            list(
-                self.list.clone(),
-                cx.processor(|this, index, _, cx| this.render_line(index, cx)),
-            )
-            .size_full()
-            .into_any_element()
-        };
         h_flex()
             .size_full()
             .child(
@@ -175,10 +253,8 @@ impl Render for ConsoleTab {
                     .min_w_0()
                     .h_full()
                     .py(spec_rems(6.))
-                    .font_buffer(cx)
-                    .text_size(spec_rems(12.))
-                    .line_height(spec_rems(18.))
-                    .child(content),
+                    .px(spec_rems(10.))
+                    .child(self.editor.clone()),
             )
     }
 }
@@ -241,6 +317,8 @@ pub struct GitToolWindow {
     git_store: Entity<GitStore>,
     active_tab: GitToolWindowTab,
     git_graph: Option<(RepositoryId, Entity<GitGraph>)>,
+    further_logs: Vec<FurtherLog>,
+    next_log_id: usize,
     worktrees_tab: Option<Entity<WorktreesTab>>,
     console_tab: Option<Entity<ConsoleTab>>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -287,6 +365,14 @@ impl GitToolWindow {
                 {
                     this.git_graph = None;
                 }
+                let repositories = this.git_store.read(cx).repositories();
+                this.further_logs
+                    .retain(|log| repositories.contains_key(&log.repo_id));
+                if let GitToolWindowTab::FurtherLog(id) = this.active_tab
+                    && this.further_log(id).is_none()
+                {
+                    this.active_tab = GitToolWindowTab::Log;
+                }
                 cx.notify();
             }
             _ => {}
@@ -299,6 +385,8 @@ impl GitToolWindow {
             git_store,
             active_tab: GitToolWindowTab::Log,
             git_graph: None,
+            further_logs: Vec::new(),
+            next_log_id: 0,
             worktrees_tab: None,
             console_tab: None,
             menu_handle: PopoverMenuHandle::default(),
@@ -356,7 +444,111 @@ impl GitToolWindow {
                     tab.focus_handle(cx).focus(window, cx);
                 });
             }
-            GitToolWindowTab::Git | GitToolWindowTab::Console => {}
+            GitToolWindowTab::FurtherLog(id) => {
+                if let Some(graph) = self.further_log(id) {
+                    graph.focus_handle(cx).focus(window, cx);
+                }
+            }
+            GitToolWindowTab::Console => {
+                if let Some(console_tab) = &self.console_tab {
+                    console_tab
+                        .read(cx)
+                        .editor
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                }
+            }
+            GitToolWindowTab::Git => {}
+        }
+    }
+
+    fn further_log(&self, id: usize) -> Option<Entity<GitGraph>> {
+        self.further_logs
+            .iter()
+            .find(|log| log.id == id)
+            .map(|log| log.graph.clone())
+    }
+
+    fn open_log_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo_id) = self.active_repo_id(cx) else {
+            return;
+        };
+        let graph = self.new_log(repo_id, LogSource::Branch("HEAD".into()), window, cx);
+        self.next_log_id += 1;
+        let id = self.next_log_id;
+        self.further_logs.push(FurtherLog {
+            id,
+            label: format!("Log: Log {}", self.further_logs.len() + 1).into(),
+            repo_id,
+            graph,
+        });
+        self.set_active_tab(GitToolWindowTab::FurtherLog(id), window, cx);
+    }
+
+    fn close_log_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.further_logs.retain(|log| log.id != id);
+        if self.active_tab == GitToolWindowTab::FurtherLog(id) {
+            self.set_active_tab(GitToolWindowTab::Log, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a branch or tag of another repository in the tab of `graph`, which is replaced,
+    /// since a Log reads one repository.
+    fn show_in_repository(
+        &mut self,
+        graph: &Entity<GitGraph>,
+        event: &git_graph::ShowInRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repository_id = event.repository_id;
+        let Some(repository) = self
+            .git_store
+            .read(cx)
+            .repositories()
+            .get(&repository_id)
+            .cloned()
+        else {
+            return;
+        };
+        let replacement = self.new_log(repository_id, event.log_source.clone(), window, cx);
+        if let Some(log) = self.further_logs.iter_mut().find(|log| &log.graph == graph) {
+            log.repo_id = repository_id;
+            log.graph = replacement;
+        } else {
+            self.git_graph = Some((repository_id, replacement));
+            // The first Log follows the active repository.
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        }
+        cx.notify();
+    }
+
+    fn new_log(
+        &self,
+        repo_id: RepositoryId,
+        log_source: LogSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<GitGraph> {
+        let git_store = self.git_store.clone();
+        let workspace = self.workspace.clone();
+        let graph = cx.new(|cx| {
+            GitGraph::new_embedded(repo_id, git_store, workspace, Some(log_source), window, cx)
+        });
+        cx.subscribe_in(&graph, window, |this, graph, event, window, cx| {
+            this.show_in_repository(graph, event, window, cx)
+        })
+        .detach();
+        graph
+    }
+
+    /// The Log that the window shows, if it shows one.
+    fn shown_log(&self) -> Option<Entity<GitGraph>> {
+        match self.active_tab {
+            GitToolWindowTab::Log => self.git_graph.as_ref().map(|(_, graph)| graph.clone()),
+            GitToolWindowTab::FurtherLog(id) => self.further_log(id),
+            _ => None,
         }
     }
 
@@ -371,18 +563,7 @@ impl GitToolWindow {
         {
             return Some(graph.clone());
         }
-        let git_store = self.git_store.clone();
-        let workspace = self.workspace.clone();
-        let graph = cx.new(|cx| {
-            GitGraph::new_embedded(
-                repo_id,
-                git_store,
-                workspace,
-                Some(LogSource::Branch("HEAD".into())),
-                window,
-                cx,
-            )
-        });
+        let graph = self.new_log(repo_id, LogSource::Branch("HEAD".into()), window, cx);
         self.git_graph = Some((repo_id, graph.clone()));
         Some(graph)
     }
@@ -435,6 +616,33 @@ impl GitToolWindow {
                         GitToolWindowTab::Log,
                         ActivateLogTab.boxed_clone(),
                     ))
+                    .children(self.further_logs.iter().map(|log| {
+                        let id = log.id;
+                        tool_window_tab(
+                            ("git-tool-window-further-log-tab", id),
+                            log.label.clone(),
+                            active_tab == GitToolWindowTab::FurtherLog(id),
+                            focused,
+                            cx,
+                        )
+                        .items_center()
+                        .child(
+                            IconButton::new(("git-tool-window-close-log-tab", id), IconName::Close)
+                                .shape(ui::IconButtonShape::Square)
+                                .size(ButtonSize::None)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Close Tab"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_log_tab(id, window, cx);
+                                })),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_active_tab(GitToolWindowTab::FurtherLog(id), window, cx);
+                            },
+                        ))
+                    }))
                     .child(pill(
                         "git-tool-window-console-tab",
                         "Console",
@@ -468,8 +676,9 @@ impl GitToolWindow {
                                         .entry("Refresh", None, move |_, cx| {
                                             panel
                                                 .update(cx, |this, cx| match this.active_tab {
-                                                    GitToolWindowTab::Log => {
-                                                        if let Some((_, graph)) = &this.git_graph {
+                                                    GitToolWindowTab::Log
+                                                    | GitToolWindowTab::FurtherLog(_) => {
+                                                        if let Some(graph) = this.shown_log() {
                                                             graph.update(cx, |graph, cx| {
                                                                 graph.refresh(cx);
                                                             });
@@ -587,9 +796,7 @@ impl EventEmitter<PanelEvent> for GitToolWindow {}
 
 impl Focusable for GitToolWindow {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.active_tab == GitToolWindowTab::Log
-            && let Some((_, graph)) = &self.git_graph
-        {
+        if let Some(graph) = self.shown_log() {
             return graph.focus_handle(cx);
         }
         if self.active_tab == GitToolWindowTab::Worktrees
@@ -623,10 +830,14 @@ impl Render for GitToolWindow {
                         .into_any_element()
                 }
             }
+            GitToolWindowTab::FurtherLog(id) => div()
+                .size_full()
+                .children(self.further_log(id))
+                .into_any_element(),
             GitToolWindowTab::Console => {
                 let tab = self
                     .console_tab
-                    .get_or_insert_with(|| cx.new(ConsoleTab::new))
+                    .get_or_insert_with(|| cx.new(|cx| ConsoleTab::new(window, cx)))
                     .clone();
                 div().size_full().child(tab).into_any_element()
             }
@@ -640,6 +851,9 @@ impl Render for GitToolWindow {
             .id("git-tool-window")
             .key_context("GitToolWindow")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &OpenLogTab, window, cx| {
+                this.open_log_tab(window, cx);
+            }))
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.render_tab_bar(window, cx))
@@ -696,5 +910,66 @@ impl Panel for GitToolWindow {
 
     fn activation_priority(&self) -> u32 {
         12
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shelf_tests::{git, open_prepared};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn the_text_of_the_console_can_be_copied(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        };
+        let (_fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let (console_tab, cx) = cx.add_window_view(ConsoleTab::new);
+        console::record(ConsoleKind::Info, "first line of the copy test");
+        console::record(ConsoleKind::Error, "second line of the copy test");
+        cx.run_until_parked();
+
+        console_tab.update_in(cx, |console_tab, window, cx| {
+            console_tab.editor.focus_handle(cx).focus(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.dispatch_action(editor::actions::Copy);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the copied text");
+        assert!(copied.contains("first line of the copy test\nsecond line of the copy test"));
+    }
+
+    #[gpui::test]
+    async fn further_logs_open_in_tabs_which_can_be_closed(cx: &mut TestAppContext) {
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let window = fixture.workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let handle = workspace.weak_handle();
+            cx.new(|cx| GitToolWindow::new(handle, project, window, cx))
+        });
+        window.update_in(cx, |window_, window, cx| {
+            window_.open_log_tab(window, cx);
+            window_.open_log_tab(window, cx);
+            let labels = window_
+                .further_logs
+                .iter()
+                .map(|log| log.label.as_ref())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, ["Log: Log 1", "Log: Log 2"]);
+            assert_eq!(window_.active_tab, GitToolWindowTab::FurtherLog(2));
+
+            window_.close_log_tab(2, window, cx);
+            assert_eq!(window_.active_tab, GitToolWindowTab::Log);
+            assert_eq!(window_.further_logs.len(), 1);
+        });
     }
 }
