@@ -396,6 +396,11 @@ pub fn theme_colors_refinement(
             .text
             .as_ref()
             .and_then(|color| try_parse_color(color).ok()),
+        text_strong: this
+            .text_strong
+            .as_ref()
+            .or(this.text.as_ref())
+            .and_then(|color| try_parse_color(color).ok()),
         text_muted: this
             .text_muted
             .as_ref()
@@ -403,6 +408,11 @@ pub fn theme_colors_refinement(
         text_placeholder: this
             .text_placeholder
             .as_ref()
+            .and_then(|color| try_parse_color(color).ok()),
+        text_subtle: this
+            .text_subtle
+            .as_ref()
+            .or(this.text_placeholder.as_ref())
             .and_then(|color| try_parse_color(color).ok()),
         text_disabled: this
             .text_disabled
@@ -1106,5 +1116,36 @@ mod tests {
             override_refinement.vim_helix_jump_label_foreground,
             Some(override_color)
         );
+    }
+
+    #[test]
+    fn strong_and_subtle_text_fall_back_to_the_colors_every_theme_has() {
+        let refine = |content: &ThemeColorsContent| {
+            theme_colors_refinement(
+                content,
+                &StatusColorsRefinement::default(),
+                Default::default(),
+            )
+        };
+        let text = Some("#101010".into());
+        let placeholder = Some("#202020".into());
+
+        let without = refine(&ThemeColorsContent {
+            text: text.clone(),
+            text_placeholder: placeholder.clone(),
+            ..Default::default()
+        });
+        assert_eq!(without.text_strong, without.text);
+        assert_eq!(without.text_subtle, without.text_placeholder);
+
+        let with = refine(&ThemeColorsContent {
+            text,
+            text_placeholder: placeholder,
+            text_strong: Some("#303030".into()),
+            text_subtle: Some("#404040".into()),
+            ..Default::default()
+        });
+        assert_eq!(with.text_strong, try_parse_color("#303030").ok());
+        assert_eq!(with.text_subtle, try_parse_color("#404040").ok());
     }
 }

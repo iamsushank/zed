@@ -692,6 +692,10 @@ pub struct ThemeColorsContent {
     #[serde(rename = "text")]
     pub text: Option<ThemeColor>,
 
+    /// Text Color. Brighter than the default text color, for names in trees and for the labels of tool windows, tabs and the title bar. Falls back to `text`.
+    #[serde(rename = "text.strong")]
+    pub text_strong: Option<ThemeColor>,
+
     /// Text Color. Color of muted or deemphasized text. It is a subdued version of the standard text color.
     #[serde(rename = "text.muted")]
     pub text_muted: Option<ThemeColor>,
@@ -699,6 +703,10 @@ pub struct ThemeColorsContent {
     /// Text Color. Color of the placeholder text typically shown in input fields to guide the user to enter valid data.
     #[serde(rename = "text.placeholder")]
     pub text_placeholder: Option<ThemeColor>,
+
+    /// Text Color. Weaker than placeholder text, for details beside a name such as its location. Falls back to `text.placeholder`.
+    #[serde(rename = "text.subtle")]
+    pub text_subtle: Option<ThemeColor>,
 
     /// Text Color. Color used for text denoting disabled elements. Typically, the color is faded or grayed out to emphasize the disabled state.
     #[serde(rename = "text.disabled")]
