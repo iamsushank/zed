@@ -11,14 +11,14 @@ use gpui::{
 use language::LanguageAwareStyling;
 use multi_buffer::{Anchor, MultiBufferDiffHunk, MultiBufferRow, ToPoint as _};
 use settings::Settings as _;
-use text::Point;
+use text::{Point, ToPoint as _};
 use theme_settings::ThemeSettings;
 use ui::{ButtonSize, IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
     Editor, SelectionEffects,
-    actions::{GoToHunk, GoToPreviousHunk, Newline},
+    actions::{GoToHunk, GoToPreviousHunk, Newline, ShowChangeDiff},
     scroll::Autoscroll,
 };
 
@@ -97,12 +97,28 @@ impl ChangePopup {
     }
 
     fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hunk_row = self.hunk_row;
         self.close(window, cx);
         self.editor
             .update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let row = hunk_row.to_point(&snapshot).row;
+                let Some(hunk) = snapshot
+                    .diff_hunks_in_range(Point::zero()..snapshot.max_point())
+                    .find(|hunk| hunk.row_range.start.0 == row)
+                else {
+                    return;
+                };
+                let Some(buffer) = editor.buffer().read(cx).buffer(hunk.buffer_id) else {
+                    return;
+                };
+                let action = ShowChangeDiff {
+                    buffer_id: hunk.buffer_id.into(),
+                    row: hunk.buffer_range.start.to_point(&buffer.read(cx).snapshot()).row,
+                };
                 editor
                     .focus_handle(cx)
-                    .dispatch_action(&git::OpenFileDiff, window, cx);
+                    .dispatch_action(&action, window, cx);
             })
             .log_err();
     }
@@ -409,16 +425,7 @@ impl Editor {
             _subscription: subscription,
         });
 
-        // The popup is drawn deferred, so its focus handle is not linked to the
-        // editor's until it has been painted once.
-        let focus_handle = popup.focus_handle(cx);
-        cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |editor, window, cx| {
-                if editor.change_popup.is_some() {
-                    window.focus(&focus_handle, cx);
-                }
-            });
-        });
+        window.focus(&popup.focus_handle(cx), cx);
         self.change_popup = Some(popup);
         cx.notify();
     }
@@ -579,9 +586,7 @@ mod tests {
         assert_eq!(shown(&mut cx), None);
     }
 
-    #[gpui::test]
-    async fn click_on_a_change_mark_opens_the_popup(cx: &mut TestAppContext) {
-        let mut cx = changed_editor(cx).await;
+    fn click_change_mark_at_row(row: u32, cx: &mut EditorTestContext) {
         let position = cx.update_editor(|editor, window, cx| {
             let snapshot = editor.snapshot(window, cx);
             let line_height = editor
@@ -591,7 +596,7 @@ mod tests {
             let bounds = editor.last_bounds.expect("the editor is laid out");
             let top = snapshot
                 .display_snapshot
-                .point_to_display_point(Point::new(1, 0), text::Bias::Left)
+                .point_to_display_point(Point::new(row, 0), text::Bias::Left)
                 .row()
                 .0 as f32;
             point(
@@ -602,10 +607,66 @@ mod tests {
         cx.simulate_mouse_move(position, None, Modifiers::none());
         cx.simulate_click(position, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn click_on_a_change_mark_opens_the_popup(cx: &mut TestAppContext) {
+        let mut cx = changed_editor(cx).await;
+        click_change_mark_at_row(1, &mut cx);
         assert_eq!(shown(&mut cx), Some(("two\n".into(), Some((0, 2)))));
         cx.update_editor(|editor, _, cx| {
             assert!(!editor.has_any_expanded_diff_hunks(cx));
         });
+    }
+
+    fn bind_default_keys(cx: &mut EditorTestContext) {
+        cx.update(|_, cx| {
+            let key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            match key_bindings {
+                Ok(key_bindings) => cx.bind_keys(key_bindings),
+                Err(error) => panic!("the default key map does not load: {error:#}"),
+            }
+        });
+    }
+
+    fn popup_has_focus(cx: &mut EditorTestContext) -> bool {
+        cx.update_editor(|editor, window, cx| {
+            editor
+                .change_popup
+                .as_ref()
+                .is_some_and(|popup| popup.focus_handle(cx).is_focused(window))
+        })
+    }
+
+    fn editor_has_focus(cx: &mut EditorTestContext) -> bool {
+        cx.update_editor(|editor, window, cx| editor.focus_handle(cx).is_focused(window))
+    }
+
+    #[gpui::test]
+    async fn the_popup_takes_the_keyboard(cx: &mut TestAppContext) {
+        let mut cx = changed_editor(cx).await;
+        bind_default_keys(&mut cx);
+
+        click_change_mark_at_row(1, &mut cx);
+        assert!(popup_has_focus(&mut cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(shown(&mut cx), None);
+        assert!(editor_has_focus(&mut cx));
+
+        click_change_mark_at_row(1, &mut cx);
+        assert!(popup_has_focus(&mut cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shown(&mut cx), None);
+        assert!(editor_has_focus(&mut cx));
+        assert_eq!(
+            cx.buffer_text(),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+        );
     }
 
     #[test]

@@ -333,6 +333,11 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &git::OpenModifiedFiles, window, cx| {
             open_modified_files(workspace, window, cx);
         });
+        workspace.register_action(
+            |workspace, action: &editor::actions::ShowChangeDiff, window, cx| {
+                show_change_diff(workspace, action, window, cx);
+            },
+        );
         workspace.register_action_renderer(|div, workspace, _window, cx| {
             div.when_some(
                 file_diff_entry(workspace, cx),
@@ -364,6 +369,45 @@ pub fn init(cx: &mut App) {
         workspace.register_action(compare::compare_with_clipboard);
     })
     .detach();
+}
+
+fn show_change_diff(
+    workspace: &mut Workspace,
+    action: &editor::actions::ShowChangeDiff,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().read(cx);
+    let Some((repository, repo_path)) =
+        language::BufferId::new(action.buffer_id)
+            .ok()
+            .and_then(|buffer_id| {
+                project
+                    .git_store()
+                    .read(cx)
+                    .repository_and_path_for_buffer_id(buffer_id, cx)
+            })
+    else {
+        return;
+    };
+    let row = action.row;
+    let workspace = workspace.weak_handle();
+    window.defer(cx, move |window, cx| {
+        let view = SoloDiffView::open_or_focus_path(
+            repo_path,
+            repository,
+            DiffBase::Head,
+            workspace.clone(),
+            window,
+            cx,
+        );
+        window
+            .spawn(cx, async move |cx| {
+                let view = view.await?;
+                view.update_in(cx, |view, window, cx| view.go_to_row(row, window, cx))
+            })
+            .detach_and_notify_err(workspace, window, cx);
+    });
 }
 
 fn open_file_diff(
