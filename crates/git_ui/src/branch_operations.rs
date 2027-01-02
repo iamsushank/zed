@@ -6,14 +6,13 @@ use crate::{
     branch_picker::force_delete_prompt_for_branch_delete_error,
     git_graph::open_or_reuse_graph,
     git_panel::{GitPanel, RemoteOperationKind},
-    picker_prompt,
     shelf_ui::{has_conflicts, report_git_failure, show_message, show_problem},
 };
 use anyhow::{Context as _, Result};
 use askpass::AskPassDelegate;
 use git::operation::Refusal;
 use git::repository::{
-    Branch, FetchOptions, LogSource, PushOptions, Remote, UpstreamTracking, split_remote_branch,
+    Branch, FetchOptions, LogSource, PushOptions, Remote, split_remote_branch,
 };
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Entity, PromptLevel, SharedString, WeakEntity, Window,
@@ -299,59 +298,22 @@ impl BranchOperations {
         );
     }
 
-    /// The remote and its branch that `branch` is pushed to, and whether that becomes its
-    /// upstream. Returns nothing if the user chose no remote.
-    async fn push_target(
-        &self,
-        branch: &Branch,
-        cx: &mut AsyncWindowContext,
-    ) -> Result<Option<(SharedString, String, bool)>> {
-        let remotes = self.remotes(cx).await?;
-        if let Some(tracked) = &branch.upstream {
-            let (remote, remote_branch) = upstream(branch, &remotes)?;
-            let is_gone = tracked.tracking == UpstreamTracking::Gone;
-            return Ok(Some((remote, remote_branch, is_gone)));
-        }
-        anyhow::ensure!(
-            !remotes.is_empty(),
-            Refusal("No remote is configured".into())
-        );
-        let names = remotes.iter().map(|remote| remote.name.clone()).collect();
-        let workspace = self.workspace.clone();
-        let chosen = cx
-            .update(|window, cx| {
-                picker_prompt::prompt("Pick which remote to push to", names, workspace, window, cx)
-            })?
-            .await;
-        Ok(chosen
-            .and_then(|index| remotes.get(index))
-            .map(|remote| (remote.name.clone(), branch.name().to_string(), true)))
-    }
-
-    /// Pushes a branch that need not be checked out.
+    /// Opens the Push dialog for a branch that need not be checked out.
     pub fn push_branch(&self, branch: Branch, window: &mut Window, cx: &mut App) {
-        self.run(
-            format!("push {}", branch.name()),
-            async move |this, cx| {
-                let name = branch.name().to_string();
-                let Some((remote, remote_branch, sets_upstream)) =
-                    this.push_target(&branch, cx).await?
-                else {
-                    return Ok(());
-                };
-                this.push(
-                    branch.ref_name.clone(),
-                    format!("refs/heads/{remote_branch}"),
-                    remote.clone(),
-                    sets_upstream.then_some(PushOptions::SetUpstream),
-                    cx,
-                )
-                .await?;
-                this.show_message(format!("Pushed {name} to {remote}/{remote_branch}"), cx)
-            },
-            window,
-            cx,
-        );
+        let operations = self.clone();
+        window.defer(cx, move |window, cx| {
+            operations
+                .workspace
+                .update(cx, |workspace, cx| {
+                    let target = crate::push_dialog::PushTarget {
+                        repository: Some(operations.repository.clone()),
+                        branch: Some(branch.name().to_string()),
+                        ..Default::default()
+                    };
+                    crate::push_dialog::open(workspace, target, window, cx);
+                })
+                .log_err();
+        });
     }
 
     pub fn push_tag(&self, tag: String, remote: SharedString, window: &mut Window, cx: &mut App) {

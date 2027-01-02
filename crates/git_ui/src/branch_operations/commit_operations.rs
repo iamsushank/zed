@@ -416,38 +416,22 @@ impl BranchOperations {
                     contained("HEAD".into(), cx).await??,
                     Refusal("The commit is not in the current branch".into())
                 );
-                let Some((remote, remote_branch, sets_upstream)) =
-                    this.push_target(&branch, cx).await?
-                else {
-                    return Ok(());
-                };
-                let target = format!("{remote}/{remote_branch}");
-                if !sets_upstream
-                    && let Some(upstream) = &branch.upstream
+                if let Some(upstream) = &branch.upstream
+                    && upstream.tracking != git::repository::UpstreamTracking::Gone
                     && contained(upstream.ref_name.to_string(), cx).await??
                 {
+                    let target = upstream.ref_name.trim_start_matches("refs/remotes/");
                     return this.show_message(format!("{target} already contains {short}"), cx);
                 }
-                let details = this.commit_details(commit, cx).await?;
-                let question = format!(
-                    "Push all commits up to {short} “{}” to {target}?",
-                    subject(&details)
-                );
-                if !this
-                    .confirm("Push All up to Here", &question, "Push", cx)
-                    .await?
-                {
-                    return Ok(());
-                }
-                this.push(
-                    commit.to_string().into(),
-                    format!("refs/heads/{remote_branch}"),
-                    remote,
-                    None,
-                    cx,
-                )
-                .await?;
-                this.show_message(format!("Pushed {short} to {target}"), cx)
+                let repository = this.repository.clone();
+                this.workspace.update_in(cx, |workspace, window, cx| {
+                    let target = crate::push_dialog::PushTarget {
+                        repository: Some(repository),
+                        revision: Some(commit.to_string()),
+                        ..Default::default()
+                    };
+                    crate::push_dialog::open(workspace, target, window, cx);
+                })
             },
             window,
             cx,

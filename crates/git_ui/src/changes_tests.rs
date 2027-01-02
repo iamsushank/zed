@@ -926,6 +926,7 @@ async fn commit_and_push_then_update(cx: &mut TestAppContext) {
     fixture.panel.update_in(cx, |panel, window, cx| {
         panel.commit_changes_then_push(panel.commit_options(), window, cx);
     });
+    crate::push_tests::confirm_push(&fixture, cx).await;
     wait_until("the push", cx, |_| {
         git(&remote, &["log", "--format=%s", "main"]) == "two\none\n"
     })

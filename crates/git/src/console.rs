@@ -91,7 +91,7 @@ pub fn changes() -> async_channel::Receiver<()> {
 
 /// Hides what a command line or the output of Git may carry: passwords and tokens in addresses,
 /// credentials in headers, and secrets in variables such as those of askpass.
-fn redact(text: &str) -> Cow<'_, str> {
+pub(crate) fn redact(text: &str) -> Cow<'_, str> {
     static SECRETS: LazyLock<Option<[(Regex, &str); 3]>> = LazyLock::new(|| {
         let pattern = |pattern: &str| Regex::new(pattern).ok();
         Some([

@@ -62,6 +62,9 @@ pub mod git_tool_window;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+mod push_dialog;
+#[cfg(test)]
+mod push_tests;
 mod rebase_dialog;
 pub(crate) mod remote_output;
 pub mod repository_selector;
@@ -209,28 +212,17 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Push, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, false, window, cx);
-                });
+                push_dialog::open(workspace, Default::default(), window, cx);
             });
             workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, true, window, cx);
-                });
+                push_dialog::open(workspace, Default::default(), window, cx);
             });
             workspace.register_action(|workspace, _: &git::ForcePush, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
+                let target = push_dialog::PushTarget {
+                    force: true,
+                    ..Default::default()
                 };
-                panel.update(cx, |panel, cx| {
-                    panel.push(true, false, window, cx);
-                });
+                push_dialog::open(workspace, target, window, cx);
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {

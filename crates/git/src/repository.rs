@@ -1,3 +1,4 @@
+use crate::push::{self, Outgoing, PushPreview, PushQuery, PushedFile};
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
@@ -1271,6 +1272,37 @@ pub trait GitRepository: Send + Sync {
         async { bail!("This is not supported by this repository") }.boxed()
     }
 
+    fn push_preview(&self, _query: PushQuery) -> BoxFuture<'_, Result<PushPreview>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn push_outgoing(
+        &self,
+        _tip: String,
+        _remote: String,
+        _target: String,
+    ) -> BoxFuture<'_, Result<Outgoing>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    fn push_changed_files(
+        &self,
+        _commits: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
+    /// Runs `git push` or the `git pull` after a rejected one, as `crate::push` builds them.
+    fn run_push_command(
+        &self,
+        _arguments: Vec<String>,
+        _askpass: AskPassDelegate,
+        _env: Arc<HashMap<String, String>>,
+        _cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
+        async { bail!("This is not supported by this repository") }.boxed()
+    }
+
     /// The changes of `commits`, newest first, as one patch.
     fn commits_patch(
         &self,
@@ -1636,6 +1668,72 @@ impl GitRepository for RealGitRepository {
                 operation::control_operation(&git_binary, &git_dir, kind, control).await
             })
             .boxed()
+    }
+
+    fn push_preview(&self, query: PushQuery) -> BoxFuture<'_, Result<PushPreview>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::preview(&git_binary?, &query).await })
+            .boxed()
+    }
+
+    fn push_outgoing(
+        &self,
+        tip: String,
+        remote: String,
+        target: String,
+    ) -> BoxFuture<'_, Result<Outgoing>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::outgoing(&git_binary?, &tip, &remote, &target).await })
+            .boxed()
+    }
+
+    fn push_changed_files(
+        &self,
+        commits: Vec<String>,
+    ) -> BoxFuture<'_, Result<Vec<PushedFile>>> {
+        let git_binary = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move { push::changed_files(&git_binary?, &commits).await })
+            .boxed()
+    }
+
+    fn run_push_command(
+        &self,
+        arguments: Vec<String>,
+        askpass: AskPassDelegate,
+        env: Arc<HashMap<String, String>>,
+        cx: AsyncApp,
+    ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
+        let working_directory = self.command_directory();
+        let git_directory = self.path();
+        let executor = cx.background_executor().clone();
+        let git_binary_path = self.system_git_binary_path.clone();
+        let is_trusted = self.is_trusted();
+        // Note: Do not spawn this command on the background thread, it might pop open the
+        // credential helper which we want to block on.
+        async move {
+            let git_binary_path = git_binary_path.context("git not found on $PATH, can't push")?;
+            let git = GitBinary::new(
+                git_binary_path,
+                working_directory,
+                git_directory,
+                executor,
+                is_trusted,
+            );
+            git.run_remote_command(Some(askpass), &env, &arguments, |command| {
+                command
+                    // The lines about the references are read, so they must not be translated.
+                    .env("LC_MESSAGES", "C")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+            })
+            .await
+            .map_err(push::without_credentials)
+        }
+        .boxed()
     }
 
     fn run_commit_operation(
@@ -4525,7 +4623,7 @@ impl GitBinary {
 
     /// Git, credential helpers, and SSH have separate prompting mechanisms, so
     /// omitting an askpass delegate must configure more than Zed's prompt path.
-    async fn run_remote_command<S>(
+    pub(crate) async fn run_remote_command<S>(
         &self,
         askpass: Option<AskPassDelegate>,
         env: &HashMap<String, String>,

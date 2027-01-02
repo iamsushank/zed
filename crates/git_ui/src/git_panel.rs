@@ -5353,7 +5353,11 @@ impl GitPanel {
                         this.fixup_target = None;
                         match after_commit {
                             AfterCommit::Nothing => {}
-                            AfterCommit::Push => this.push(false, false, window, cx),
+                            AfterCommit::Push => this.open_push_dialog(
+                                active_repository_after,
+                                window,
+                                cx,
+                            ),
                             AfterCommit::Rebase(target) => {
                                 BranchOperations {
                                     workspace: this.workspace.clone(),
@@ -6206,6 +6210,27 @@ impl GitPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Opens the Push dialog with the repository that was just committed to.
+    fn open_push_dialog(
+        &self,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    let target = crate::push_dialog::PushTarget {
+                        selected: Some(repository),
+                        ..Default::default()
+                    };
+                    crate::push_dialog::open(workspace, target, window, cx);
+                })
+                .log_err();
+        });
     }
 
     pub(crate) fn push(
@@ -7904,7 +7929,7 @@ impl GitPanel {
         }
     }
 
-    fn show_remote_output(
+    pub(crate) fn show_remote_output(
         &mut self,
         action: RemoteAction,
         info: RemoteCommandOutput,
