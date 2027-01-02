@@ -1,6 +1,6 @@
 //! The dialogs of stashes, of checkouts that local changes are in the way of, and of worktrees.
 
-use crate::branch_operations::BranchOperations;
+use crate::branch_operations::{BranchOperations, NamedRevision};
 use crate::shelf_tests::{Fixture, git, open, open_prepared, wait_until};
 use crate::smart_checkout::LocalChangesDialog;
 use crate::stash_dialog::{StashDialog, UnstashDialog, branch_name_error};
@@ -504,5 +504,66 @@ async fn a_worktree_that_git_refuses_leaves_the_dialog_open(cx: &mut TestAppCont
     assert_eq!(
         std::fs::read_to_string(target.join("occupied")).unwrap(),
         ""
+    );
+}
+
+#[gpui::test]
+async fn smart_merge_keeps_the_local_changes(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_prepared(change_in_the_way, cx).await;
+    let cx = &mut cx;
+    fixture.write("a", "1\n2\n3\n4\nmine\n");
+    let repository = fixture
+        .project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .unwrap();
+    wait_until("the current branch", cx, |cx| {
+        repository.read_with(cx, |repository, _| repository.branch.is_some())
+    })
+    .await;
+    let operations = BranchOperations {
+        workspace: fixture.workspace.downgrade(),
+        repository,
+    };
+    let other = NamedRevision {
+        name: "other".into(),
+        reference: "refs/heads/other".into(),
+    };
+    cx.update(|window, cx| operations.merge_into_current(other, window, cx));
+    let dialog = fixture.modal::<LocalChangesDialog>(cx).await;
+    dialog.update_in(cx, |dialog, _, cx| dialog.choose(SwitchMode::Smart, cx));
+    fixture.wait_for_message("Merged other into main", cx).await;
+
+    assert_eq!(fixture.read("a"), "other\n2\n3\n4\nmine\n");
+    assert_eq!(stash_list(&fixture), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn a_file_that_changed_on_disk_is_not_saved_over(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open(&[("a", "one\n")], &[("b", "new\n")], cx).await;
+    let cx = &mut cx;
+    let buffer = fixture
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(fixture.root.join("a"), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "unsaved\n")], None, cx)
+    });
+    fixture.write("a", "from elsewhere\n");
+    wait_until("the conflict", cx, |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.has_conflict())
+    })
+    .await;
+
+    let dialog = show_stash_dialog(&fixture, cx).await;
+    dialog.update_in(cx, |dialog, window, cx| dialog.confirm(window, cx));
+    fixture.wait_for_message("Changes stashed", cx).await;
+
+    assert!(buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+    assert_eq!(
+        git(&fixture.root, &["show", "stash@{0}:a"]),
+        "from elsewhere\n"
     );
 }

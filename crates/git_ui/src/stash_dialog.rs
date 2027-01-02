@@ -40,7 +40,9 @@ pub(crate) async fn save_repository_buffers(
             .into_iter()
             .filter(|buffer| {
                 let buffer = buffer.read(cx);
+                // Saving a file that changed on disk in the meantime would overwrite that change.
                 buffer.is_dirty()
+                    && !buffer.has_conflict()
                     && buffer
                         .file()
                         .and_then(|file| file.as_local())
