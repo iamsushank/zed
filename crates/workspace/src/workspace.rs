@@ -58,12 +58,12 @@ use futures::{
 };
 use gpui::{
     Action, AnyEntity, AnyView, AnyWeakView, App, AppContext, AsyncApp, AsyncWindowContext, Axis,
-    Bounds, ClipboardItem, Context, Corners, CursorStyle, Decorations, DragMoveEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior, Hsla, KeyContext,
-    Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel, Render, ResizeEdge,
-    Size, Stateful, Subscription, SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity,
-    WindowBounds, WindowHandle, WindowId, WindowOptions, actions, canvas, point, relative, size,
-    transparent_black,
+    BorderStyle, Bounds, Canvas, ClipboardItem, ContentMask, Context, Corners, CursorStyle,
+    Decorations, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global,
+    HitboxBehavior, Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions,
+    Point, PromptLevel, Render, ResizeEdge, Size, Stateful, Subscription,
+    SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, actions, canvas, point, quad, relative, size, transparent_black,
 };
 pub use history_manager::*;
 use invalid_item_view::InvalidItemView;
@@ -1666,6 +1666,45 @@ struct DispatchingKeystrokes {
 /// that can be used to register a global action to be triggered from any place in the window.
 const STRIPE_WIDTH: gpui::Rems = spec_rems(40.);
 
+/// Rounds the corners of an island over its content: GPUI clips children to rectangles
+/// only, so a panel or pane painting a background would square them off.
+fn island_corners(cx: &App) -> Canvas<()> {
+    let frame = cx.theme().colors().background;
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let radius = dock::ISLAND_RADIUS;
+            if bounds.size.width < radius * 2. || bounds.size.height < radius * 2. {
+                return;
+            }
+            let corner_size = size(radius, radius);
+            let far = point(bounds.right() - radius, bounds.bottom() - radius);
+            for corner in [
+                bounds.origin,
+                point(far.x, bounds.origin.y),
+                point(bounds.origin.x, far.y),
+                far,
+            ] {
+                let mask = ContentMask {
+                    bounds: Bounds::new(corner, corner_size),
+                };
+                // A border as wide as the radius around the island, rounded twice as
+                // far, leaves the island's own rounded rectangle free inside.
+                window.with_content_mask(Some(mask), |window| {
+                    window.paint_quad(quad(
+                        bounds.dilate(radius),
+                        radius * 2.,
+                        gpui::transparent_black(),
+                        radius,
+                        frame,
+                        BorderStyle::Solid,
+                    ));
+                });
+            }
+        },
+    )
+}
+
 struct StripeButtons {
     left: Entity<PanelButtons>,
     bottom: Entity<PanelButtons>,
@@ -2811,7 +2850,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for dock in self.all_docks().map(Clone::clone) {
-            let Some(index) = dock.read(cx).panel_index_for_persistent_name(panel_name, cx) else {
+            let Some(index) = dock
+                .read(cx)
+                .panel_index_for_persistent_name(panel_name, cx)
+            else {
                 continue;
             };
             self.dismiss_zoomed_items_to_reveal(Some(dock.read(cx).position()), window, cx);
@@ -8566,10 +8608,17 @@ impl Workspace {
                 container = container.h(size);
             }
             if WorkspaceSettings::get_global(cx).islands_layout {
+                let corners = island_corners(cx).absolute().inset_0();
                 container = match position {
-                    DockPosition::Left => container.pr(dock::ISLAND_GAP),
-                    DockPosition::Right => container.pl(dock::ISLAND_GAP),
-                    DockPosition::Bottom => container.pt(dock::ISLAND_GAP),
+                    DockPosition::Left => container
+                        .pr(dock::ISLAND_GAP)
+                        .child(corners.right(dock::ISLAND_GAP)),
+                    DockPosition::Right => container
+                        .pl(dock::ISLAND_GAP)
+                        .child(corners.left(dock::ISLAND_GAP)),
+                    DockPosition::Bottom => container
+                        .pt(dock::ISLAND_GAP)
+                        .child(corners.top(dock::ISLAND_GAP)),
                 };
             }
         }
@@ -8797,6 +8846,10 @@ impl Workspace {
                 window,
                 cx,
             ))
+            .when(islands, |this| {
+                this.relative()
+                    .child(island_corners(cx).absolute().inset_0())
+            })
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -9762,7 +9815,8 @@ impl Render for Workspace {
                                     .flex()
                                     .flex_col()
                                     .overflow_hidden()
-                                    .when(islands, |this| this.p(dock::ISLAND_EDGE))
+                                    .when(islands, |this| this.py(dock::ISLAND_EDGE))
+                                    .when(islands && !stripes, |this| this.px(dock::ISLAND_EDGE))
                                     .when(!islands && !welcome_window, |this| {
                                         this.border_t_1().border_b_1()
                                     })
