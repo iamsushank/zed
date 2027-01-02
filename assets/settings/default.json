@@ -101,6 +101,8 @@
     "inactive_opacity": 1.0,
   },
   // Layout mode of the bottom dock. Defaults to "full"
+  //   With "full", the bottom windows still end at the edge of the AI panel while it is open
+  //   at a side, so that it keeps its height.
   //   choices: contained, full, left_aligned, right_aligned
   "bottom_dock_layout": "full",
   // The direction that you want to split panes horizontally. Defaults to "down"

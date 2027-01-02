@@ -317,6 +317,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn hide_button_setting(&self, _: &App) -> Option<HideStatusItem> {
         None
     }
+    /// Whether the panel stays as tall as the workspace while it is open at a side: the bottom
+    /// windows then end at its edge instead of running under it.
+    fn keeps_full_height(&self) -> bool {
+        false
+    }
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -349,6 +354,7 @@ pub trait PanelHandle: Send + Sync {
     fn activation_priority(&self, cx: &App) -> u32;
     fn enabled(&self, cx: &App) -> bool;
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem>;
+    fn keeps_full_height(&self, cx: &App) -> bool;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -480,6 +486,10 @@ where
 
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem> {
         self.read(cx).hide_button_setting(cx)
+    }
+
+    fn keeps_full_height(&self, cx: &App) -> bool {
+        self.read(cx).keeps_full_height()
     }
 }
 
@@ -2105,6 +2115,7 @@ pub mod test {
         pub flexible: bool,
         pub activation_priority: u32,
         pub pane: Option<Entity<Pane>>,
+        pub keeps_full_height: bool,
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -2123,6 +2134,7 @@ pub mod test {
                 flexible: false,
                 activation_priority,
                 pane: None,
+                keeps_full_height: false,
             }
         }
 
@@ -2165,6 +2177,10 @@ pub mod test {
             self.activation_focus_handle
                 .clone()
                 .unwrap_or_else(|| self.focus_handle(cx))
+        }
+
+        fn keeps_full_height(&self) -> bool {
+            self.keeps_full_height
         }
 
         fn persistent_name() -> &'static str {

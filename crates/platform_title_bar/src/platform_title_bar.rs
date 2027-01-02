@@ -133,12 +133,12 @@ impl PlatformTitleBar {
         self.children = children.into_iter().collect();
     }
 
-    /// The colour that glows behind the project widget at the start of the title bar.
     /// Leaves the background to the window frame behind the title bar.
     pub fn set_on_frame(&mut self, on_frame: bool) {
         self.on_frame = on_frame;
     }
 
+    /// The colour that glows behind the project widget at the start of the title bar.
     pub fn set_tint(&mut self, tint: Option<Hsla>) {
         self.tint = tint;
     }

@@ -2827,12 +2827,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut had_focus = false;
         for dock in self.all_docks().map(Clone::clone) {
             let changed = dock.update(cx, |dock, cx| {
-                if dock
+                if let Some(panel) = dock
                     .visible_panel()
-                    .is_some_and(|panel| panel.persistent_name() == panel_name)
+                    .filter(|panel| panel.persistent_name() == panel_name)
                 {
+                    had_focus |= panel.panel_focus_handle(cx).contains_focused(window, cx);
                     dock.set_open(false, window, cx);
                 }
                 dock.set_stripe_button(panel_name, false, cx)
@@ -2841,7 +2843,9 @@ impl Workspace {
                 self.persist_stripe_button(panel_key, false, cx);
             }
         }
-        self.focus_center_pane(window, cx);
+        if had_focus {
+            self.focus_center_pane(window, cx);
+        }
         self.serialize_workspace(window, cx);
     }
 
@@ -8635,6 +8639,29 @@ impl Workspace {
         Some(container)
     }
 
+    /// The layout of the settings, except that full-width bottom windows stop short of an open
+    /// side panel that keeps its full height.
+    fn bottom_dock_layout(&self, cx: &App) -> BottomDockLayout {
+        let layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        if layout != BottomDockLayout::Full {
+            return layout;
+        }
+        let keeps_full_height = |dock: &Entity<Dock>| {
+            dock.read(cx)
+                .visible_panel()
+                .is_some_and(|panel| panel.keeps_full_height(cx))
+        };
+        match (
+            keeps_full_height(&self.left_dock),
+            keeps_full_height(&self.right_dock),
+        ) {
+            (false, false) => BottomDockLayout::Full,
+            (false, true) => BottomDockLayout::LeftAligned,
+            (true, false) => BottomDockLayout::RightAligned,
+            (true, true) => BottomDockLayout::Contained,
+        }
+    }
+
     fn render_stripe(&self, position: DockPosition, cx: &App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let islands = WorkspaceSettings::get_global(cx).islands_layout;
@@ -9736,7 +9763,7 @@ impl Render for Workspace {
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let welcome_window = self.shows_welcome_window(cx);
-        let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        let bottom_dock_layout = self.bottom_dock_layout(cx);
         let islands = WorkspaceSettings::get_global(cx).islands_layout && !welcome_window;
         let stripes = WorkspaceSettings::get_global(cx).tool_window_stripes && !welcome_window;
 
@@ -21326,6 +21353,60 @@ mod tests {
                 Some(false)
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_bottom_windows_stop_at_a_side_panel_that_keeps_its_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.bottom_dock_layout = Some(BottomDockLayout::Full);
+                });
+            });
+        });
+        let project = project_with_worktree(cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        let side_panel = workspace.update_in(cx, |workspace, window, cx| {
+            let bottom_panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
+            workspace.add_panel(bottom_panel, window, cx);
+            let side_panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 101, cx));
+            workspace.add_panel(side_panel.clone(), window, cx);
+            for dock in [
+                workspace.bottom_dock().clone(),
+                workspace.right_dock().clone(),
+            ] {
+                dock.update(cx, |dock, cx| {
+                    dock.activate_panel(0, window, cx);
+                    dock.set_open(true, window, cx);
+                });
+            }
+            side_panel
+        });
+
+        for keeps_full_height in [false, true] {
+            side_panel.update(cx, |panel, cx| {
+                panel.keeps_full_height = keeps_full_height;
+                cx.notify();
+            });
+            workspace.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let bottom = cx.debug_bounds("bottom-dock").expect("bottom dock");
+            let side = cx.debug_bounds("right-dock").expect("right dock");
+            if keeps_full_height {
+                assert_eq!(bottom.right(), side.left());
+                assert_eq!(side.bottom(), bottom.bottom());
+            } else {
+                assert_eq!(bottom.right(), side.right());
+                assert_eq!(side.bottom(), bottom.top());
+            }
+        }
     }
 
     #[gpui::test]
