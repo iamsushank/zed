@@ -646,6 +646,7 @@ impl CreateTagModal {
             repo.update(cx, |repo, _| repo.create_tag(tag_name, commit))
                 .await??;
 
+            git::console::record(git::console::ConsoleKind::Info, &success_message);
             workspace
                 .update(cx, |workspace, cx| {
                     let toast = StatusToast::new(success_message, cx, |this, _| this);

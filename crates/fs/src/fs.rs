@@ -1422,6 +1422,10 @@ impl Fs for RealFs {
         };
 
         let job_tracker = JobTracker::new(job_info, self.job_event_subscribers.clone());
+        git::console::record(
+            git::console::ConsoleKind::Command,
+            &format!("git clone --progress {repo_url}"),
+        );
         let mut child = new_command("git")
             .current_dir(abs_work_directory)
             .args(["clone", "--progress", repo_url])
@@ -1440,11 +1444,14 @@ impl Fs for RealFs {
         let status = child.status().await?;
 
         if !status.success() {
-            anyhow::bail!(
+            let message = format!(
                 "git clone failed: {}",
                 git_clone_progress::failure_message(&stderr_output)
             );
+            git::console::record(git::console::ConsoleKind::Error, &message);
+            anyhow::bail!(message);
         }
+        git::console::record(git::console::ConsoleKind::Info, "Cloned");
 
         Ok(())
     }
