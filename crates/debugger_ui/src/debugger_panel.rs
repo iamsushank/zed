@@ -45,8 +45,8 @@ use workspace::item::SaveOptions;
 use workspace::{
     Item, Pane, Workspace,
     dock::{
-        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header,
-        tool_window_hide_button, tool_window_options_button, tool_window_title,
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_empty_state,
+        tool_window_header, tool_window_hide_button, tool_window_options_button, tool_window_title,
     },
 };
 use zed_actions::debug_panel::ToggleFocus;
@@ -2273,13 +2273,7 @@ impl Render for DebugPanel {
                             this.child(self.breakpoint_list.clone())
                         })
                         .when(!has_breakpoints, |this| {
-                            this.child(
-                                v_flex().size_full().items_center().justify_center().child(
-                                    Label::new("No Breakpoints Set")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                            )
+                            this.child(tool_window_empty_state("No Breakpoints Set"))
                         });
 
                     this.child(

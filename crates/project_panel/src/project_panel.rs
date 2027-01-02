@@ -65,7 +65,7 @@ use std::{
 use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
-    ButtonLike, ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
+    ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
     IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, PopoverMenu,
     ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
     WithScrollbar, prelude::*,
@@ -80,7 +80,7 @@ use util::{
 use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_header},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_header, tool_window_title_button},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -7763,17 +7763,10 @@ impl ProjectPanel {
         let focus_handle = self.focus_handle.clone();
         tool_window_header().id("project-panel-header").child(
             PopoverMenu::new("project-panel-view-menu")
-                .trigger(
-                    ButtonLike::new("project-panel-view-trigger")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Default)
-                        .child(Label::new("Project").color(Color::Strong))
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Placeholder),
-                        ),
-                )
+                .trigger(tool_window_title_button(
+                    "project-panel-view-trigger",
+                    "Project",
+                ))
                 .anchor(Anchor::TopLeft)
                 .menu(move |window, cx| {
                     let focus_handle = focus_handle.clone();

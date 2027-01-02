@@ -26,7 +26,8 @@ use util::ResultExt as _;
 use workspace::{
     Workspace,
     dock::{
-        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_header, tool_window_title,
+        DockPosition, Panel, PanelEvent, tool_window_actions, tool_window_empty_link,
+        tool_window_empty_links, tool_window_empty_state, tool_window_header, tool_window_title,
     },
 };
 
@@ -1203,22 +1204,18 @@ impl DatabasePanel {
         let store = self.store.read(cx);
         let unsupported = store.unsupported_reason(cx);
         let is_loaded = store.is_loaded();
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .items_center()
-            .map(|this| match unsupported {
-                Some(reason) => this.child(Label::new(reason).color(Color::Muted)),
-                None if is_loaded => this
-                    .child(Label::new("No data sources").color(Color::Muted))
-                    .child(
-                        Button::new("database-add-first", "New Data Source…").on_click(
+        match unsupported {
+            Some(reason) => tool_window_empty_state(reason),
+            None if is_loaded => tool_window_empty_state("No data sources").child(
+                tool_window_empty_links().child(
+                    tool_window_empty_link("database-add-first", "New Data Source…", None, cx)
+                        .on_click(
                             cx.listener(|this, _, window, cx| this.edit_source(None, window, cx)),
                         ),
-                    ),
-                None => this,
-            })
+                ),
+            ),
+            None => div(),
+        }
     }
 
     #[cfg(test)]

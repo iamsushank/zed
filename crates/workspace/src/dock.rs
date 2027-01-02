@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
-    right_click_menu,
+    ButtonLike, ContextMenu, CountBadge, Divider, DividerColor, IconButton, KeyBinding, Tooltip,
+    prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
@@ -47,6 +47,23 @@ pub fn tool_window_title(label: impl Into<SharedString>) -> gpui::Div {
         .child(Label::new(label).color(Color::Strong))
 }
 
+/// A title which opens a menu, such as a switcher between the views of a window.
+/// It is the trigger of a popover menu.
+pub fn tool_window_title_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> ButtonLike {
+    ButtonLike::new(id)
+        .style(ButtonStyle::Subtle)
+        .size(ButtonSize::Default)
+        .child(Label::new(label).color(Color::Strong))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::XSmall)
+                .color(Color::Placeholder),
+        )
+}
+
 /// The buttons at the right of a header. `keep_visible` is for a window that holds
 /// the focus or has the menu of one of these buttons open.
 pub fn tool_window_actions(keep_visible: bool) -> gpui::Div {
@@ -65,6 +82,85 @@ pub fn tool_window_options_button(id: impl Into<gpui::ElementId>) -> IconButton 
 
 pub fn tool_window_hide_button(id: impl Into<gpui::ElementId>) -> IconButton {
     IconButton::new(id, IconName::ToolWindowHide).icon_size(IconSize::Medium)
+}
+
+/// The vertical tool bar at the left edge of a tool window.
+pub fn tool_window_rail(id: impl Into<gpui::ElementId>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    v_flex()
+        .id(id)
+        .flex_none()
+        .h_full()
+        .min_h_0()
+        .w(spec_rems(32.))
+        .items_center()
+        .py(spec_rems(4.))
+        .gap(spec_rems(2.))
+        .border_r_1()
+        .border_color(cx.theme().colors().border_variant)
+        .overflow_y_scroll()
+}
+
+pub fn tool_window_rail_button(
+    id: impl Into<gpui::ElementId>,
+    icon: IconName,
+    tooltip: impl Into<SharedString>,
+) -> IconButton {
+    let tooltip = tooltip.into();
+    IconButton::new(id, icon)
+        .size(ButtonSize::Compact)
+        .width(spec_rems(20.))
+        .icon_size(IconSize::Medium)
+        .aria_label(tooltip.clone())
+        .tooltip(Tooltip::text(tooltip))
+}
+
+pub fn tool_window_rail_separator(cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(spec_rems(16.))
+        .h(px(1.))
+        .my(spec_rems(4.))
+        .bg(cx.theme().colors().border_variant)
+}
+
+/// A line of the text of an empty window.
+pub fn tool_window_empty_text(text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .max_w(spec_rems(320.))
+        .text_center()
+        .child(Label::new(text).color(Color::Placeholder))
+}
+
+/// What a tool window shows while it has no content: centered text, to which further
+/// lines and [`tool_window_empty_links`] can be added.
+pub fn tool_window_empty_state(text: impl Into<SharedString>) -> gpui::Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .p(spec_rems(24.))
+        .gap(spec_rems(8.))
+        .child(tool_window_empty_text(text))
+}
+
+pub fn tool_window_empty_links() -> gpui::Div {
+    v_flex().items_center().mt(spec_rems(4.)).gap(spec_rems(6.))
+}
+
+/// A link of an empty window, followed by the shortcut of the action it stands for.
+/// The caller adds what a click does.
+pub fn tool_window_empty_link(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    shortcut_of: Option<&dyn Action>,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .gap(spec_rems(6.))
+        .cursor_pointer()
+        .child(Label::new(label).color(Color::Accent))
+        .children(shortcut_of.map(|action| KeyBinding::for_action(action, cx)))
 }
 
 /// The selected tab is only tinted blue while its tool window holds the focus.

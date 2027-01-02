@@ -5,7 +5,7 @@ use gpui::{
 use ui::{Button, ButtonCommon, IconButton, Label, LabelCommon, prelude::*};
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_title},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_title},
     session_notifications::{SessionNotificationEvent, SessionNotificationLog},
 };
 
@@ -97,13 +97,7 @@ impl Render for NotificationsPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .when(entries.is_empty(), |this| {
-                        this.child(
-                            div().px_3().py_2().child(
-                                Label::new("No notifications")
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            ),
-                        )
+                        this.child(tool_window_empty_state("No notifications"))
                     })
                     .children(entries.into_iter().map(|entry| {
                         let id = entry.id;

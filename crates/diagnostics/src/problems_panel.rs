@@ -11,7 +11,7 @@ use ui::{Icon, IconName, Label, LabelCommon, LabelSize, ListItem, ListItemSpacin
 use util::ResultExt;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent, tool_window_title},
+    dock::{DockPosition, Panel, PanelEvent, tool_window_empty_state, tool_window_title},
 };
 
 actions!(
@@ -350,13 +350,7 @@ impl Render for ProblemsPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .when(self.groups.is_empty(), |this| {
-                        this.child(
-                            div().px_3().py_2().child(
-                                Label::new(empty_label)
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            ),
-                        )
+                        this.child(tool_window_empty_state(empty_label))
                     })
                     .children(children),
             )
