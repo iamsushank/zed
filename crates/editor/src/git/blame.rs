@@ -134,7 +134,7 @@ enum GitBlameKind {
     /// project.
     Live,
     /// Precomputed per-buffer blames at a fixed revision, created via
-    /// [`GitBlame::new_static`]. They are never regenerated. The annotated
+    /// [`GitBlame::new_static`]. Only the blame options regenerate them. The annotated
     /// buffers are synthetic read-only buffers that do not belong to the
     /// project, so the repository cannot be resolved through them and is
     /// stored explicitly; all buffers must belong to the same repository.
@@ -349,13 +349,7 @@ impl GitBlame {
                 _ => {}
             });
 
-        let options_subscription = cx.observe_global::<AnnotateOptions>(|this, cx| {
-            let blame_options = AnnotateOptions::get(cx).blame();
-            if this.blame_options != blame_options {
-                this.blame_options = blame_options;
-                this.generate(cx);
-            }
-        });
+        let options_subscription = observe_blame_options(cx);
 
         let mut this = Self {
             project,
@@ -388,35 +382,12 @@ impl GitBlame {
         cx: &mut Context<Self>,
     ) -> Self {
         let remote_url = repository.read(cx).default_remote_url();
-        let provider_registry = GitHostingProviderRegistry::default_global(cx);
+        let buffers = blames
+            .into_iter()
+            .map(|(buffer, blame)| static_blame_buffer(&buffer, blame, remote_url.as_deref(), cx))
+            .collect();
 
-        let mut buffers = HashMap::default();
-        for (buffer, blame) in blames {
-            let snapshot = buffer.read(cx).snapshot();
-            let buffer_edits = buffer.update(cx, |buffer, _| buffer.subscribe());
-            let (commit_details, commit_tag_names) = parse_commit_details(
-                blame.messages,
-                blame.tag_names,
-                remote_url.as_deref(),
-                &provider_registry,
-            );
-            let entries = build_blame_entry_sum_tree(blame.entries, snapshot.max_point().row);
-            let commit_recency = rank_commits_by_age(&entries);
-            let commit_author_color_index = rank_authors_by_name(&entries);
-            buffers.insert(
-                snapshot.remote_id(),
-                GitBlameBuffer {
-                    commit_recency,
-                    commit_author_color_index,
-                    entries,
-                    buffer_snapshot: snapshot,
-                    buffer_edits,
-                    commit_details,
-                    commit_tag_names,
-                },
-            );
-        }
-
+        let options_subscription = observe_blame_options(cx);
         Self {
             project,
             multi_buffer: multi_buffer.downgrade(),
@@ -426,13 +397,57 @@ impl GitBlame {
             changed_while_blurred: false,
             user_triggered: true,
             regenerate_on_edit_task: Task::ready(Ok(())),
-            blame_options: BlameOptions::default(),
-            _regenerate_subscriptions: Vec::new(),
+            blame_options: AnnotateOptions::get(cx).blame(),
+            _regenerate_subscriptions: vec![options_subscription],
             kind: GitBlameKind::Static {
                 repository,
                 highlighted_sha,
             },
         }
+    }
+
+    /// Blames the annotated revision again, for use when the way of blaming changes.
+    fn regenerate_static(&mut self, cx: &mut Context<Self>) {
+        let GitBlameKind::Static {
+            repository,
+            highlighted_sha: Some(revision),
+        } = &self.kind
+        else {
+            return;
+        };
+        let (repository, revision) = (repository.clone(), *revision);
+        let Some(multi_buffer) = self.multi_buffer.upgrade() else {
+            return;
+        };
+        let options = self.blame_options;
+        let blames = self
+            .buffers
+            .keys()
+            .filter_map(|id| {
+                let buffer = multi_buffer.read(cx).buffer(*id)?;
+                let path = RepoPath::from_rel_path(buffer.read(cx).file()?.path());
+                let blame = repository.update(cx, |repository, cx| {
+                    repository.blame_buffer_at_revision(path, revision, options, cx)
+                });
+                Some((buffer, blame))
+            })
+            .collect::<Vec<_>>();
+        let remote_url = repository.read(cx).default_remote_url();
+
+        self.task = cx.spawn(async move |this, cx| {
+            for (buffer, blame) in blames {
+                let (_, blame) = blame
+                    .await
+                    .inspect_err(|error| log::error!("blaming a revision failed: {error:#}"))?;
+                this.update(cx, |this, cx| {
+                    let (id, blamed) =
+                        static_blame_buffer(&buffer, blame, remote_url.as_deref(), cx);
+                    this.buffers.insert(id, blamed);
+                    cx.notify();
+                })?;
+            }
+            Ok(())
+        });
     }
 
     pub fn is_static(&self) -> bool {
@@ -729,6 +744,7 @@ impl GitBlame {
     #[ztracing::instrument(skip_all)]
     fn generate(&mut self, cx: &mut Context<Self>) {
         if self.is_static() {
+            self.regenerate_static(cx);
             return;
         }
         if !self.focused {
@@ -908,6 +924,48 @@ impl GitBlame {
 }
 
 const REGENERATE_ON_EDIT_DEBOUNCE_INTERVAL: Duration = Duration::from_secs(2);
+
+fn observe_blame_options(cx: &mut Context<GitBlame>) -> Subscription {
+    cx.observe_global::<AnnotateOptions>(|this, cx| {
+        let blame_options = AnnotateOptions::get(cx).blame();
+        if this.blame_options != blame_options {
+            this.blame_options = blame_options;
+            this.generate(cx);
+        }
+    })
+}
+
+fn static_blame_buffer(
+    buffer: &Entity<Buffer>,
+    blame: Blame,
+    remote_url: Option<&str>,
+    cx: &mut App,
+) -> (BufferId, GitBlameBuffer) {
+    let provider_registry = GitHostingProviderRegistry::default_global(cx);
+    let snapshot = buffer.read(cx).snapshot();
+    let buffer_edits = buffer.update(cx, |buffer, _| buffer.subscribe());
+    let (commit_details, commit_tag_names) = parse_commit_details(
+        blame.messages,
+        blame.tag_names,
+        remote_url,
+        &provider_registry,
+    );
+    let entries = build_blame_entry_sum_tree(blame.entries, snapshot.max_point().row);
+    let commit_recency = rank_commits_by_age(&entries);
+    let commit_author_color_index = rank_authors_by_name(&entries);
+    (
+        snapshot.remote_id(),
+        GitBlameBuffer {
+            commit_recency,
+            commit_author_color_index,
+            entries,
+            buffer_snapshot: snapshot,
+            buffer_edits,
+            commit_details,
+            commit_tag_names,
+        },
+    )
+}
 
 fn parse_commit_details(
     messages: HashMap<Oid, String>,
@@ -1443,6 +1501,83 @@ mod tests {
             assert_eq!(
                 blame.tag_names_for_entry(buffer_two_id, &blame_entry("0d0d0d", 0..2)),
                 Vec::<SharedString>::new()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_static_blame_follows_the_blame_options(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let revision = "0d0d0d".parse::<Oid>().unwrap();
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/my-repo"),
+            json!({
+                ".git": {},
+                "file.txt": "one\n",
+            }),
+        )
+        .await;
+        let path = repo_path("file.txt");
+        fs.with_git_state(Path::new(path!("/my-repo/.git")), true, |state| {
+            state.refs.insert("HEAD".to_string(), revision.to_string());
+            state.head_contents.insert(path.clone(), b"one\n".to_vec());
+            state.blames_at_revision.insert(
+                (path.clone(), revision),
+                Blame {
+                    entries: vec![blame_entry("1b1b1b", 0..1)],
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+
+        let project = Project::test(fs, [path!("/my-repo").as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/my-repo/file.txt"), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .git_store()
+                .read(cx)
+                .repositories()
+                .values()
+                .next()
+                .unwrap()
+                .clone()
+        });
+        let buffer_id = buffer.read_with(cx, |buffer, _| buffer.remote_id());
+        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+        let git_blame = cx.new(|cx| {
+            GitBlame::new_static(
+                multi_buffer.clone(),
+                project.clone(),
+                repository,
+                [(buffer.clone(), Blame::default())],
+                Some(revision),
+                cx,
+            )
+        });
+
+        cx.update(|cx| {
+            AnnotateOptions::update(cx, |options| {
+                options.ignore_whitespace = false;
+                true
+            })
+        });
+        cx.executor().run_until_parked();
+
+        git_blame.update(cx, |blame, cx| {
+            assert_blame_rows(
+                blame,
+                buffer_id,
+                0..1,
+                vec![Some(blame_entry("1b1b1b", 0..1))],
+                cx,
             );
         });
     }
