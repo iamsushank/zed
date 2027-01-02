@@ -727,6 +727,7 @@ impl GitGraph {
     ) {
         change(&mut self.view_options);
         self.view_options.save(cx);
+        self.invalidate_sidebar();
         cx.notify();
     }
 
@@ -2205,6 +2206,69 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn only_the_visible_branches_become_elements(cx: &mut TestAppContext) {
+        const COUNT: usize = 2000;
+        let prepare = |root: &std::path::Path| {
+            git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            let head = std::fs::read_to_string(root.join(".git/refs/heads/main")).unwrap();
+            let head = head.trim();
+            let mut packed = String::new();
+            for kind in ["heads", "tags"] {
+                for number in 0..COUNT {
+                    packed.push_str(&format!("{head} refs/{kind}/n{number:04}\n"));
+                }
+            }
+            std::fs::write(root.join(".git/packed-refs"), packed).unwrap();
+        };
+        let (fixture, mut cx) = open_prepared(prepare, cx).await;
+        let cx = &mut cx;
+        let graph = open(&fixture, cx);
+        wait_until("the branches and tags", cx, |cx| {
+            graph.read_with(cx, |graph, cx| {
+                // The HEAD row, both groups and all their refs, `main` among them.
+                graph.sidebar_content(cx).rows.len() == 2 * COUNT + 4
+            })
+        })
+        .await;
+        graph.read_with(cx, |graph, cx| {
+            let content = graph.sidebar_content(cx);
+            let clashing = LogSource::Branch("tags/n0000".into());
+            assert!(content.rows.iter().any(|row| matches!(
+                &row.target,
+                BranchSidebarTarget::Source(log_source) if *log_source == clashing
+            )));
+        });
+
+        let draw = |cx: &mut VisualTestContext| {
+            graph.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        let builds = graph.read_with(cx, |graph, _| graph.sidebar_builds.get());
+        draw(cx);
+        draw(cx);
+        graph.read_with(cx, |graph, _| {
+            assert_eq!(graph.sidebar_builds.get(), builds);
+            let drawn = graph.sidebar_rows_drawn.get();
+            assert!(drawn > 0 && drawn < 200, "{drawn}");
+        });
+
+        graph.update_in(cx, |graph, window, cx| {
+            graph.branch_sidebar_filter.update(cx, |editor, cx| {
+                editor.set_text("n1999", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        graph.read_with(cx, |graph, cx| {
+            assert_eq!(graph.sidebar_builds.get(), builds + 1);
+            // HEAD, and each group with its one match.
+            assert_eq!(graph.sidebar_content(cx).rows.len(), 5);
+        });
+    }
+
+    #[gpui::test]
     async fn the_branches_have_a_group_of_tags(cx: &mut TestAppContext) {
         let prepare = |root: &std::path::Path| {
             git(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
@@ -2376,7 +2440,11 @@ mod tests {
 
         let started = Instant::now();
         data.recolor();
-        println!("colouring {} commits: {:?}", history.len(), started.elapsed());
+        println!(
+            "colouring {} commits: {:?}",
+            history.len(),
+            started.elapsed()
+        );
     }
 
     #[test]
