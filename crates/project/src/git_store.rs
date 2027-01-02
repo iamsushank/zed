@@ -39,6 +39,7 @@ use git::{
     rebase::{RebaseRange, RebaseStep},
     BuildPermalinkParams, GitHostingProviderRegistry, Oid, RunHook,
     blame::Blame,
+    local_changes::{LocalChangesOutcome, LocalChangesRequest},
     operation::{
         CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
     },
@@ -10439,6 +10440,31 @@ impl Repository {
                     }
                     RepositoryState::Remote(_) => {
                         anyhow::bail!("Deleting tags is not supported for remote projects yet")
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn local_changes(
+        &mut self,
+        request: LocalChangesRequest,
+    ) -> oneshot::Receiver<Result<LocalChangesOutcome>> {
+        let command = request.command();
+        self.send_recorded_job(
+            "local_changes",
+            "Git local changes",
+            Vec::new(),
+            Some(format!("git {command}").into()),
+            move |repo, _cx| async move {
+                match repo {
+                    RepositoryState::Local(LocalRepositoryState {
+                        backend,
+                        environment,
+                        ..
+                    }) => backend.local_changes(request, environment).await,
+                    RepositoryState::Remote(_) => {
+                        anyhow::bail!("Not supported for remote projects yet")
                     }
                 }
             },

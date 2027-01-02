@@ -2,6 +2,7 @@ pub mod blame;
 pub mod commit;
 pub mod console;
 mod hosting_provider;
+pub mod local_changes;
 pub mod operation;
 pub mod rebase;
 mod remote;

@@ -784,6 +784,10 @@ async fn conflicts_of_a_stash_are_shown(cx: &mut TestAppContext) {
     })
     .await;
     cx.dispatch_action(::git::StashPop);
+    let dialog = fixture
+        .modal::<crate::stash_dialog::UnstashDialog>(cx)
+        .await;
+    dialog.update_in(cx, |dialog, window, cx| dialog.confirm(window, cx));
     fixture.modal::<ConflictsDialog>(cx).await;
     assert_eq!(fixture.messages(cx), Vec::<String>::new());
     assert!(git(&fixture.root, &["stash", "list"]).contains("stash@{0}"));

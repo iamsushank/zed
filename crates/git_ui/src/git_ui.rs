@@ -59,6 +59,8 @@ pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
 pub mod git_tool_window;
+#[cfg(all(test, unix))]
+mod local_changes_tests;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -74,6 +76,7 @@ mod shelf_tree;
 mod shelf_ui;
 pub mod solo_diff_view;
 pub mod staged_diff;
+pub(crate) mod stash_dialog;
 pub mod stash_picker;
 pub mod unstaged_diff;
 mod worktrees_tab;

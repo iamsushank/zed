@@ -1,4 +1,5 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::local_changes::{self, LocalChangesOutcome, LocalChangesRequest};
 use crate::operation::{
     self, CommitOperation, OperationControl, OperationInProgress, OperationKind, OperationOutcome,
 };
@@ -945,6 +946,14 @@ pub trait GitRepository: Send + Sync {
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>>;
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
+
+    fn local_changes(
+        &self,
+        _request: LocalChangesRequest,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        async { anyhow::bail!("Not supported by this repository") }.boxed()
+    }
 
     fn check_access(&self) -> BoxFuture<'_, Result<GitAccess>> {
         async move { Ok(GitAccess::Yes) }.boxed()
@@ -2614,6 +2623,22 @@ impl GitRepository for RealGitRepository {
                     }
                 }
                 Ok(tree_diff)
+            })
+            .boxed()
+    }
+
+    fn local_changes(
+        &self,
+        request: LocalChangesRequest,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<LocalChangesOutcome>> {
+        let git = self.git_binary_in_worktree();
+        self.executor
+            .spawn(async move {
+                let mut environment = env.as_ref().clone();
+                // Git must take the prepared messages instead of waiting for an editor.
+                environment.insert("GIT_EDITOR".into(), "true".into());
+                local_changes::run(git?.envs(environment), request).await
             })
             .boxed()
     }
