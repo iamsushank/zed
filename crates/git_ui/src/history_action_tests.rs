@@ -96,6 +96,10 @@ async fn join_staged_changes(log: &Log, entry: &str, message: &str, cx: &mut Vis
     git(log.root(), &["add", "two"]);
     wait_until("the changes", cx, |cx| {
         log.fixture.changed_files(cx).len() == 2
+            && log
+                .fixture
+                .panel
+                .read_with(cx, |panel, _| panel.has_staged_changes())
     })
     .await;
     log.choose(log.id("HEAD~1"), entry, cx);
