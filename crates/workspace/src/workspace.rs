@@ -3093,6 +3093,37 @@ impl Workspace {
         StatusBarSettings::get_global(cx).show && !self.shows_welcome_window(cx)
     }
 
+    /// The radii of the frame at the corners of the window. They differ from zero only where the
+    /// application draws the window's decorations itself.
+    fn frame_corners(&self, window: &Window, cx: &App) -> Corners<Pixels> {
+        let Decorations::Client { tiling } = window.window_decorations() else {
+            return Corners::default();
+        };
+        let sidebar = self
+            .multi_workspace
+            .as_ref()
+            .and_then(|multi_workspace| multi_workspace.upgrade())
+            .map(|multi_workspace| multi_workspace.read(cx).sidebar_render_state(cx))
+            .unwrap_or_default();
+        let at_left = !tiling.left && !(sidebar.open && sidebar.side == SidebarSide::Left);
+        let at_right = !tiling.right && !(sidebar.open && sidebar.side == SidebarSide::Right);
+        let at_top = !tiling.top && self.titlebar_item.is_some();
+        let at_bottom = !tiling.bottom && self.status_bar_visible(cx);
+        let radius = |rounded| {
+            if rounded {
+                theme::CLIENT_SIDE_DECORATION_ROUNDING
+            } else {
+                Pixels::ZERO
+            }
+        };
+        Corners {
+            top_left: radius(at_top && at_left),
+            top_right: radius(at_top && at_right),
+            bottom_right: radius(at_bottom && at_right),
+            bottom_left: radius(at_bottom && at_left),
+        }
+    }
+
     /// True when this window is the standalone Welcome screen: no project is
     /// open and the center is showing the Welcome page.
     pub fn shows_welcome_window(&self, cx: &App) -> bool {
@@ -9766,6 +9797,7 @@ impl Render for Workspace {
         let bottom_dock_layout = self.bottom_dock_layout(cx);
         let islands = WorkspaceSettings::get_global(cx).islands_layout && !welcome_window;
         let stripes = WorkspaceSettings::get_global(cx).tool_window_stripes && !welcome_window;
+        let frame_corners = self.frame_corners(window, cx);
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -9790,10 +9822,10 @@ impl Render for Workspace {
             // the stripes, the status bar and the gaps between the islands.
             .when(islands, |this| {
                 let glow = self.project_glow.clone();
-                this.bg(colors.background).child(
+                with_corner_radii(this.bg(colors.background), frame_corners).child(
                     canvas(
                         |_, _, _| {},
-                        move |_, (), window, cx| glow.paint(window, cx),
+                        move |bounds, (), window, cx| glow.paint(bounds, frame_corners, window, cx),
                     )
                     .absolute()
                     .inset_0(),

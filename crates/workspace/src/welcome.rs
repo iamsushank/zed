@@ -164,19 +164,26 @@ impl ProjectGlow {
         }
     }
 
-    pub fn paint(&self, window: &mut Window, cx: &mut App) {
+    /// Paints the glow on the window frame, inside the rounded corners of the frame.
+    pub fn paint(
+        &self,
+        frame: Bounds<Pixels>,
+        corners: Corners<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some((center, color)) = self.0.get() else {
             return;
         };
         let Some(picture) = glow_picture(color, cx) else {
             return;
         };
-        let bounds = Bounds::new(
+        let picture_bounds = Bounds::new(
             point(center - px(GLOW_RADIUS_X), px(0.)),
             size(px(2. * GLOW_RADIUS_X), px(GLOW_RADIUS_Y)),
         );
         window
-            .paint_image(bounds, bounds, Corners::default(), picture, 0, false)
+            .paint_image(frame, picture_bounds, corners, picture, 0, false)
             .log_err();
     }
 }
