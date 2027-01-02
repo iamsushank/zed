@@ -697,15 +697,7 @@ fn main() {
         local_history_ui::init(cx);
         shelf::init(paths::data_dir().join("shelf"), cx);
         run_configurations::init(cx);
-        project_panel::init(cx);
-        outline_panel::init(cx);
-        todo_panel::init(cx);
-        services_panel::init(cx);
-        http_requests_ui::init(&app_state.languages, cx);
-        coverage::init(cx);
-        database_ui::init(cx);
-        profiler::init(cx);
-        test_runner::init(cx);
+        zed::init_tool_windows(&app_state.languages, cx);
         tasks_ui::init(cx);
         snippets_ui::init(cx);
         search::init(cx);

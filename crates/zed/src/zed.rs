@@ -53,7 +53,7 @@ use gpui::{
 };
 use http_requests_ui::{HttpClientPanel, HttpClientToolbar};
 use image_viewer::ImageInfo;
-use language::Capability;
+use language::{Capability, LanguageRegistry};
 use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
 use language_tools::lsp_log_view::LspLogToolbarItemView;
@@ -773,6 +773,20 @@ fn show_software_emulation_warning_if_needed(
         })
         .detach()
     }
+}
+
+/// Registers the actions of the tool windows that [`initialize_panels`] adds.
+pub fn init_tool_windows(languages: &Arc<LanguageRegistry>, cx: &mut App) {
+    project_panel::init(cx);
+    outline_panel::init(cx);
+    todo_panel::init(cx);
+    services_panel::init(cx);
+    http_requests_ui::init(languages, cx);
+    coverage::init(cx);
+    database_ui::init(cx);
+    profiler::init(cx);
+    test_runner::init(cx);
+    notifications::init(cx);
 }
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
@@ -2812,7 +2826,6 @@ mod tests {
         TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, actions, point, px,
     };
     use http_client::BlockedHttpClient;
-    use language::LanguageRegistry;
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
@@ -6681,6 +6694,49 @@ mod tests {
         cx.run_until_parked();
     }
 
+    #[gpui::test]
+    async fn test_every_tool_window_opens_with_its_action(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "file.txt": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        let docks = workspace.read_with(cx, |workspace, _| workspace.all_docks().map(Clone::clone));
+        let mut opened = Vec::new();
+        for dock in docks {
+            let panels = dock.update_in(cx, |dock, window, cx| {
+                dock.panels()
+                    .map(|panel| (panel.persistent_name(), panel.toggle_action(window, cx)))
+                    .collect::<Vec<_>>()
+            });
+            for (name, action) in panels {
+                // Starts a real shell when it opens.
+                if name == TerminalPanel::persistent_name() {
+                    continue;
+                }
+                dock.update_in(cx, |dock, window, cx| dock.set_open(false, window, cx));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.dispatch_action(action, cx));
+                cx.run_until_parked();
+                let visible = dock.read_with(cx, |dock, _| {
+                    dock.visible_panel().map(|panel| panel.persistent_name())
+                });
+                assert_eq!(visible, Some(name));
+                opened.push(name);
+            }
+        }
+        assert!(opened.contains(&"NotificationsPanel"), "{opened:?}");
+    }
+
     pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         init_test_with_state(cx, cx.update(AppState::test))
@@ -6716,12 +6772,7 @@ mod tests {
             editor::init(cx);
             diagnostics::init(cx);
             git_ui::init(cx);
-            project_panel::init(cx);
-            outline_panel::init(cx);
-            todo_panel::init(cx);
-            services_panel::init(cx);
-            http_requests_ui::init(&app_state.languages, cx);
-            database_ui::init(cx);
+            init_tool_windows(&app_state.languages, cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(
