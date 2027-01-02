@@ -300,6 +300,7 @@ mod tests {
     #[test]
     fn an_interrupted_python_run_still_writes_its_profile() {
         use std::io::{BufRead as _, BufReader};
+        use std::os::unix::process::CommandExt as _;
 
         let out = tempfile::tempdir().unwrap();
         let fixture = python_fixture();
@@ -308,6 +309,16 @@ mod tests {
         let Some(mut command) = command(&launch) else {
             return;
         };
+        // A script that runs the tests in the background makes them ignore this signal, and
+        // the started program would inherit that.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let mut child = command.spawn().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         for marker in ["done", "looped"] {

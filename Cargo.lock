@@ -13349,6 +13349,7 @@ dependencies = [
  "editor",
  "gpui",
  "language",
+ "libc",
  "log",
  "project",
  "run_tool",
