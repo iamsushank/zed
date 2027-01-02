@@ -2,10 +2,17 @@
 //! the remote.
 
 use crate::{
+    merge_dialog::MergeDialog,
+    pull_dialog::PullDialog,
+    rebase_dialog::RebasePlanDialog,
+    rebase_onto_dialog::RebaseOntoDialog,
     shelf_tests::{Fixture, git, git_fails, open_prepared, wait_until},
     update_dialog::UpdateDialog,
 };
-use ::git::Pull;
+use ::git::{
+    Merge, Pull, PullFrom, Rebase,
+    integrate::{IntegrationCommand, MergeOptions},
+};
 use fs::Fs as _;
 use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
 use merge_editor::ConflictsDialog;
@@ -235,4 +242,214 @@ async fn update_is_refused_during_a_merge_and_says_why_it_failed(cx: &mut TestAp
     cx.dispatch_action(menu::Confirm);
     fixture.wait_for_message("git pull failed", cx).await;
     assert_eq!(log(&fixture.root), "main one");
+}
+
+/// `main` has "ours", and `side` has "theirs", which changes the same file.
+fn prepare_sides(root: &Path) {
+    write(root, "mine", "one\n");
+    commit(root, "both", "one\n", "one");
+    git(root, &["checkout", "-q", "-b", "side"]);
+    commit(root, "both", "theirs\n", "theirs");
+    git(root, &["checkout", "-q", "main"]);
+}
+
+#[gpui::test]
+async fn pull_takes_the_tracked_branch_with_its_options(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(prepare_behind, cx).await;
+    let cx = &mut cx;
+    cx.dispatch_action(PullFrom);
+    let dialog = fixture.modal::<PullDialog>(cx).await;
+    wait_until("the branches", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| dialog.command(cx).is_some())
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.toggle("--no-ff", window, cx);
+        dialog.toggle("--rebase", window, cx);
+        assert!(!dialog.options.has("--rebase"));
+        assert_eq!(
+            dialog.command(cx),
+            Some(IntegrationCommand::Pull {
+                remote: "origin".into(),
+                branch: "main".into(),
+                rebase: false,
+                options: MergeOptions {
+                    no_ff: true,
+                    ..Default::default()
+                },
+            })
+        );
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    fixture
+        .wait_for_message("1 file updated in 2 commits", cx)
+        .await;
+    assert_eq!(fixture.read("both"), "theirs\n");
+
+    // The option is remembered.
+    cx.dispatch_action(PullFrom);
+    let dialog = fixture.modal::<PullDialog>(cx).await;
+    dialog.read_with(cx, |dialog, _| assert!(dialog.options.has("--no-ff")));
+}
+
+#[gpui::test]
+async fn merge_joins_a_branch_and_knows_what_is_merged(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(
+        |root| {
+            prepare_sides(root);
+            git(root, &["branch", "old"]);
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.dispatch_action(Merge);
+    let dialog = fixture.modal::<MergeDialog>(cx).await;
+    wait_until("the check", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| dialog.is_merged == Some(true))
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert_eq!(dialog.command(cx), None);
+        dialog.branch_field.update(cx, |field, cx| {
+            field.choose("refs/heads/side".into(), window, cx)
+        });
+    });
+    wait_until("the check", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| dialog.is_merged == Some(false))
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.toggle("--no-ff", window, cx);
+        dialog.toggle("-m", window, cx);
+        dialog
+            .message_editor
+            .update(cx, |editor, cx| editor.set_text("Join side", window, cx));
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    fixture
+        .wait_for_message("1 file updated in 2 commits", cx)
+        .await;
+    assert_eq!(log(&fixture.root), "Join side theirs one");
+}
+
+#[gpui::test]
+async fn merge_without_a_commit_offers_the_commit(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(prepare_sides, cx).await;
+    let cx = &mut cx;
+    cx.dispatch_action(Merge);
+    let dialog = fixture.modal::<MergeDialog>(cx).await;
+    wait_until("the check", cx, |cx| {
+        dialog.read_with(cx, |dialog, _| dialog.is_merged == Some(false))
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.toggle("--squash", window, cx);
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    fixture
+        .wait_for_message("Squash merge is ready to commit", cx)
+        .await;
+    assert_eq!(log(&fixture.root), "one");
+    assert_eq!(
+        git(&fixture.root, &["diff", "--cached", "--name-only"]),
+        "both\n"
+    );
+}
+
+#[gpui::test]
+async fn merge_that_conflicts_shows_the_conflicts(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(
+        |root| {
+            prepare_sides(root);
+            commit(root, "both", "ours\n", "ours");
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.dispatch_action(Merge);
+    let dialog = fixture.modal::<MergeDialog>(cx).await;
+    wait_until("the check", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| dialog.command(cx).is_some())
+    })
+    .await;
+    cx.dispatch_action(menu::Confirm);
+    fixture.modal::<ConflictsDialog>(cx).await;
+    assert!(fixture.read("both").contains("<<<<<<<"));
+}
+
+#[gpui::test]
+async fn rebase_checks_the_revision_and_moves_the_branch(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(
+        |root| {
+            prepare_sides(root);
+            commit(root, "own", "own\n", "own");
+            write(root, "mine", "uncommitted\n");
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.dispatch_action(Rebase);
+    let dialog = fixture.modal::<RebaseOntoDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert_eq!(dialog.command(cx), None);
+        dialog
+            .upstream_field
+            .update(cx, |field, cx| field.choose("nothing".into(), window, cx));
+    });
+    wait_until("the answer", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog.problem(cx).as_deref() == Some("Commit 'nothing' was not found.")
+        })
+    })
+    .await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.upstream_field.update(cx, |field, cx| {
+            field.choose("refs/heads/side".into(), window, cx)
+        });
+    });
+    wait_until("the answer", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| dialog.command(cx).is_some())
+    })
+    .await;
+    // An interactive rebase needs a commit the branch is built on.
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.toggle("--interactive", window, cx);
+        assert!(dialog.problem(cx).is_some());
+        assert_eq!(dialog.command(cx), None);
+        dialog.toggle("--interactive", window, cx);
+        dialog.confirm(&menu::Confirm, window, cx);
+    });
+    fixture.wait_for_message("Rebased main onto side", cx).await;
+    assert_eq!(log(&fixture.root), "own theirs one");
+    assert_eq!(fixture.read("mine"), "uncommitted\n");
+}
+
+#[gpui::test]
+async fn an_interactive_rebase_opens_the_list_of_commits(cx: &mut TestAppContext) {
+    let (fixture, mut cx) = open_repository(
+        |root| {
+            prepare_sides(root);
+            commit(root, "own", "own\n", "own");
+        },
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    cx.dispatch_action(Rebase);
+    let dialog = fixture.modal::<RebaseOntoDialog>(cx).await;
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog
+            .upstream_field
+            .update(cx, |field, cx| field.choose("HEAD~1".into(), window, cx));
+        dialog.toggle("--interactive", window, cx);
+    });
+    wait_until("the answer", cx, |cx| {
+        dialog.read_with(cx, |dialog, cx| dialog.command(cx).is_some())
+    })
+    .await;
+    cx.dispatch_action(menu::Confirm);
+    fixture.modal::<RebasePlanDialog>(cx).await;
 }

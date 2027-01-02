@@ -490,7 +490,10 @@ fn git_panel_context_menu(
                     .separator()
                     .action("Fetch", git::Fetch.boxed_clone())
                     .action("Fetch From", git::FetchFrom.boxed_clone())
-                    .action("Pull", git::Pull.boxed_clone())
+                    .action("Update Project…", git::Pull.boxed_clone())
+                    .action("Pull…", git::PullFrom.boxed_clone())
+                    .action("Merge…", git::Merge.boxed_clone())
+                    .action("Rebase…", git::Rebase.boxed_clone())
                     .action("Push", git::Push.boxed_clone())
                     .action("Force Push", git::ForcePush.boxed_clone())
                     .separator()
@@ -17902,7 +17905,7 @@ mod tests {
         *captured_menu.borrow_mut() = None;
         let outside_first_frame = click_remote_dropdown(cx);
         assert_menu_shortcut(&outside_first_frame, "Fetch From", None);
-        assert_menu_shortcut(&outside_first_frame, "Pull", Some("Shift-F12"));
+        assert_menu_shortcut(&outside_first_frame, "Update Project…", Some("Shift-F12"));
         draw_panel_frames(cx);
         let outside_menu = captured_menu
             .borrow()
